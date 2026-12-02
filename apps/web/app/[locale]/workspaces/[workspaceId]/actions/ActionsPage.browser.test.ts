@@ -384,6 +384,41 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
       expectedFingerprint: "a".repeat(64), consent: "RESTORE_SELECTED_HISTORY" });
   });
 
+  it("keeps the default open-only Proposal scope on manual and batch recovery", async () => {
+    const requests: string[] = [];
+    await page.route("**/api/workspaces/synthetic-workspace/history-recovery**", async route => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "POST") {
+        const { id, proposalScope } = request.postDataJSON();
+        requests.push(`POST ${id} ${proposalScope}`);
+        return route.fulfill({ json: {} });
+      }
+      const scope = query.get("proposalScope");
+      if (query.get("mode") === "candidates") {
+        requests.push(`CANDIDATES ${scope}`);
+        return route.fulfill({ json: { items: [{ id: "synthetic-batch", createdAt: "2026-10-16T12:00:00.000Z" }], nextCursor: null } });
+      }
+      requests.push(`PREVIEW ${query.get("id")} ${scope}`);
+      return route.fulfill({ json: { fingerprint: "a".repeat(64) } });
+    });
+    await page.goto(`${origin}/?surface=recovery`);
+    await page.getByLabel("Record type").selectOption("Proposal");
+    await page.getByRole("textbox").fill("/en/workspaces/synthetic-workspace/proposals/synthetic-manual");
+    await page.getByRole("button", { name: "Check record" }).click();
+    await page.getByRole("button", { name: "Restore record", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "The selected record was recovered" }).waitFor();
+    await page.getByRole("button", { name: "Find records" }).click();
+    await page.getByRole("checkbox", { name: /synthetic-batch/ }).check();
+    await page.getByRole("button", { name: "Review selection" }).click();
+    await page.getByRole("button", { name: "Restore selected records" }).click();
+    await page.getByText("Recovered", { exact: true }).waitFor();
+    expect(requests).toEqual([
+      "PREVIEW synthetic-manual OPEN_ONLY", "POST synthetic-manual OPEN_ONLY",
+      "CANDIDATES OPEN_ONLY", "PREVIEW synthetic-batch OPEN_ONLY", "POST synthetic-batch OPEN_ONLY",
+    ]);
+  });
+
   it("reviews exact batch candidates before publishing and reports partial outcomes", async () => {
     const requests: string[] = [];
     await page.route("**/api/workspaces/synthetic-workspace/history-recovery**", async route => {

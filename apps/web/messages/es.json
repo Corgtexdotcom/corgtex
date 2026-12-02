@@ -1029,6 +1029,8 @@
     "uploadTitle": "Subir archivos desde este dispositivo"
   },
   "historyRecovery": {
+    "includeOtherProposalStatuses": "Incluir otros estados de propuestas, incluidas las cerradas (recuperación histórica independiente)",
+    "openProposalCandidates": "Solo se muestran las propuestas abiertas y no archivadas sin comprobante de historial. En este modo no se recuperan propuestas cerradas.",
     "title": "Recuperar el historial del espacio",
     "description": "Selecciona un registro para restaurarlo con las reglas de acceso actuales. En una reunión, recupera primero la transcripción, luego el resumen y después la agenda o las conclusiones. Recupera el trabajo vinculado cuando se pueda acceder a sus fuentes.",
     "linkLabel": "Enlace al registro",

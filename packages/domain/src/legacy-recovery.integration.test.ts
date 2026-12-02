@@ -9,7 +9,7 @@ import { readableArtifactIds, isArtifactInputProofPubliclyShareable, isLegacyRec
 import { NextRequest } from "next/server";
 import { getAction } from "./actions";
 import { listTensions } from "./tensions";
-import { listProposals } from "./proposals";
+import { getProposal, listProposals } from "./proposals";
 import { listMeetings } from "./meetings";
 import type { LegacyRecoveryKind } from "./legacy-recovery";
 import { getConversation } from "./conversations";
@@ -91,6 +91,46 @@ describe("selected current legacy recovery",()=>{
     const original = kind === "Tension" ? await db.tension.findUnique({ where: { id: item.id } })
       : await db.proposal.findUnique({ where: { id: item.id } });
     expect(original).toEqual(item);
+  });
+
+  it("allows current open Proposal recovery but rejects resolved and stale lifecycle selections", async () => {
+    const f = await fixture();
+    const data = { workspaceId: f.workspace.id, authorUserId: f.users[0].id, title: "Legacy Proposal", bodyMd: "Synthetic proposal", isPrivate: false };
+    const open = await db.proposal.create({ data: { ...data, status: "OPEN" } });
+    const closing = await db.proposal.create({ data: { ...data, status: "OPEN" } });
+    const closed = await db.proposal.create({ data: { ...data, status: "RESOLVED" } });
+    const archived = await db.proposal.create({ data: { ...data, status: "OPEN", archivedAt: new Date() } });
+    const scoped = (row: { id: string }) => ({ ...f.select("Proposal", row), proposalScope: "OPEN_ONLY" as const });
+    const submission = (expectedFingerprint: string) => ({
+      expectedFingerprint, requestId: randomUUID(), consent: "RESTORE_SELECTED_HISTORY" as const,
+    });
+    const stale = { code: "RECOVERY_STALE" };
+    const candidates = await listLegacyRecoveryCandidates(f.owner, f.workspace.id, "Proposal", undefined, "OPEN_ONLY");
+    expect(candidates.items.map(item => item.id).sort()).toEqual([open.id, closing.id].sort());
+    await expect(inspectLegacyRecovery(f.owner, scoped(closed))).rejects.toMatchObject(stale);
+    await expect(inspectLegacyRecovery(f.owner, scoped(archived))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const genericClosedPreview = await inspectLegacyRecovery(f.owner, f.select("Proposal", closed));
+    await expect(recoverLegacyArtifact(f.owner, { ...scoped(closed), ...submission(genericClosedPreview.fingerprint) }))
+      .rejects.toMatchObject(stale);
+
+    const closingPreview = await inspectLegacyRecovery(f.owner, scoped(closing));
+    await db.proposal.update({ where: { id: closing.id }, data: { status: "RESOLVED" } });
+    await expect(recoverLegacyArtifact(f.owner, { ...scoped(closing), ...submission(closingPreview.fingerprint) }))
+      .rejects.toMatchObject(stale);
+    expect(await db.conversationOperationOutcome.count({ where: { workspaceId: f.workspace.id } })).toBe(0);
+
+    const eligible = await inspectLegacyRecovery(f.owner, scoped(open));
+    await expect(recoverLegacyArtifact(f.owner, { ...f.select("Proposal", open), ...submission(eligible.fingerprint) }))
+      .rejects.toMatchObject(stale);
+    await expect(recoverLegacyArtifact(f.owner, { ...scoped(open), ...submission(eligible.fingerprint) }))
+      .resolves.toMatchObject({ id: open.id });
+    expect((await listProposals(f.peer, f.workspace.id)).items.map(item => item.id)).toEqual([open.id]);
+    await expect(getProposal(f.peer, { workspaceId: f.workspace.id, proposalId: open.id })).resolves.toMatchObject({ id: open.id });
+    for (const excluded of [closed, closing, archived]) {
+      await expect(getProposal(f.peer, { workspaceId: f.workspace.id, proposalId: excluded.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    expect(await db.proposal.findUniqueOrThrow({ where: { id: open.id } })).toEqual(open);
+    expect(await db.conversationOperationOutcome.count({ where: { workspaceId: f.workspace.id } })).toBe(1);
   });
 
   it("withholds a legacy Tension when its linked Proposal is restricted", async () => {
