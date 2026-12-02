@@ -32,7 +32,21 @@ function recoveryTable(kind: LegacyRecoveryKind) {
 }
 type Row = Record<string, unknown> & { id: string };
 type Db = Prisma.TransactionClient;
-type Selection = { workspaceId: string; kind: LegacyRecoveryKind; id: string };
+type ProposalRecoveryScope = "OPEN_ONLY";
+type Selection = { workspaceId: string; kind: LegacyRecoveryKind; id: string; proposalScope?: ProposalRecoveryScope };
+
+function assertProposalRecoveryScope(kind: LegacyRecoveryKind, scope: ProposalRecoveryScope | undefined) {
+  invariant(scope === undefined || (kind === "Proposal" && scope === "OPEN_ONLY"),
+    400, "INVALID_INPUT", "Open-only recovery applies only to Proposals.");
+}
+
+function recoveryPreviewFingerprint(selection: Selection, row: Row) {
+  const content = lineageContentFingerprint(selection.kind, row);
+  return selection.proposalScope === "OPEN_ONLY"
+    ? hash(["legacy-recovery-preview:v1", selection.workspaceId, selection.kind, selection.id,
+      selection.proposalScope, row.status, row.archivedAt, content])
+    : content;
+}
 type ByteBinding = { storageKey: string; sha256: string; sizeBytes: number };
 type Capsule = { version: 1; workspaceId: string; userId: string; targetKind: LegacyRecoveryKind; targetId: string;
   targetFingerprint: string; targetManifestId: string; requestHash: string; basis: "EXISTING_EVIDENCE" | "CURRENT_ATTESTATION"; content: Row;
@@ -275,16 +289,20 @@ async function selectionForRecovery(actor: AppActor, selection: Selection, db: D
   invariant(actor.kind === "user" && !getMcpOrigin() && !getSupportAuthorizationContext()?.origin, 403, "RECOVERY_HUMAN_REQUIRED", "Recover selected history from your authenticated workspace session.");
   invariant(isLegacyRecoveryKind(selection.kind) && typeof selection.id === "string" && selection.id.length > 0,
     400, "INVALID_INPUT", "Select a supported historical record.");
+  assertProposalRecoveryScope(selection.kind, selection.proposalScope);
   const member = await requireWorkspaceMembership({ actor, workspaceId: selection.workspaceId, tx: db });
   invariant(!getSupportAuthorizationContext()?.origin,403,"RECOVERY_HUMAN_REQUIRED","Use a direct workspace membership to recover history.");
   const row = await load(db, selection);
   invariant(row && await targetAudience(actor, selection, row, db), 404, "NOT_FOUND", "Selected history is unavailable.");
   invariant(selection.kind.startsWith("Conversation") || (member?.role === "ADMIN" && member.id !== "global-operator"), 403, "RECOVERY_ADMIN_REQUIRED", "A workspace administrator must recover company history.");
+  invariant(selection.proposalScope !== "OPEN_ONLY" || (row.status === "OPEN" && row.archivedAt === null),
+    409, "RECOVERY_STALE", "Only currently open, unarchived Proposals can be recovered in open-only mode.");
   return row;
 }
 
 /** Discovery lists identifiers only. Original content still requires a published receipt. */
-export async function listLegacyRecoveryCandidates(actor: AppActor, workspaceId: string, kind: LegacyRecoveryKind, cursor?: string) {
+export async function listLegacyRecoveryCandidates(actor: AppActor, workspaceId: string, kind: LegacyRecoveryKind, cursor?: string, proposalScope?: ProposalRecoveryScope) {
+  assertProposalRecoveryScope(kind, proposalScope);
   invariant(DISCOVERY_KINDS.includes(kind) && (!cursor || /^[a-zA-Z0-9_-]{1,191}$/.test(cursor)),
     400, "INVALID_INPUT", "Select a supported historical record type and cursor.");
   return prisma.$transaction(async tx => {
@@ -297,6 +315,7 @@ export async function listLegacyRecoveryCandidates(actor: AppActor, workspaceId:
     const privateFilter = ["Action", "Proposal", "Tension", "BrainArticle"].includes(kind)
       ? Prisma.sql`AND candidate."isPrivate" = false` : Prisma.empty;
     const archivedFilter = kind === "MeetingInsight" ? Prisma.empty : Prisma.sql`AND candidate."archivedAt" IS NULL`;
+    const lifecycleFilter = proposalScope === "OPEN_ONLY" ? Prisma.sql`AND candidate.status = 'OPEN'` : Prisma.empty;
     const componentFilter = kind === "MeetingAgenda" ? Prisma.sql`AND candidate."agendaJson" IS NOT NULL AND candidate."agendaJson" <> 'null'::jsonb`
       : kind === "MeetingTranscript" ? Prisma.sql`AND candidate."transcript" IS NOT NULL AND candidate."transcript" <> ''` : Prisma.empty;
     const audienceFields = MEETING_COMPONENTS.includes(kind) ? Prisma.sql`, candidate."informationCategory"`
@@ -309,7 +328,7 @@ export async function listLegacyRecoveryCandidates(actor: AppActor, workspaceId:
           AND "artifactType" = ${kind} AND "artifactId" = candidate.id ORDER BY revision DESC LIMIT 1
       ) AS head ON true
       WHERE candidate."workspaceId" = ${workspaceId} AND (head.origin IS NULL OR head.origin = 'UNKNOWN')
-        ${cursor ? Prisma.sql`AND candidate.id > ${cursor}` : Prisma.empty} ${privateFilter} ${archivedFilter} ${componentFilter}
+        ${cursor ? Prisma.sql`AND candidate.id > ${cursor}` : Prisma.empty} ${privateFilter} ${archivedFilter} ${lifecycleFilter} ${componentFilter}
       ORDER BY candidate.id LIMIT 51`);
     const items = [];
     for (const candidate of candidates.slice(0, 50)) {
@@ -338,7 +357,7 @@ export async function inspectLegacyRecovery(actor: AppActor, selection: Selectio
     const parent = selection.kind === "GoalUpdate" || selection.kind === "KeyResult"
       ? await prisma.goal.findFirst({ where: { id: String(target.row.goalId), workspaceId: selection.workspaceId } }) : null;
     return { ...target, roots,
-      preview: { ...selection, fingerprint: lineageContentFingerprint(selection.kind, target.row), knownContributors: roots.length,
+      preview: { ...selection, fingerprint: recoveryPreviewFingerprint(selection, target.row), knownContributors: roots.length,
         requiresConfirmation: true, private: selection.kind.startsWith("Conversation") || target.row.isPrivate === true || parent?.isPrivate === true,
         hasFile: selection.kind === "BrainSource" && typeof target.row.fileStorageKey === "string" } };
   });
@@ -452,7 +471,8 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
     && /^[a-zA-Z0-9_-]{16,128}$/.test(request.requestId), 400, "INVALID_INPUT", "Confirm the exact selected history and recovery request.");
   const row = await selectionForRecovery(actor, request, prisma);
   invariant(actor.kind === "user", 403, "RECOVERY_HUMAN_REQUIRED", "A human recovery session is required.");
-  invariant(lineageContentFingerprint(request.kind, row) === request.expectedFingerprint, 409, "RECOVERY_STALE", "The selected record changed.");
+  invariant(recoveryPreviewFingerprint(request, row) === request.expectedFingerprint, 409, "RECOVERY_STALE", "The selected record changed.");
+  const targetFingerprint = lineageContentFingerprint(request.kind, row);
   // Goal children retain the parent as a known root, including its private audience.
   // Company capture removes only the recovering operator, never parent restrictions.
   const company = COMPANY_RECOVERY_KINDS.includes(request.kind) && row.isPrivate !== true;
@@ -468,7 +488,11 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
     return withArtifactCountReleaseSnapshot(actor,request.workspaceId,observed.value,async () => {},async tx => {
       const current = await tx.conversationOperationOutcome.findUnique({where:{workspaceId_requestKey:{workspaceId:request.workspaceId,requestKey}}});
       invariant(current && hash(current) === hash(existing),409,"RECOVERY_CONFLICT","The original recovery request changed.");
-      await selectionForRecovery(actor,request,tx);
+      const selected = await selectionForRecovery(actor,request,tx);
+      if (request.proposalScope === "OPEN_ONLY") {
+        invariant(recoveryPreviewFingerprint(request, selected) === request.expectedFingerprint,
+          409, "RECOVERY_STALE", "The selected record changed.");
+      }
       const { receipt, capsule } = await resolveRecoveryRequest(actor,request.workspaceId,current,requestHash,tx);
       return {id:request.id,kind:request.kind,method:"CURRENT_RECOVERY" as const,basis:capsule.basis,receiptId:receipt.id};
     },observed.heads);
@@ -488,7 +512,7 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
   const basis = evidenceRoots.length ? "EXISTING_EVIDENCE" as const : "CURRENT_ATTESTATION" as const;
   const inheritedRoots = [...new Map([...roots,...evidenceRoots].map(root=>[hash(root),root])).values()];
   const epochs = await captureArtifactPermissionEpochs(actor, request.workspaceId,
-    [{kind:request.kind,id:request.id,fingerprint:request.expectedFingerprint}, ...inheritedRoots], prisma);
+    [{kind:request.kind,id:request.id,fingerprint:targetFingerprint}, ...inheritedRoots], prisma);
   const file = await verifyFile(request, row);
   const content = JSON.parse(JSON.stringify(row)) as Row;
   invariant(Buffer.byteLength(JSON.stringify(content)) <= 1_048_576, 413, "RECOVERY_CONTENT_LIMIT", "Select a bounded historical record.");
@@ -501,18 +525,20 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
     if (prior) {
       const { receipt, capsule } = await resolveRecoveryRequest(actor,request.workspaceId,prior,requestHash,tx);
       invariant(await isArtifactInputProofReadable(actor,request.workspaceId,
-        [{kind:request.kind,id:request.id,fingerprint:request.expectedFingerprint}],tx),409,"RECOVERY_CONFLICT","The original recovery is no longer valid.");
+        [{kind:request.kind,id:request.id,fingerprint:targetFingerprint}],tx),409,"RECOVERY_CONFLICT","The original recovery is no longer valid.");
       return {id:request.id,kind:request.kind,method:"CURRENT_RECOVERY" as const,basis:capsule.basis,receiptId:receipt.id};
     }
     const table = recoveryTable(request.kind);
     await tx.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw(`"${table}"`)} WHERE id=${request.id} FOR UPDATE`);
     await tx.$queryRaw`SELECT id FROM "Member" WHERE "workspaceId"=${request.workspaceId} AND "userId"=${userId} FOR SHARE`;
     const current = await selectionForRecovery(actor, request, tx);
-    invariant(actor.kind === "user" && actor.user.id === userId && lineageContentFingerprint(request.kind,current) === request.expectedFingerprint
+    invariant(recoveryPreviewFingerprint(request, current) === request.expectedFingerprint,
+      409, "RECOVERY_STALE", "The selected record changed.");
+    invariant(actor.kind === "user" && actor.user.id === userId
       && await isArtifactPermissionEpochProofCurrent(request.workspaceId,operationEpochs,tx)
       && await isArtifactPermissionEpochProofCurrent(request.workspaceId,epochs,tx)
       && (!inheritedRoots.length || await isArtifactInputProofReadable(actor,request.workspaceId,inheritedRoots,tx)),409,"RECOVERY_STALE","Recovery sources or permissions changed.");
-    const reusable = await reusableBrainSourceRecovery(actor,request,request.expectedFingerprint,file,tx);
+    const reusable = await reusableBrainSourceRecovery(actor,request,targetFingerprint,file,tx);
     if (reusable) {
       await tx.conversationOperationOutcome.create({ data: { workspaceId: request.workspaceId, actorKind: "user", userId,
         operation: LEGACY_RECOVERY_REUSE, requestKey, requiredScopes: [],
@@ -530,7 +556,7 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
     }
     const id = randomUUID(), targetManifestId = randomUUID();
     const capsule: Capsule = {version:1,workspaceId:request.workspaceId,userId,targetKind:request.kind,targetId:request.id,
-      targetFingerprint:request.expectedFingerprint,targetManifestId,requestHash,basis,content,audience:company?"COMPANY":"OWNER",operationEpochs,epochs,roots:publicationRoots,file};
+      targetFingerprint,targetManifestId,requestHash,basis,content,audience:company?"COMPANY":"OWNER",operationEpochs,epochs,roots:publicationRoots,file};
     const outcome = await tx.conversationOperationOutcome.create({data:{id,workspaceId:request.workspaceId,actorKind:"user",userId,
       operation:LEGACY_RECOVERY_OPERATION,requestKey,requiredScopes:[],controlJson:{version:1,audience:capsule.audience,targetKind:request.kind,targetId:request.id,
         encryptedPayloadJson:encryptSecret(JSON.stringify(capsule))}}});
@@ -543,10 +569,10 @@ export async function recoverLegacyArtifact(actor: AppActor, submission: Selecti
     try { await pending.run(scope,()=>recordArtifactInputLineage({tx,actor,workspaceId:request.workspaceId,
       artifact:{kind:request.kind,id:request.id},manifestId:targetManifestId,content:current,origin:"DERIVED",inputs:[],
       inheritedRoots:[{...root,permissionEpochs:receiptEpochs}]})); } finally {scope.active=false;}
-    invariant(await isArtifactInputProofReadable(actor,request.workspaceId,[{kind:request.kind,id:request.id,fingerprint:request.expectedFingerprint}],tx),
+    invariant(await isArtifactInputProofReadable(actor,request.workspaceId,[{kind:request.kind,id:request.id,fingerprint:targetFingerprint}],tx),
       409,"RECOVERY_STALE","Recovered history failed its final current authorization check.");
     await tx.auditLog.create({data:{workspaceId:request.workspaceId,actorUserId:userId,action:"legacy-history.recovered",entityType:request.kind,
-      entityId:request.id,meta:{receiptId:id,method:"CURRENT_RECOVERY",originalFingerprint:request.expectedFingerprint}}});
+      entityId:request.id,meta:{receiptId:id,method:"CURRENT_RECOVERY",originalFingerprint:targetFingerprint}}});
     return {id:request.id,kind:request.kind,method:"CURRENT_RECOVERY" as const,basis,receiptId:id};
     };
     return company ? withCompanyLegacyRecoveryCapture({actor,workspaceId:request.workspaceId,targetKind:request.kind,targetId:request.id,tx},write) : write();

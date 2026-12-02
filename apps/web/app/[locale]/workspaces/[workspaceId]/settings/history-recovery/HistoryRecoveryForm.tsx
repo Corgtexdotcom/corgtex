@@ -21,8 +21,10 @@ export function HistoryRecoveryForm({ workspaceId }: { workspaceId: string }) {
   const t = useTranslations("historyRecovery");
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<Kind | "">("");
+  const [includeOtherProposalStatuses, setIncludeOtherProposalStatuses] = useState(false);
+  const proposalScope = includeOtherProposalStatuses ? undefined : "OPEN_ONLY" as const;
   const [preview, setPreview] = useState<(NonNullable<ReturnType<typeof selection>> & {
-    expectedFingerprint: string; requestId: string;
+    expectedFingerprint: string; requestId: string; proposalScope?: "OPEN_ONLY";
   }) | null>(null);
   const [pending, setPending] = useState(false);
   const [batchPending, setBatchPending] = useState(false);
@@ -38,6 +40,7 @@ export function HistoryRecoveryForm({ workspaceId }: { workspaceId: string }) {
       setStatus("invalid");
       return;
     }
+    const scopedTarget = { ...target, ...(target.kind === "Proposal" && proposalScope ? { proposalScope } : {}) };
     setPending(true);
     try {
       if (preview) {
@@ -56,11 +59,12 @@ export function HistoryRecoveryForm({ workspaceId }: { workspaceId: string }) {
         setStatus("restored");
       } else {
         const query = new URLSearchParams(target);
+        if (scopedTarget.proposalScope) query.set("proposalScope", scopedTarget.proposalScope);
         const response = await fetch(`${endpoint}?${query}`);
         if (!response.ok) throw new Error("Record unavailable");
         const item = await response.json();
         if (typeof item.fingerprint !== "string") throw new Error("Missing fingerprint");
-        setPreview({ ...target, expectedFingerprint: item.fingerprint, requestId: crypto.randomUUID() });
+        setPreview({ ...scopedTarget, expectedFingerprint: item.fingerprint, requestId: crypto.randomUUID() });
       }
     } catch {
       setStatus("unavailable");
@@ -76,6 +80,7 @@ export function HistoryRecoveryForm({ workspaceId }: { workspaceId: string }) {
         {t("typeLabel")}
         <select value={kind} disabled={pending || batchPending} onChange={event => {
           setKind(event.target.value as Kind | "");
+          setIncludeOtherProposalStatuses(false);
           setPreview(null);
           setStatus(null);
         }}>
@@ -91,21 +96,32 @@ export function HistoryRecoveryForm({ workspaceId }: { workspaceId: string }) {
           setStatus(null);
         }} />
       </label>
+      {(kind === "Proposal" || kind === "") && (
+        <label>
+          <input type="checkbox" checked={includeOtherProposalStatuses} disabled={pending || batchPending} onChange={event => {
+            setIncludeOtherProposalStatuses(event.target.checked);
+            setPreview(null);
+            setStatus(null);
+          }} />
+          {t("includeOtherProposalStatuses")}
+        </label>
+      )}
       {preview && <p>{t("confirm")}</p>}
       <button className="primary" type="submit" disabled={pending || batchPending}>
         {t(preview ? "restore" : "inspect")}
       </button>
       {status && <p role="status">{t(status)}</p>}
     </form>
-    {kind && <RecoveryCandidates key={kind} kind={kind} endpoint={endpoint} onPending={setBatchPending} disabled={pending} />}
+    {kind && <RecoveryCandidates key={`${kind}:${proposalScope ?? "history"}`} kind={kind} endpoint={endpoint}
+      proposalScope={kind === "Proposal" ? proposalScope : undefined} onPending={setBatchPending} disabled={pending} />}
     </>
   );
 }
 
 type Candidate = { id: string; createdAt: string };
 
-function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
-  endpoint: string; kind: Kind; disabled: boolean; onPending: (pending: boolean) => void;
+function RecoveryCandidates({ endpoint, kind, proposalScope, disabled, onPending }: {
+  endpoint: string; kind: Kind; proposalScope?: "OPEN_ONLY"; disabled: boolean; onPending: (pending: boolean) => void;
 }) {
   const t = useTranslations("historyRecovery");
   const [page, setPage] = useState<{ items: Candidate[]; nextCursor: string | null } | null>(null);
@@ -115,6 +131,7 @@ function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
   const [failed, setFailed] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [receipts, setReceipts] = useState<Record<string, { expectedFingerprint: string; requestId: string }>>({});
+  const scopedKind = { kind, ...(proposalScope ? { proposalScope } : {}) };
 
   function changePending(value: boolean) {
     setPending(value);
@@ -126,6 +143,7 @@ function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
     setFailed(false);
     try {
       const query = new URLSearchParams({ mode: "candidates", kind, ...(cursor ? { cursor } : {}) });
+      if (proposalScope) query.set("proposalScope", proposalScope);
       const response = await fetch(`${endpoint}?${query}`);
       if (!response.ok) throw new Error("Candidate list unavailable");
       setPage(await response.json());
@@ -147,7 +165,9 @@ function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
     for (const id of selected) {
       if (checked[id]) continue;
       try {
-        const response = await fetch(`${endpoint}?${new URLSearchParams({ kind, id })}`);
+        const query = new URLSearchParams({ kind, id });
+        if (proposalScope) query.set("proposalScope", proposalScope);
+        const response = await fetch(`${endpoint}?${query}`);
         if (!response.ok) throw new Error("Record unavailable");
         const metadata = await response.json();
         if (typeof metadata.fingerprint !== "string") throw new Error("Missing fingerprint");
@@ -175,7 +195,7 @@ function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
         const response = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...receipt, kind, id, consent: "RESTORE_SELECTED_HISTORY" }),
+          body: JSON.stringify({ ...receipt, ...scopedKind, id, consent: "RESTORE_SELECTED_HISTORY" }),
         });
         if (!response.ok) {
           const error = await response.json().catch(() => null);
@@ -200,7 +220,7 @@ function RecoveryCandidates({ endpoint, kind, disabled, onPending }: {
   return (
     <section className="ws-section">
       <h2>{t("candidateTitle")}</h2>
-      <p>{t("candidateDescription")}</p>
+      <p>{t(proposalScope ? "openProposalCandidates" : "candidateDescription")}</p>
       <button type="button" disabled={disabled || pending} onClick={() => load()}>{t("loadCandidates")}</button>
       {page && (
         <>

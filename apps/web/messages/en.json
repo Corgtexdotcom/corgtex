@@ -1029,6 +1029,8 @@
     "uploadTitle": "Upload files from this device"
   },
   "historyRecovery": {
+    "includeOtherProposalStatuses": "Include other Proposal statuses, including closed ones (separate historical recovery)",
+    "openProposalCandidates": "Only currently open, unarchived Proposals with missing history proof are listed. Closed Proposals are not restored in this mode.",
     "title": "Recover workspace history",
     "description": "Choose a record to restore under current access rules. For meeting history, recover the transcript before the summary, then recover any agenda or insights. Recover linked work after its sources are readable.",
     "linkLabel": "Record link",
