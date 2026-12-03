@@ -2062,7 +2062,7 @@ describe("meeting recorder domain", () => {
           scheduledEndAt: new Date("2026-06-24T20:00:00.000Z"),
           meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=private-code",
           series: { meetingUrl: null },
-          recordings: [{ status: "SCHEDULED", meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=private-code", failureCode: null }],
+          recordings: [{ status: "SCHEDULED", joinAt: new Date("2026-06-24T19:00:00.000Z"), meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=private-code", failureCode: null }],
         },
       ]);
 
@@ -2221,7 +2221,7 @@ describe("meeting recorder domain", () => {
     expect(result.autoRecordEnabled).toBe(true);
   });
 
-  it("ensures upcoming recorder coverage once and skips already covered meetings", async () => {
+  it("ensures upcoming recorder coverage once and skips covered or unverified meetings", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-24T16:00:00.000Z"));
     try {
@@ -2243,7 +2243,16 @@ describe("meeting recorder domain", () => {
           scheduledEndAt: new Date("2026-06-24T20:00:00.000Z"),
           meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=abc",
           series: { meetingUrl: null },
-          recordings: [{ status: "SCHEDULED", meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=abc", failureCode: null }],
+          recordings: [{ status: "SCHEDULED", joinAt: new Date("2026-06-24T19:00:00.000Z"), meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=abc", failureCode: null }],
+        },
+        {
+          id: "meeting-rescheduled",
+          seriesId: "series-1",
+          recordedAt: new Date("2026-06-24T21:00:00.000Z"),
+          scheduledEndAt: new Date("2026-06-24T22:00:00.000Z"),
+          meetingUrl: null,
+          series: { meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=abc" },
+          recordings: [{ status: "SCHEDULED", joinAt: new Date("2026-06-24T20:00:00.000Z"), meetingUrl: "https://teams.microsoft.com/meet/12345678901234?p=abc", failureCode: null }],
         },
       ]);
       prismaMock.meeting.findFirst.mockResolvedValue({
@@ -2278,7 +2287,7 @@ describe("meeting recorder domain", () => {
         attemptedMeetingIds: ["meeting-eligible"],
         counts: {
           eligible: 1,
-          blockers: expect.objectContaining({ already_covered: 1 }),
+          blockers: expect.objectContaining({ already_covered: 1, recorder_coverage_unverified: 1 }),
         },
       });
 
