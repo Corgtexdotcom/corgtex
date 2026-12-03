@@ -1335,6 +1335,7 @@ describe("meeting recorder domain", () => {
         series: { meetingUrl: null },
         recordings: [{
           status: "SCHEDULED",
+          joinAt: meetingAt,
           meetingUrl,
           failureCode: null,
         }],
