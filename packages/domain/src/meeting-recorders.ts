@@ -2903,6 +2903,7 @@ type RecorderCoverageBlockerReason =
   | "no_provider_config"
   | "within_lead_window"
   | "already_covered"
+  | "recorder_coverage_unverified"
   | "provider_scheduling_failed";
 
 const RECORDER_COVERAGE_BLOCKER_REASONS: RecorderCoverageBlockerReason[] = [
@@ -2913,6 +2914,7 @@ const RECORDER_COVERAGE_BLOCKER_REASONS: RecorderCoverageBlockerReason[] = [
   "no_provider_config",
   "within_lead_window",
   "already_covered",
+  "recorder_coverage_unverified",
   "provider_scheduling_failed",
 ];
 
@@ -2931,8 +2933,16 @@ function recordingUrlMatchesMeeting(recording: { meetingUrl?: string | null }, m
   return Boolean(recording.meetingUrl && meetingUrl && normalizeMeetingUrl(recording.meetingUrl) === normalizeMeetingUrl(meetingUrl));
 }
 
-function recordingCoversMeeting(recording: { status: MeetingRecordingStatus; meetingUrl?: string | null }, meetingUrl: string | null) {
-  return recordingUrlMatchesMeeting(recording, meetingUrl) && (ACTIVE_RECORDING_STATUSES.includes(recording.status) || recording.status === "COMPLETED");
+function recordingCoversMeeting(recording: {
+  status: MeetingRecordingStatus;
+  meetingUrl: string;
+  joinAt: Date | null;
+}, meetingUrl: string | null, recordedAt: Date) {
+  // This reader only includes upcoming SCHEDULED meetings. A completed bot cannot
+  // cover one, and the mutable meeting time cannot establish a legacy bot's join time.
+  return recordingUrlMatchesMeeting(recording, meetingUrl)
+    && ACTIVE_RECORDING_STATUSES.includes(recording.status)
+    && recording.joinAt?.getTime() === recordedAt.getTime();
 }
 
 function recordingShowsSchedulingFailure(recording: { status: MeetingRecordingStatus; failureCode?: string | null }) {
@@ -2977,6 +2987,7 @@ export async function getMeetingRecorderCoverageReadiness(workspaceId: string, n
         select: {
           status: true,
           meetingUrl: true,
+          joinAt: true,
           failureCode: true,
         },
       },
@@ -3008,11 +3019,19 @@ export async function getMeetingRecorderCoverageReadiness(workspaceId: string, n
     }
 
     const normalizedEffectiveUrl = recorderUrl?.url ?? null;
-    const covered = meeting.recordings.some((recording) => recordingCoversMeeting(recording, normalizedEffectiveUrl));
+    const covered = meeting.recordings.some((recording) => recordingCoversMeeting(recording, normalizedEffectiveUrl, meeting.recordedAt));
     if (covered) {
       blockers.add("already_covered");
-    } else if (meeting.recordings.some(recordingShowsSchedulingFailure)) {
-      blockers.add("provider_scheduling_failed");
+    } else {
+      // Readiness also drives automatic scheduling. Do not blindly retry same-URL
+      // bots: the scheduler's reuse/retirement paths do not reconcile changed times.
+      if (meeting.recordings.some((recording) => recordingUrlMatchesMeeting(recording, normalizedEffectiveUrl)
+        && (ACTIVE_RECORDING_STATUSES.includes(recording.status) || recording.status === "COMPLETED"))) {
+        blockers.add("recorder_coverage_unverified");
+      }
+      if (meeting.recordings.some(recordingShowsSchedulingFailure)) {
+        blockers.add("provider_scheduling_failed");
+      }
     }
 
     const blockerReasons = [...blockers];

@@ -3742,6 +3742,7 @@ describe("control plane domain", () => {
           series: { meetingUrl: null },
           recordings: [{
             status: "SCHEDULED",
+            joinAt: nextMeetingAt,
             meetingUrl: recorderMeetingUrl,
             failureCode: null,
           }],
@@ -3815,7 +3816,8 @@ describe("control plane domain", () => {
         },
         upcomingCoverage: {
           counts: expect.objectContaining({
-            total: expect.any(Number),
+            total: 1,
+            blockers: expect.objectContaining({ already_covered: 1, recorder_coverage_unverified: 0 }),
           }),
           meetings: expect.any(Array),
         },
