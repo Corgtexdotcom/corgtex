@@ -958,6 +958,12 @@ export async function runSlackProactiveScan(params: {
     const threadUnchanged = async () => JSON.stringify((await fetchFirstNudgeThread({ ...params, source: candidate })).evidence) === threadSnapshot;
     const { evidence: linkedAnswers, records: linkedAnswerRecords } = await fetchLinkedAnswerEvidence({ ...params, source: candidate, channelIds });
     const evidenceSnapshot = JSON.stringify(linkedAnswers);
+    const linkedAnswersUnchanged = async () => {
+      const currentConfig = await readSlackAgentConfig(params.workspaceId);
+      const currentChannelIds = await eligibleChannelIds(currentConfig.mutedChannelIds);
+      return currentChannelIds.includes(candidate.externalChannelId)
+        && JSON.stringify((await fetchLinkedAnswerEvidence({ ...params, source: candidate, channelIds: currentChannelIds })).evidence) === evidenceSnapshot;
+    };
     const textHash = createHash("sha256").update(JSON.stringify({ text: candidate.text, sourceMessageTs: candidate.messageTs, thread, linkedAnswers })).digest("hex").slice(0, 16);
     const nonActionClaimKey = `${cachePrefix}${textHash}`;
     const deferredClaimKey = `${cachePrefix}deferred:${textHash}`;
@@ -1053,11 +1059,7 @@ export async function runSlackProactiveScan(params: {
       continue;
     }
     // Do not use a verdict if its thread or linked evidence changed during inference.
-    if (!await threadUnchanged()) continue;
-    const currentConfig = await readSlackAgentConfig(params.workspaceId);
-    const currentChannelIds = await eligibleChannelIds(currentConfig.mutedChannelIds);
-    if (!currentChannelIds.includes(candidate.externalChannelId)) continue;
-    if (JSON.stringify((await fetchLinkedAnswerEvidence({ ...params, source: candidate, channelIds: currentChannelIds })).evidence) !== evidenceSnapshot) continue;
+    if (!await threadUnchanged() || !await linkedAnswersUnchanged()) continue;
     if (!introducesRequest || output.temporalState === "expired" || output.explicitAsk !== true || output.resolutionState !== "open" || output.workDisposition !== "request") {
       await recordProactiveMarker({
         installationId: params.installationId, workspaceId: params.workspaceId,
@@ -1172,9 +1174,10 @@ export async function runSlackProactiveScan(params: {
         continue;
       }
       // Claim acquisition/recovery can take time. Revalidate the exact reviewed
-      // thread after winning the send CAS, before initiating any Slack request.
+      // thread and linked answers after winning the send CAS, before contacting Slack.
       if (!await isArtifactInputProofReadable(agentActor, params.workspaceId, proof)
         || await isSlackThreadFollowupSuppressed({ workspaceId: params.workspaceId, installationId: params.installationId, channelId: candidate.externalChannelId, threadTs })
+        || !await linkedAnswersUnchanged()
         || !await currentNudgePolicyAllowsSend()
         || !await threadUnchanged()
         || !responseStillUseful()) {

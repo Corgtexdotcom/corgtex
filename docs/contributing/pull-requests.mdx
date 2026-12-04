@@ -17,21 +17,23 @@ public, so exclude secrets and private client facts.
 
 ## Validation and review
 
-Use focused tests while building, then assess the integrated result with a separate
-QA agent. Reuse sufficient existing coverage and hosted CI rather than repeating
+Use focused tests while building, then validate the integrated result as the
+delivery owner. Reuse sufficient existing coverage and hosted CI rather than repeating
 it locally. New tests cover meaningful gaps; a source edit does not require a
 matching test-file edit. Visible UI changes need proof from the running application;
 API-only and nonvisual changes do not require screenshots.
 
-The reviewer assesses completeness, correctness, integration, and realistic risk.
-The owner resolves concrete findings in the same PR. New code needs current-head
-approval; unchanged tests and findings can be reused. Valid metadata edits alone
-need no repeat code review or custom attestation.
+The delivery owner assesses completeness, correctness, integration, and realistic
+risk, and resolves concrete findings in the same PR. A second agent or reviewer is
+optional, not a delivery gate. When the head changes, recheck affected behavior;
+unchanged tests and findings can be reused. Valid metadata edits alone need no
+repeat code review or custom attestation.
 
 Required CI and live metadata checks run automatically. Native GitHub protection
-requires independent approval, resolved conversations, and passing checks before
-merge queue delivery. The authoritative configuration and check names are in the
-[live protection setup](https://github.com/Corgtexdotcom/corgtex/blob/main/.codex/ops/github-setup.md).
+requires an up-to-date branch, resolved conversations, and passing checks before
+merge. No separate approval or merge queue is required, and only `beepto-codex`,
+`puncar-dev`, and `Corgtex-builder` may merge to `main`. The authoritative
+configuration and check names are in the [live protection setup](https://github.com/Corgtexdotcom/corgtex/blob/main/.codex/ops/github-setup.md).
 
 ## Holds and recovery
 
