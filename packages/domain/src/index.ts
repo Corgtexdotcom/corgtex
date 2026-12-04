@@ -158,7 +158,6 @@ export * from "./meeting-evidence-state";
 export * from "./meeting-transcript-chunks";
 export * from "./meeting-transcript-processing";
 export * from "./meeting-transcript-intake";
-export { captureDirectMemberTranscriptInput, captureCompanyMemberTranscriptInput } from "./native-transcript-input";
 export * from "./meeting-transcript-sources";
 export * from "./meeting-audio-assets";
 export * from "./meeting-recorders";
@@ -217,9 +216,10 @@ export { withMeetingTranscriptWorker, getMeetingTranscriptWorkerPurpose, isMeeti
 export * from "./workspace-initial-knowledge";
 export { captureManualTranscriptSourceArtifact } from "./manual-transcript-source-input";
 
-export { inspectLegacyRecovery, recoverLegacyArtifact, legacyRecoveryFileBinding, LEGACY_RECOVERY_KINDS, type LegacyRecoveryKind } from "./legacy-recovery";
+export { listLegacyRecoveryCandidates, inspectLegacyRecovery, recoverLegacyArtifact, legacyRecoveryFileBinding, LEGACY_RECOVERY_KINDS, type LegacyRecoveryKind } from "./legacy-recovery";
 
 export { isLegacyRecoveryProofWorkspaceShareable } from "./source-lineage";
 
 export { WorkItemReadRelease } from "./work-item-readable-page";
-export { captureReadableDigestInputs } from "./digest-lineage";
+
+export * from "./manual-agent-triggers";

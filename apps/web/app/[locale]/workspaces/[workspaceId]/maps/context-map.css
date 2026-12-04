@@ -419,9 +419,10 @@
   white-space: nowrap;
 }
 
+/* Edge labels keep a pale backing in both themes. */
 .context-map-flow-edge-label--blocks {
   border-color: color-mix(in srgb, var(--danger) 40%, rgba(148, 163, 184, 0.36));
-  color: var(--danger);
+  color: #991b1b;
 }
 
 .context-map-flow-edge-label--depends_on {
@@ -431,7 +432,7 @@
 
 .context-map-flow-edge-label--needs_approval_from {
   border-color: color-mix(in srgb, var(--warning) 44%, rgba(148, 163, 184, 0.36));
-  color: var(--warning);
+  color: #92400e;
 }
 
 .context-map-flow-edge-label--preview {
