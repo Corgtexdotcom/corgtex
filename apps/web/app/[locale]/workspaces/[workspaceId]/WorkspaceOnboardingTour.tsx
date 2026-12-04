@@ -12,6 +12,7 @@ import { OnboardingAiWorkspaceSetup } from "./OnboardingAiWorkspaceSetup";
 import { SourceIntakePanel } from "./SourceIntakePanel";
 import { workspaceRouteMatches, workspaceStepUrl } from "./onboarding-tour-routing";
 import { listenForTourRestart } from "./onboarding-tour-restart";
+import { onTourHighlightStarted } from "./tour-accessibility";
 
 interface TourStep {
   href: string;
@@ -261,6 +262,7 @@ export function WorkspaceOnboardingTour({
       showProgress: true,
       animate: true,
       allowClose: false,
+      onHighlightStarted: onTourHighlightStarted,
       steps: tourSteps.map((step, index) => ({
         element: step.element,
         popover: {
