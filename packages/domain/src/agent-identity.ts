@@ -260,7 +260,6 @@ export async function getOrCreateExternalAgentIdentity(
     return existing;
   }
 
-  // Create a unique key for the external agent using credentialId
   const agentKey = `ext_${credentialId.substring(0, 8)}`;
 
   return prisma.$transaction(async (tx) => {
