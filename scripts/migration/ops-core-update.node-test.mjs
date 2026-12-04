@@ -8,7 +8,7 @@ import { runOpsCoreUpdate, opsCoreUpdateDiagnostic, opsCoreUpdateTransportTarget
 import { openOpsCoreReleaseCustody } from "./ops-core-release-custody.mjs";
 import { openProviderOperationRecorder } from "./ops-core-provider-operations.mjs";
 import { buildHealthProbeJobDefinition } from "./ops-core-health-job.mjs";
-import { canonicalizeManagedAzureContainerAppState, managedAzureConfigurationDigest,
+import { canonicalizeManagedAzureContainerAppState, managedAzureConfigurationDigest, managedAzureTemplateDigest,
   assertManagedAzureRevisionProjection } from "../release/managed-azure-container-app-transport.mjs";
 
 import { managedAzureWorkerDemandScale, buildManagedAzureSchedulerJob } from "../release/managed-azure-worker-demand.mjs";
@@ -35,7 +35,12 @@ function runtimeRelease(r, service) {
     drift: { gitSha: false, imageTag: false, version: false, details: [] } };
 }
 function fixture(options = {}) {
-  const plan = fixturePlan(), target = opsCoreUpdateTransportTarget(plan), records = new Map(), log = [], apps = {}, revisionState = {};
+  const plan = fixturePlan();
+  if (options.workerName) {
+    plan.target.apps.worker = options.workerName;
+    plan.origins.worker = `https://${options.workerName}.internal.fixture.westus3.azurecontainerapps.io`;
+  }
+  const target = opsCoreUpdateTransportTarget(plan), records = new Map(), log = [], apps = {}, revisionState = {};
   const controller = new AbortController(); let finished = null, mode = "apply", probeNumber = 0;
   for (const role of ["web", "worker"]) {
     const name = plan.target.apps[role], suffix = `baseline-${role}`, revision = `${name}--${suffix}`;
@@ -152,9 +157,26 @@ function fixture(options = {}) {
     get finished() { return finished; }, reopen() { assert.equal(finished, null); mode = "reconcile"; },
     effects: () => log.filter(item => /^(?:mode:|drain:|patch:)/.test(item)),
     async run(action = "apply") { return runOpsCoreUpdate({ plan, custody, operationStore: store, action, transport,
+      ...(options.now ? { now: options.now } : {}), ...(options.wait ? { wait: options.wait } : {}),
+      settleHealth: options.settleHealth,
       ...(options.demand ? { demandArmTransport: async input => {
         const id = `${prefix}Microsoft.App/jobs/${plan.workerDemand.schedulerJobName}`;
-        if (input.resourceId === apps.worker.id) return { status: 200, body: structuredClone(apps.worker) };
+        if (input.resourceId === apps.worker.id) { options.workerArmRead?.(input, f); return { status: 200, body: structuredClone(apps.worker) }; }
+        if (input.resourceId.startsWith(`${apps.worker.id}/revisions/`)) {
+          assert.equal(input.method ?? "GET", "GET"); assert.equal(input.apiVersion, "2025-01-01");
+          assert.equal(input.signal, custody.signal);
+          const name = input.resourceId.split("/").at(-1), r = revisionState.worker.get(name);
+          assert.ok(r); log.push("idle:revision");
+          const body = { id: input.resourceId, name, properties: { active: r.active, provisioningState: "Provisioned",
+            healthState: "Healthy", runningState: "ScaledToZero", template: structuredClone(r.template) } };
+          // Actual immutable ACA revisions omit the suffix and the live app's
+          // demand intervals. The native pairwise projection must still pass.
+          delete body.properties.template.revisionSuffix;
+          delete body.properties.template.scale.cooldownPeriod;
+          delete body.properties.template.scale.pollingInterval;
+          options.idleRevision?.(body, f);
+          return { status: 200, body };
+        }
         if (input.method === "PUT") { schedulerJob = structuredClone(input.body); log.push(`scheduler:${schedulerJob.properties.configuration.triggerType}:${schedulerJob.properties.template.containers[0].image.slice(-1)}`); return { status: 202 }; }
         if (input.resourceId === `${id}/start`) {
           assert.equal(apps.worker.properties.runningStatus, "Running");
@@ -175,7 +197,7 @@ function fixture(options = {}) {
             counts: { finalized: 0, dispatched: 0, processed: 0, scheduled: 0, scheduledPeriodic: 0, scheduledDrip: 0 } } };
       } } : {}),
       async armTransport(input) {
-        assert.equal(input.resourceId, apps.web.id); assert.equal(input.apiVersion, "2024-03-01");
+        assert.equal(input.resourceId, apps.web.id); assert.equal(input.apiVersion, "2025-01-01");
         assert.equal(input.signal, custody.signal); log.push("arm:web");
         const response = { status: 200, body: structuredClone(apps.web) };
         options.armRead?.(input, response, f); return response;
@@ -213,6 +235,291 @@ function fixture(options = {}) {
   };
   return f;
 }
+function idleAfterHealth(input, result, f) {
+  if (input.phase === "baseline") return;
+  const r = f.revisionState.worker.get(input.revisionName);
+  r.kind = "UNKNOWN"; r.replicaCount = 0;
+}
+test("demand update accepts exact healthy idle after fresh health through full native selection", async () => {
+  const f = fixture({ demand: true, workerHealth: idleAfterHealth });
+  const result = await f.run();
+  assert.equal(result.outcome, "UPDATED");
+  assert.ok(f.log.includes("idle:revision"));
+  assert.equal(f.revisionState.worker.get(result.revisions.worker).replicaCount, 0);
+  assert.equal(f.schedulerJob.properties.configuration.triggerType, "Schedule");
+  assert.equal(f.log.filter(v => v === "patch:incoming:worker").length, 1);
+});
+test("demand recovery and observational reconcile accept independently proven idle without replay", async () => {
+  let lose = true;
+  const f = fixture({ demand: true, workerHealth: idleAfterHealth, afterPatch(input) {
+    if (input.role === "worker" && lose) { lose = false; throw Error("lost acknowledgement"); }
+  }, beforeFinish() { throw Error("retain terminal result boundary"); } });
+  await assert.rejects(f.run()); f.reopen();
+  await assert.rejects(f.run("recover"), /retain terminal result boundary/);
+  const effects = f.effects();
+  await assert.rejects(f.run("reconcile"), /retain terminal result boundary/);
+  assert.deepEqual(f.effects(), effects);
+  assert.ok(f.log.includes("idle:revision"));
+});
+test("running revision scaling to zero during census earns a new exact idle readback", async () => {
+  let selected = false;
+  const f = fixture({ demand: true, workerHealth(input) { selected = input.phase !== "baseline"; },
+    beforeExclusive(input, f) { if (selected && input.role === "worker") {
+      const r = f.revisionState.worker.get(f.apps.worker.properties.latestRevisionName); r.replicaCount = 0;
+    } } });
+  assert.equal((await f.run()).outcome, "UPDATED");
+  assert.ok(f.log.includes("idle:revision"));
+});
+for (const [name, change] of [
+  ["foreign id", b => { b.id += "-foreign"; }], ["foreign name", b => { b.name += "-foreign"; }],
+  ["inactive", b => { b.properties.active = false; }],
+  ["unhealthy", b => { b.properties.healthState = "Unhealthy"; }],
+  ["failed provisioning", b => { b.properties.provisioningState = "Failed"; }],
+  ["stopped", b => { b.properties.runningState = "Stopped"; }],
+  ["activating", b => { b.properties.runningState = "Activating"; }],
+  ["wrong image", b => { b.properties.template.containers[0].image = images("d").worker; }],
+  ["wrong environment binding", b => { b.properties.template.containers[0].env[0].value = "foreign"; }],
+]) test(`demand idle rejects ${name} before scheduler installation`, async () => {
+  const f = fixture({ demand: true, workerHealth: idleAfterHealth, idleRevision: change });
+  await assert.rejects(f.run()); assert.equal(f.finished, null);
+  assert.ok(!f.log.some(v => v === "scheduler:Manual:b" || v === "scheduler:proof"));
+});
+for (const [name, mutate] of [
+  ["wrong ready revision", f => { f.apps.worker.properties.latestReadyRevisionName = "foreign"; }],
+  ["wrong origin", f => { f.apps.worker.properties.configuration.ingress.fqdn = "other.internal.fixture.azurecontainerapps.io"; }],
+  ["wrong demand shape", f => { f.apps.worker.properties.template.scale.minReplicas = 1; }],
+  ["competing baseline writer", f => { const r = f.revisionState.worker.values().next().value; r.active = true; r.replicaCount = 1; }],
+]) test(`demand idle rejects ${name}`, async () => {
+  const f = fixture({ demand: true, workerHealth(input, result, f) {
+    idleAfterHealth(input, result, f); if (input.phase !== "baseline") mutate(f);
+  } });
+  await assert.rejects(f.run()); assert.equal(f.finished, null);
+  assert.ok(!f.log.includes("scheduler:proof"));
+});
+test("demand idle rejects nonzero census after exact idle projection", async () => {
+  const f = fixture({ demand: true, workerHealth: idleAfterHealth, idleRevision(body, f) {
+    f.revisionState.worker.get(body.name).replicaCount = 1;
+  } });
+  await assert.rejects(f.run()); assert.ok(!f.log.includes("scheduler:proof"));
+});
+test("demand idle cannot use health that expires during its complete census", async t => {
+  const observed = Date.now(); let advanced = false;
+  t.mock.method(Date, "now", () => observed + (advanced ? 121_000 : 0));
+  const f = fixture({ demand: true, workerHealth: idleAfterHealth,
+    idleRevision() { advanced = true; } });
+  await assert.rejects(f.run()); assert.ok(!f.log.includes("scheduler:proof"));
+});
+test("demand idle requires positive fresh bound health before raw idle evidence", async () => {
+  for (const mutation of [r => { r.health.status = 503; }, r => { r.evidence.requestSha256 = "f".repeat(64); },
+    r => { r.health.body.lastSuccessfulTickAt = new Date(Date.now() - 121_000).toISOString(); }]) {
+    const f = fixture({ demand: true, workerHealth(input, result, f) {
+      idleAfterHealth(input, result, f); if (input.phase !== "baseline") mutation(result);
+    } });
+    await assert.rejects(f.run()); assert.ok(!f.log.includes("idle:revision"));
+  }
+});
+test("non-demand UNKNOWN zero-replica revision still fails without demand idle reads", async () => {
+  const f = fixture({ afterPatch(input, f) {
+    if (input.role === "worker") { const r = f.revisionState.worker.get(f.apps.worker.properties.latestRevisionName); r.kind = "UNKNOWN"; r.replicaCount = 0; }
+  } });
+  await assert.rejects(f.run()); assert.ok(!f.log.includes("idle:revision"));
+});
+test("stopped worker PATCH waits for exact asynchronous provisioning without another write", async () => {
+  let ticks = 0, reads = 0, candidate, f;
+  f = fixture({ demand: true, now: () => ticks,
+    afterPatch(input, state) { if (input.role === "worker") {
+      const p = state.apps.worker.properties; candidate = p.latestRevisionName;
+      p.provisioningState = "InProgress"; p.latestRevisionName = "fixture-worker--baseline-worker";
+    } },
+    workerArmRead(input, state) { if (state.apps.worker.properties.provisioningState === "InProgress") reads++; },
+    async wait(ms, signal) { signal.throwIfAborted(); ticks += ms;
+      assert.equal(f.log.includes("running:Running"), false);
+      if (ticks === 3000) { f.apps.worker.properties.provisioningState = "Succeeded"; f.apps.worker.properties.latestRevisionName = candidate; }
+    } });
+  assert.equal((await f.run()).outcome, "UPDATED");
+  assert.equal(reads, 3); assert.equal(ticks, 3000);
+  assert.equal(f.log.filter(v => v === "patch:incoming:worker").length, 1);
+});
+
+for (const failure of ["Failed", "template", "configuration", "Running", "cancel", "timeout", "owner"]) {
+  test(`stopped worker settlement blocks ${failure} without starting worker or replaying PATCH`, async () => {
+    let clock = 0, waiting = false, f;
+    f = fixture({ demand: true, now: () => clock,
+      authority() { if (waiting && failure === "owner") throw Error("owner lost"); },
+      afterPatch(input, state) { if (input.role === "worker") state.apps.worker.properties.provisioningState = "InProgress"; },
+      async wait(ms) { waiting = true; clock += failure === "timeout" ? 180_000 : ms;
+        const p = f.apps.worker.properties;
+        if (failure === "Failed") p.provisioningState = "Failed";
+        if (failure === "template") p.template.containers[0].image = images("c").worker;
+        if (failure === "configuration") p.configuration.ingress.targetPort++;
+        if (failure === "Running") p.runningStatus = "Running";
+        if (failure === "cancel") f.controller.abort();
+      } });
+    await assert.rejects(f.run());
+    assert.equal(f.log.filter(v => v === "patch:incoming:worker").length, 1);
+    assert.equal(f.log.includes("running:Running"), false);
+    assert.equal(f.log.includes("scheduler:proof"), false);
+  });
+}
+
+test("resume settles the retained worker PATCH and finishes the same release without replay or baseline health", async () => {
+  let lose = true;
+  const f = fixture({ demand: true, afterPatch(input) { if (input.role === "worker" && lose) { lose = false; throw Error("lost worker acknowledgement"); } } });
+  await assert.rejects(f.run()); f.reopen(); const before = f.log.length;
+  assert.equal((await f.run("resume")).outcome, "UPDATED");
+  assert.equal(f.log.filter(v => v === "patch:incoming:worker").length, 1);
+  assert.equal(f.log.filter(v => v === "patch:incoming:web").length, 1);
+  assert.equal(f.log.slice(before).includes("health:worker:baseline-worker"), false);
+  assert.equal(f.log.filter(v => v === "scheduler:proof").length, 1);
+});
+
+test("resume settles a lost worker-start acknowledgement before continuing without a second start", async () => {
+  let lose = true;
+  const f = fixture({ demand: true, afterRunning(input) { if (input.runningStatus === "Running" && lose) { lose = false; throw Error("lost start acknowledgement"); } } });
+  await assert.rejects(f.run()); f.reopen();
+  assert.equal((await f.run("resume")).outcome, "UPDATED");
+  assert.equal(f.log.filter(v => v === "running:Running").length, 1);
+  assert.equal(f.log.filter(v => v === "patch:incoming:worker").length, 1);
+});
+
+test("resume refuses a retained baseline worker writer after the incoming start", async () => {
+  let lose = true;
+  const f = fixture({ demand: true, afterRunning(input) { if (input.runningStatus === "Running" && lose) { lose = false; throw Error("lost start acknowledgement"); } } });
+  await assert.rejects(f.run()); f.reopen();
+  f.revisionState.worker.set("fixture-worker--baseline-worker", { revisionName: "fixture-worker--baseline-worker", active: true, replicaCount: 1 });
+  const before = f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:|health:worker)/.test(v));
+  await rejected(f.run("resume"), "UPDATE_PAIR_NOT_EXCLUSIVE");
+  assert.deepEqual(f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:|health:worker)/.test(v)), before);
+});
+
+for (const blocker of ["no-plan", "recovery", "unchanged", "result"]) {
+  test(`resume rejects retained ${blocker} authority without additional runtime effects`, async () => {
+    let lose = true;
+    const f = fixture({ demand: true, afterPatch(input) { if (input.role === "worker" && lose) { lose = false; throw Error("lost ack"); } } });
+    await assert.rejects(f.run()); f.reopen();
+    const snapshotKey = [...f.records.keys()].find(k => k.endsWith("phase-plan.json"));
+    const snapshot = JSON.parse(f.records.get(snapshotKey));
+    if (blocker === "no-plan") f.records.delete(snapshotKey);
+    if (blocker === "result") f.custody.result = { complete: true };
+    if (["recovery", "unchanged"].includes(blocker)) {
+      const type = `UPDATE_${blocker.toUpperCase()}_DECISION`;
+      f.records.set(snapshotKey.replace("phase-plan.json", `${hash({ kind: type })}/descriptor.json`), JSON.stringify({ type, binding: snapshot.binding }));
+    }
+    const before = f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v));
+    await assert.rejects(f.run("resume"));
+    assert.deepEqual(f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v)), before);
+  });
+}
+
+for (const boundary of ["start", "single", "install", "proof", "enable", "finish"]) {
+  test(`resume after ${boundary} interruption retains completed effects and performs no duplicate writes`, async () => {
+    let interrupted = false;
+    const kind = { start: "UPDATE_WORKER_RUNNING", single: "UPDATE_MODE", install: "UPDATE_SCHEDULER_INSTALL", proof: "WORKER_SCHEDULER_PROOF", enable: "UPDATE_SCHEDULER_ENABLE" }[boundary];
+    const f = fixture({ demand: true,
+      afterCreate(key, value, state) {
+        if (interrupted || !kind || !key.endsWith("receipt.json")
+          || JSON.parse(state.records.get(key.replace("receipt.json", "intent.json"))).kind !== kind) return;
+        if (boundary === "start" && state.apps.worker.properties.runningStatus !== "Running") return;
+        if (boundary === "single" && !state.log.includes("running:Running")) return;
+        interrupted = true; throw Error("lost receipt acknowledgement");
+      }, beforeFinish() { if (boundary === "finish" && !interrupted) { interrupted = true; throw Error("lost finish"); } } });
+    await assert.rejects(f.run()); f.reopen();
+    assert.equal((await f.run("resume")).outcome, "UPDATED");
+    for (const effect of ["patch:incoming:web", "patch:incoming:worker", "running:Running", "scheduler:proof", "scheduler:Schedule:b"]) {
+      assert.equal(f.log.filter(v => v === effect).length, 1, effect);
+    }
+  });
+}
+
+for (const drift of ["foreign", "unknown-record", "missing-worker", "unsettled-worker", "wrong-worker", "owner"]) {
+  test(`resume refuses ${drift} before any new runtime effect`, async () => {
+    let lose = true;
+    const f = fixture({ demand: true, afterPatch(input) { if (input.role === "worker" && lose) { lose = false; throw Error("lost ack"); } } });
+    await assert.rejects(f.run()); f.reopen();
+    if (drift === "foreign") f.revisionState.worker.set("fixture-worker--foreign", { revisionName: "fixture-worker--foreign", active: true, replicaCount: 1 });
+    if (drift === "unknown-record") f.records.set([...f.records.keys()][0].replace(/\/[^/]+$/, "/foreign.json"), "{}");
+    if (drift === "missing-worker") for (const [key, value] of f.records) {
+      const r = JSON.parse(value);
+      if (r.kind === "UPDATE_TEMPLATE" && !f.records.has(key.replace("intent.json", "receipt.json"))) f.records.delete(key);
+    }
+    if (drift === "unsettled-worker") f.apps.worker.properties.provisioningState = "Failed";
+    if (drift === "wrong-worker") f.apps.worker.properties.template.containers[0].image = images("c").worker;
+    if (drift === "owner") f.controller.abort();
+    const effects = f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v));
+    await assert.rejects(f.run("resume"));
+    assert.deepEqual(f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v)), effects);
+  });
+}
+
+test("resume does not initialize a new release or continue an earlier interruption", async () => {
+  const fresh = fixture({ demand: true }); await rejected(fresh.run("resume"), "UPDATE_RESUME_STAGE_UNSUPPORTED");
+  const early = fixture({ demand: true, afterPatch(input) { if (input.role === "web") throw Error("lost web ack"); } });
+  await assert.rejects(early.run()); early.reopen(); const effects = early.effects();
+  await rejected(early.run("resume"), "UPDATE_RESUME_STAGE_UNSUPPORTED"); assert.deepEqual(early.effects(), effects);
+});
+
+for (const scenario of ["terminal", "pending", "missing-slot", "foreign-context", "unknown-receipt"]) {
+  test(`resume admits only fully bound terminal baseline observer history: ${scenario}`, async () => {
+    let lose = true, settleCalls = 0;
+    const f = fixture({ demand: true,
+      async workerHealth(input, result, state) { if (input.phase === "baseline" && !settleCalls && ![...state.records.keys()].some(k => k.endsWith("descriptor.json"))) await retainBaselineObserver(state); },
+      afterPatch(input) { if (input.role === "worker" && lose) { lose = false; throw Error("lost worker ack"); } },
+      async settleHealth({ phase, plan, index }) { settleCalls++;
+        return { complete: scenario !== "pending", phase, planSha256: hash(plan), index }; },
+    });
+    await assert.rejects(f.run()); f.reopen();
+    const descriptors = [...f.records.keys()].filter(k => k.endsWith("descriptor.json"));
+    if (scenario === "missing-slot") f.records.delete(descriptors[0]);
+    if (scenario === "foreign-context") {
+      for (const key of descriptors) { const r = JSON.parse(f.records.get(key)); r.input.context.phaseOperationId = randomUUID(); f.records.set(key, JSON.stringify(r)); }
+    }
+    if (scenario === "unknown-receipt") f.records.set(descriptors[0].replace(/\/[a-f0-9]{64}\/descriptor.json$/, `/${"e".repeat(64)}/receipt.json`), "{}");
+    const before = f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v));
+    if (scenario === "terminal") { assert.equal((await f.run("resume")).outcome, "UPDATED"); assert.equal(settleCalls, 1); }
+    else { await assert.rejects(f.run("resume")); assert.deepEqual(f.log.filter(v => /^(mode:|drain:|patch:|running:|scheduler:)/.test(v)), before); }
+  });
+}
+
+test("Ops updater forward and recovery use Azure-valid revisions for its production-size worker name", async () => {
+  const workerName = "ca-corgtex-opscore-ops-worker";
+  const f = fixture({ demand: true, workerName });
+  const result = await f.run("apply");
+  assert.equal(result.revisions.worker, `${workerName}--upd-${f.plan.releaseId.replaceAll("-", "").slice(0, 16)}-w`);
+  assert.ok(result.revisions.worker.length <= 54);
+  const g = fixture({ demand: true, workerName, beforeFinish() { throw Error("simulate terminal-state interruption"); } });
+  await assert.rejects(g.run("apply"), /terminal-state interruption/);
+  g.reopen();
+  await assert.rejects(g.run("recover"), /terminal-state interruption/);
+  const recovered = g.apps.worker.properties.latestRevisionName;
+  assert.equal(recovered, `${workerName}--rec-${g.plan.releaseId.replaceAll("-", "").slice(0, 16)}-w`);
+  assert.ok(recovered.length <= 54);
+});
+
+test("a long previously submitted worker update stays bound to its own intent", async () => {
+  const workerName = "ca-corgtex-opscore-ops-worker";
+  let submitted;
+  const f = fixture({ workerName, beforePatch(input) {
+    if (input.role === "worker") { submitted = input.template; throw Error("interrupted"); }
+  } });
+  await assert.rejects(f.run("apply"));
+  const legacy = structuredClone(submitted);
+  legacy.revisionSuffix = legacy.revisionSuffix.replace(/-w$/, "-worker");
+  const keyFor = template => {
+    const inputSha256 = hash({ phase: "incoming", role: "worker", revisionName: workerName + "--" + template.revisionSuffix,
+      templateSha256: managedAzureTemplateDigest(template) });
+    return { inputSha256, operationKey: hash({ kind: "UPDATE_TEMPLATE", inputSha256 }) };
+  };
+  const currentKey = keyFor(submitted), legacyKey = keyFor(legacy);
+  const path = [...f.records.keys()].find(k => k.endsWith("/" + currentKey.operationKey + "/intent.json"));
+  f.records.set(path.replace(currentKey.operationKey, legacyKey.operationKey), JSON.stringify({ ...JSON.parse(f.records.get(path)), ...legacyKey }));
+  const effects = f.effects(); f.reopen();
+  await rejected(f.run("reconcile"), "UPDATE_REVISION_INTENT_CONFLICT");
+  f.records.delete(path);
+  await assert.rejects(f.run("reconcile"));
+  assert.deepEqual(f.effects(), effects);
+  assert.equal(f.records.has(path), false);
+});
+
 const rejected = (promise, code) => assert.rejects(promise, error => opsCoreUpdateDiagnostic(error) === code);
 
 test("an accepted cross-group database binding survives app-only release and retains pinned runtime secrets", async () => {
@@ -237,7 +544,8 @@ async function retainBaselineObserver(f, mutate = () => {}) {
     workspaceId: "00000000-0000-4000-8000-000000000002", identityResourceId: `${prefix}Microsoft.ManagedIdentity/userAssignedIdentities/probe`,
     image: p.baseline.images.worker, probeSha256: "e".repeat(64), location: "westus3" };
   const context = { domain: p.domain, intentSha256: hash(p), sourceFenceSha256: p.authority.migrationSourceFenceSha256,
-    phaseOperationId: p.releaseId, mode: "release", acceptedMigrationSha256: p.authority.acceptedMigrationSha256 };
+    phaseOperationId: p.releaseId, ...(p.workerDemand ? { workerDemandSha256: hash({ plan: p.workerDemand, target: p.target }) } : {}),
+    mode: "release", acceptedMigrationSha256: p.authority.acceptedMigrationSha256 };
   const identity = { jobResourceId: h.jobResourceId, imageDigest: h.image.split("@")[1], probeSha256: h.probeSha256 };
   const challenge = { schemaVersion: 2, domain: p.domain, intentSha256: hash(p), sourceFenceSha256: context.sourceFenceSha256,
     targetSha256: hash(h.worker), identity, nonce: "f".repeat(64), issuedAt: Date.now() - 1000, expiresAt: Date.now() + 60000,
@@ -398,6 +706,61 @@ test("validated retained baseline health descriptors and bound intent/receipt pe
   await assert.rejects(f.run()); f.reopen();
   assert.equal((await f.run("reconcile")).outcome, "UNCHANGED"); assert.deepEqual(f.effects(), []);
 });
+
+async function interruptedDemandBaseline(mutate = () => {}) {
+  let fail = true;
+  const f = fixture({ demand: true, async workerHealth(i, r, f) {
+    if (!fail) return; fail = false;
+    await retainBaselineObserver(f);
+    await mutate(f);
+    throw Error("baseline health log unavailable before snapshot");
+  } });
+  await assert.rejects(f.run("apply"), /baseline health log unavailable/);
+  assert.equal([...f.records.keys()].some(k => k.endsWith("phase-plan.json")), false);
+  assert.deepEqual(f.effects(), []); f.reopen(); return f;
+}
+test("actual four observer records before demand snapshot reconcile UNCHANGED with fresh health and no runtime effects", async () => {
+  const f = await interruptedDemandBaseline(); assert.equal(f.records.size, 4);
+  const originals = new Map(f.records);
+  assert.equal([...originals.keys()].filter(k => k.endsWith("descriptor.json")).length, 2);
+  const result = await f.run("reconcile");
+  assert.equal(result.outcome, "UNCHANGED"); assert.deepEqual(result.release, f.plan.baseline.release);
+  assert.equal(result.evidence.scheduler.complete, true);
+  assert.equal(result.evidence.scheduler.jobId, `${prefix}Microsoft.App/jobs/fixture-scheduler`);
+  assert.deepEqual(f.effects(), []); assert.equal(f.log.filter(x => x === "health:worker:baseline-worker").length, 3);
+  for (const [key, text] of originals) assert.equal(f.records.get(key), text);
+  assert.equal(f.log.includes("images"), false);
+});
+for (const corruption of ["foreign-alias", "missing-slot", "mismatched-slot", "foreign-context", "unsafe-template", "runtime-intent", "unbound-intent", "unbound-receipt"]) {
+  test(`pre-snapshot baseline observer rejects ${corruption} without an unchanged decision or runtime effects`, async () => {
+    const f = await interruptedDemandBaseline(async f => {
+      const base = `operations/ops/${hash(f.plan)}/${f.plan.releaseId}`;
+      const descriptorKeys = [...f.records.keys()].filter(k => k.endsWith("descriptor.json"));
+      const record = JSON.parse(f.records.get(descriptorKeys[0]));
+      const operation = hash({ kind: record.kind, inputSha256: hash(record.input) });
+      const slot = descriptorKeys.find(k => k !== `${base}/${operation}/descriptor.json`);
+      if (corruption === "foreign-alias") f.records.set(`${base}/${"0".repeat(64)}/descriptor.json`, f.records.get(slot));
+      if (corruption === "missing-slot") f.records.delete(slot);
+      if (corruption === "mismatched-slot") { record.input.index = 1; f.records.set(slot, JSON.stringify(record)); }
+      if (["foreign-context", "unsafe-template"].includes(corruption)) {
+        // Even self-consistent descriptor+intent hashes must not authorize a
+        // foreign owner or a command other than the native secretless probe.
+        f.records.clear();
+        await retainBaselineObserver(f, d => {
+          if (corruption === "foreign-context") d.input.context.phaseOperationId = randomUUID();
+          else d.input.template.containers[0].command = ["node", "/app/scripts/start-worker.mjs"];
+        });
+      }
+      if (corruption === "runtime-intent") f.records.set(`${base}/${"0".repeat(64)}/intent.json`, JSON.stringify({kind:"UPDATE_TEMPLATE"}));
+      if (corruption === "unbound-intent") { const key = `${base}/${operation}/intent.json`, v = JSON.parse(f.records.get(key)); v.inputSha256="0".repeat(64); f.records.set(key,JSON.stringify(v)); }
+      if (corruption === "unbound-receipt") { const key = `${base}/${operation}/receipt.json`, v = JSON.parse(f.records.get(key)); v.intentSha256="0".repeat(64); f.records.set(key,JSON.stringify(v)); }
+    });
+    const healthReads = f.log.filter(x => x.startsWith("health:")).length;
+    await assert.rejects(f.run("reconcile")); assert.deepEqual(f.effects(), []); assert.equal(f.finished, null);
+    assert.equal(f.log.filter(x => x.startsWith("health:")).length, healthReads);
+    assert.equal([...f.records.values()].map(JSON.parse).some(r => r.type === "UPDATE_UNCHANGED_DECISION"), false);
+  });
+}
 
 for (const corruption of ["malformed-challenge", "nonbaseline", "orphan-intent", "bound-intent", "descriptor-without-intent"]) test(`${corruption} baseline observer records block unchanged unwind`, async () => {
   let fail = true;
