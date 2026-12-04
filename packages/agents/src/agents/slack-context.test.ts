@@ -924,6 +924,31 @@ describe("Slack context jobs", () => {
     expect(prismaMock.communicationEntityLink.upsert).not.toHaveBeenCalled();
   });
 
+  it("does not nudge when an explicitly linked answer arrives after the send claim", async () => {
+    const source = candidate({ text: "Can someone confirm the review room?", messageTs: new Date("2026-04-28T09:00:00Z") });
+    const answer = linkedAnswer(source, { threadExternalId: null });
+    prismaMock.communicationMessage.findMany.mockResolvedValue([source]);
+    prismaMock.communicationEntityLink.updateMany.mockImplementationOnce(async () => {
+      linkedEvidenceMock.mockResolvedValue([answer]);
+      return { count: 1 };
+    });
+
+    const { runSlackProactiveScan } = await import("./slack-context");
+    const params = { workspaceId: "workspace-1", installationId: "install-1" };
+    await expect(runSlackProactiveScan(params)).resolves.toMatchObject({ nudges: 0 });
+    expect(sendSlackMessageMock).not.toHaveBeenCalled();
+    expect(prismaMock.communicationEntityLink.deleteMany).toHaveBeenCalledExactlyOnceWith({ where: {
+      id: "link-1", workspaceId: "workspace-1", claimKey: "slack-proactive-first-nudge:install-1:message-1",
+      action: "proactive_unanswered_nudge_sending", createdAt: new Date("2026-04-29T21:00:00Z"),
+    } });
+
+    extractMock.mockResolvedValueOnce({ output: firstNudgeOutput({
+      resolutionState: "answered", answerEvidence: { messageId: answer.id, quote: "Room B." },
+    }) });
+    await expect(runSlackProactiveScan(params)).resolves.toMatchObject({ nudges: 0 });
+    expect(sendSlackMessageMock).not.toHaveBeenCalled();
+  });
+
   it("bounds linked answer rows and text and declares incomplete coverage", async () => {
     const source = candidate({ text: "Can someone confirm the review room?", messageTs: new Date("2026-04-28T09:00:00Z") });
     prismaMock.communicationMessage.findMany.mockResolvedValueOnce([source]);
@@ -1675,7 +1700,7 @@ describe("Slack context jobs", () => {
     }));
   });
 
-  it.each(["proof", "suppression", "policy", "thread"])("releases an unsent claim after the final %s guard rejects and retries successfully", async (guard) => {
+  it.each(["proof", "suppression", "policy", "thread", "linked answers"])("releases an unsent claim after the final %s guard rejects and retries successfully", async (guard) => {
     const source = candidate({ text: "Can someone confirm the launch date?" });
     const claim = { id: "owned-claim", createdAt: new Date() };
     const error = new Error("synthetic final guard failure");
@@ -1689,7 +1714,8 @@ describe("Slack context jobs", () => {
     prismaMock.communicationEntityLink.updateMany.mockImplementationOnce(async () => {
       const failingGuard = guard === "proof" ? proofReadableMock
         : guard === "suppression" ? isSlackThreadFollowupSuppressedMock
-        : guard === "policy" ? prismaMock.workspaceAgentConfig.findUnique : threadEvidenceMock;
+        : guard === "policy" ? prismaMock.workspaceAgentConfig.findUnique
+        : guard === "linked answers" ? linkedEvidenceMock : threadEvidenceMock;
       failingGuard.mockRejectedValueOnce(error);
       return { count: 1 };
     });

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readOpsHotfixProof, validateOpsProducedIndex } from "./ops-hotfix-fleet-proof.mjs";
 import { isSelfserveReleaseHost } from "./managed-azure-selfserve-profile.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,7 +36,7 @@ import { notifyFleetReleaseFailure } from "./fleet-release-alerts.mjs";
 import { runPostDeployProbe } from "./fleet-release-probes.mjs";
 
 const DEFAULT_CONTROL_PLANE_URL = "https://ops.corgtex.com";
-const DEFAULT_RAILWAY_GRAPHQL_ENDPOINT = "https://backboard.railway.com/graphql/v2";
+import { railwayCredential, railwayApiRequest } from "../lib/railway-release-credential.mjs";
 const DEFAULT_AZURE = {
   resourceGroup: "rg-corgtex-selfserve-production-wus3",
   acrName: "acrcorgtexssstgwus3",
@@ -100,6 +101,7 @@ export async function runFleetRelease(argv = process.argv.slice(2), deps = {}) {
     }
     const verified = [];
     for (const target of targets) {
+      readOpsHotfixProof(env, target);
       if (targetEligibilityErrors(target).length) throw new Error("Protected Railway target is not release-eligible.");
       verified.push(await preflightOpsRailwayProvider(target, deps));
     }
@@ -301,7 +303,7 @@ async function validateReleaseEnvironment(args, env, deps = {}) {
     const includesOpsRailwayTarget = selectedTargets.some((target) => target.provider === "railway" && target.group === "ops");
     const includesDurableRailwayTarget = selectedTargets.some((target) => target.provider === "railway" && ["ops", "backup-app"].includes(target.group));
     const includesAzureTarget = selectedProviders.has("azure");
-    if (includesRailwayTarget && !env.RAILWAY_API_TOKEN?.trim()) {
+    if (selectedTargets.some(target => target.provider === "railway" && !railwayCredential(target, env))) {
       missing.push("RAILWAY_API_TOKEN");
     }
     if (includesDurableRailwayTarget && !env.GHCR_IMPORT_TOKEN?.trim()) {
@@ -638,7 +640,7 @@ function preflightTarget(target, env, options = {}) {
       }
       if (!optionalText(env.POSTHOG_PROJECT_TOKEN)) blockers.push("POSTHOG_PROJECT_TOKEN is missing for Railway observability");
     }
-    if (!env.RAILWAY_API_TOKEN) blockers.push("RAILWAY_API_TOKEN is missing");
+    if (!railwayCredential(target, env)) blockers.push("RAILWAY_API_TOKEN is missing");
     if (["ops", "backup-app"].includes(target.group)) {
       const label = target.group === "ops" ? "Ops" : "backup-app";
       if (!env.GHCR_IMPORT_TOKEN?.trim()) blockers.push(`durable GHCR package-read token is missing for ${label} image pull`);
@@ -731,18 +733,38 @@ export function inspectFleetRegistryImage(image, role, purpose, deps = {}) {
 export async function checkFleetRegistryImages(manifest, selection, deps = {}) {
   const groups = normalizeTargets(selection);
   const env = deps.env ?? process.env;
+  const hotfix = readOpsHotfixProof(env);
   const snapshotPath = env.FLEET_RELEASE_TARGETS_FILE;
   if (snapshotPath && !existsSync(snapshotPath)) throw new Error("Registry preflight requires the selected-target planning snapshot.");
   const images = [
     inspectFleetRegistryImage(manifest.ghcrWebImage, "web", "candidate", deps),
     inspectFleetRegistryImage(manifest.ghcrWorkerImage, "worker", "candidate", deps),
   ];
+  if (hotfix) {
+    if (selection !== "ops" || env.FLEET_RELEASE_TARGET_ID !== "" || manifest.gitSha !== hotfix.admission.sourceSha) {
+      throw new Error("HOTFIX_FLEET_SELECTION_INVALID");
+    }
+    for (const image of images) {
+      const produced = hotfix.candidate.images?.[image.role];
+      const prefix = `ghcr.io/corgtexdotcom/corgtex/${image.role}@`;
+      if (typeof produced !== "string" || !produced.startsWith(prefix)) throw new Error("HOTFIX_INDEX_INVALID");
+      const indexDigest = produced.slice(prefix.length);
+      let raw;
+      try {
+        raw = runCommand("docker", ["buildx", "imagetools", "inspect", image.image, "--raw"], deps, {
+          timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024,
+        }).stdout;
+      } catch { throw new Error("HOTFIX_INDEX_UNAVAILABLE"); }
+      image.producedIndex = validateOpsProducedIndex(raw, indexDigest, image.manifestDigest);
+    }
+  }
   const ops = [];
   if (groups.includes("ops")) {
     const targets = filterTargetsByGroups(await discoverTargets(deps, ["ops"]), ["ops"], { excludeIneligible: isBroadTargetSelection(selection) });
     const exactSelectionExcludesOps = Boolean(env.FLEET_RELEASE_TARGET_ID && snapshotPath && targets.length === 0);
     if (!exactSelectionExcludesOps && (targets.length > 1 || (!targets.length && !isBroadTargetSelection(selection)))) throw new Error("Ops registry preflight requires exactly one configured target.");
     for (const target of targets) {
+      if (hotfix) readOpsHotfixProof(env, target);
       if (targetEligibilityErrors(target).length) throw new Error("Ops registry preflight target is not release-eligible.");
       if (target.provider !== "railway" || !target.railway?.webServiceId || !target.railway.workerServiceId) {
         throw new Error("Ops registry preflight target is invalid.");
@@ -770,6 +792,8 @@ function verifyOpsRegistryBaseline(target, manifest, stages, deps) {
     const baselineDigest = createHash("sha256").update(JSON.stringify(stages)).digest("hex");
     if (proof.ok !== true || proof.effects !== 0 || proof.gitSha !== manifest.gitSha
       || proof.ops?.length !== 1 || proof.ops[0].targetId !== target.id || proof.ops[0].baselineDigest !== baselineDigest) throw new Error();
+    const hotfix = readOpsHotfixProof(deps.env ?? process.env, target);
+    if (hotfix && hotfix.admission.sourceSha !== manifest.gitSha) throw new Error();
     const candidates = {};
     for (const [index, role] of ["web", "worker"].entries()) {
       for (const purpose of ["candidate", "rollback"]) {
@@ -778,7 +802,12 @@ function verifyOpsRegistryBaseline(target, manifest, stages, deps) {
         if (matches?.length !== 1 || matches[0].platform !== "linux/amd64" || !/^sha256:[0-9a-f]{64}$/.test(matches[0].manifestDigest)) throw new Error();
         const immutableImage = `ghcr.io/corgtexdotcom/corgtex/${role}@${matches[0].manifestDigest}`;
         if (matches[0].immutableImage !== immutableImage || (expectedImage.includes("@") && expectedImage !== immutableImage)) throw new Error();
-        if (purpose === "candidate") candidates[role] = immutableImage;
+        if (purpose === "candidate") {
+          if (hotfix && (matches[0].producedIndex?.platform !== "linux/amd64"
+            || matches[0].producedIndex.platformDigest !== matches[0].manifestDigest
+            || hotfix.candidate.images?.[role] !== `ghcr.io/corgtexdotcom/corgtex/${role}@${matches[0].producedIndex.indexDigest}`)) throw new Error();
+          candidates[role] = immutableImage;
+        }
       }
     }
     return candidates;
@@ -957,7 +986,7 @@ async function deployRailwayTarget(target, manifest, deps) {
       environmentId: target.railway.environmentId,
       serviceId: service.serviceId,
       input: railwayServiceUpdateInput(service.image, deps, { requireDurableCredential: protectedStagedRailway }),
-    }, deps);
+    }, deps, target);
     if (protectedStagedRailway) {
       expected.get(service.serviceId).image = service.image;
       await verifyStaging();
@@ -986,7 +1015,7 @@ async function deployRailwayTarget(target, manifest, deps) {
       environmentId: target.railway.environmentId,
       serviceId: service.serviceId,
       variables,
-    }, deps);
+    }, deps, target);
     if (protectedStagedRailway) {
       expected.get(service.serviceId).releaseVariables = variables;
       await verifyStaging();
@@ -1012,7 +1041,7 @@ async function deployRailwayTarget(target, manifest, deps) {
     `, {
       serviceId: service.serviceId,
       environmentId: target.railway.environmentId,
-    }, deps);
+    }, deps, target);
     const deployment = { ...service, deploymentId: result.deploymentId };
     deployments.push(deployment);
     await waitForRailwayDeployment(target, deployment, deps);
@@ -1058,7 +1087,7 @@ async function readOpsRailwayStage(target, service, deps) {
     projectId: target.railway.projectId,
     environmentId: target.railway.environmentId,
     serviceId: service.serviceId,
-  }, deps);
+  }, deps, target);
   const fail = (reason) => { throw new Error(`${target.label} ${service.key} Railway staging ${reason}; reconcile before retrying`); };
   const instance = data.instance;
   const config = data.environment?.config?.services?.[service.serviceId];
@@ -1301,7 +1330,7 @@ export async function latestRailwayStatus(target, deployment, deps) {
   `, {
     serviceId: deployment.serviceId,
     environmentId: target.railway.environmentId,
-  }, deps);
+  }, deps, target);
   const nodes = result.deployments?.edges?.map((edge) => edge.node).filter(Boolean) ?? [];
   const match = nodes.find((node) => node.id === deployment.deploymentId);
   return match?.status ?? "UNKNOWN";
@@ -1532,14 +1561,14 @@ async function callControlPlaneTool(name, args, deps) {
   return text ? JSON.parse(text) : body?.result;
 }
 
-async function railwayGraphql(query, variables, deps) {
+async function railwayGraphql(query, variables, deps, target) {
   const env = deps.env ?? process.env;
-  const token = env.RAILWAY_API_TOKEN?.trim();
-  if (!token) throw new Error("RAILWAY_API_TOKEN is required.");
-  const response = await (deps.fetchImpl ?? fetch)(env.RAILWAY_GRAPHQL_ENDPOINT || DEFAULT_RAILWAY_GRAPHQL_ENDPOINT, {
+  const { headers, endpoint } = railwayApiRequest(target, env);
+  const response = await (deps.fetchImpl ?? fetch)(endpoint, {
+    redirect: "error",
     method: "POST",
     headers: {
-      authorization: `Bearer ${token}`,
+      ...headers,
       "content-type": "application/json",
     },
     body: JSON.stringify({ query, variables }),
