@@ -5,7 +5,7 @@ import { archiveEvidenceHash as hash } from "./ops-core-archive.mjs";
 import { openProviderOperationRecorder } from "./ops-core-provider-operations.mjs";
 import { HEALTH_PROBE_PREFIX, validateHealthTarget, validateHealthChallenge, projectWorkerHealth } from "./ops-core-health-probe.mjs";
 
-import { validateManagedAzureWorkerDemand, assertManagedAzureWorkerDemandApp } from "../release/managed-azure-worker-demand.mjs";
+import { validateManagedAzureWorkerDemand, assertManagedAzureWorkerDemandApp, createManagedAzureJobLogReader } from "../release/managed-azure-worker-demand.mjs";
 
 const API="2025-07-01",HASH=/^[a-f0-9]{64}$/,GUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ROOT="^/subscriptions/([a-f0-9-]{36})/resourcegroups/[a-z0-9_.()-]{1,90}/providers/";
@@ -30,7 +30,20 @@ function plan(value){
 }
 const identity=p=>({jobResourceId:p.jobResourceId,imageDigest:p.image.split("@")[1],probeSha256:p.probeSha256});
 const pathFor=id=>`${id}?api-version=${API}`;
-function template(p,challenge=null){return{containers:[{name:"health-probe",image:p.image,command:["node","/app/scripts/migration/ops-core-health-probe.mjs"],args:[],
+const probePath = "/app/scripts/migration/ops-core-health-probe.mjs";
+// Azure removes completed replicas. Keep successful probes addressable for
+// a bounded interval while running the identical image entrypoint and exit code.
+const captureCommand = ["node", "--input-type=module", "-e", [
+  "const started = Date.now();",
+  `const {runHealthProbeCli} = await import("${probePath}");`,
+  "const ok = await runHealthProbeCli();",
+  "const {expiresAt} = JSON.parse(process.env.CORGTEX_HEALTH_CHALLENGE);",
+  "const remainingMs = Math.max(0, Math.min(started + 115000, expiresAt - 15000) - Date.now());",
+  "if (ok) await new Promise(done => setTimeout(done, Math.min(45000, remainingMs)));",
+  "process.exitCode = ok ? 0 : 1;",
+].join("\n")];
+function template(p,challenge=null,liveCapture=Boolean(challenge)){return{containers:[{name:"health-probe",image:p.image,
+  command:liveCapture?[...captureCommand]:["node",probePath],args:[],
   resources:{cpu:0.25,memory:"0.5Gi"},env:[{name:"CORGTEX_HEALTH_TARGET",value:JSON.stringify(p.worker)},
     {name:"CORGTEX_HEALTH_PROBE_IDENTITY",value:JSON.stringify(identity(p))},
     ...(challenge?[{name:"CORGTEX_HEALTH_CHALLENGE",value:JSON.stringify(challenge)}]:[])]}],initContainers:[]};}
@@ -103,30 +116,60 @@ function execution(value,p){
   // The stable list schema can omit id; only the exact bound endpoint grants it.
   return{...value,id:`${p.jobResourceId}/executions/${value.name}`};
 }
-function parseLogs(response,p,run,challenge){
-  const columns=["TimeGenerated","EnvironmentName_s","ContainerGroupName_s","ContainerName_s","ContainerImage_s","Log_s","_ResourceId"];
-  need(!response?.error&&response?.tables?.length===1&&same(response.tables[0].columns?.map(c=>c.name),columns)&&Array.isArray(response.tables[0].rows),"HEALTH_JOB_LOG_INVALID");
+const logColumns=["TimeGenerated","EnvironmentName_s","ContainerGroupName_s","ContainerName_s","ContainerImage_s","Log_s","_ResourceId",
+  "TenantId","Category","ContainerJobName_s","Stream_s","ContainerGroupId_g","ContainerId_g"];
+function parseLogs(response,p,run,challenge,environments){
+  const columns=logColumns;
+  need(!response?.error&&response?.tables?.length===1&&response.tables[0].name==="PrimaryResult"&&same(response.tables[0].columns?.map(c=>c.name),columns)&&Array.isArray(response.tables[0].rows),"HEALTH_JOB_LOG_INVALID");
   const rows=response.tables[0].rows;if(!rows.length)return null;need(rows.length===1,"HEALTH_JOB_LOG_AMBIGUOUS");const r=rows[0],at=Date.parse(r[0]);
-  need(r.length===7&&r[1]===p.environmentResourceId.split("/").at(-1)&&typeof r[2]==="string"&&r[2].startsWith(`${run.name}-`)
-    &&/^[a-z0-9-]{1,120}$/.test(r[2])&&r[3]==="health-probe"&&r[4]===p.image&&typeof r[5]==="string"&&Buffer.byteLength(r[5])<=16384
-    &&r[5].startsWith(HEALTH_PROBE_PREFIX)&&[p.environmentResourceId,p.jobResourceId].some(id=>equalId(r[6],id))
-    &&Number.isFinite(at)&&at>=challenge.issuedAt&&at<=challenge.expiresAt&&at>=Date.parse(run.properties.startTime)&&at<=Date.parse(run.properties.endTime),"HEALTH_JOB_LOG_BINDING_MISMATCH");
-  let receipt;try{receipt=JSON.parse(r[5].slice(HEALTH_PROBE_PREFIX.length));}catch{throw new HealthJobError("HEALTH_JOB_RECEIPT_INVALID");}
+  need(r.length===columns.length&&environments.includes(r[1])&&typeof r[2]==="string"&&new RegExp(`^${run.name}-[a-z0-9]{5}$`).test(r[2])&&r[3]==="health-probe"&&r[4]===p.image&&typeof r[5]==="string"&&Buffer.byteLength(r[5])<=16384
+    &&r[5].startsWith(HEALTH_PROBE_PREFIX)&&(r[6]===""||[p.environmentResourceId,p.jobResourceId].some(id=>equalId(r[6],id)))
+    &&r[7]===p.workspaceId&&r[8]==="ContainerAppConsoleLogs"&&r[9]===p.jobResourceId.split("/").at(-1)
+    &&r[10]==="stdout"&&typeof r[11]==="string"&&GUID.test(r[11])&&typeof r[12]==="string"&&GUID.test(r[12])&&Number.isFinite(at),"HEALTH_JOB_LOG_BINDING_MISMATCH");
+  return receiptFromFrame({timestamp:r[0],payload:r[5]},p,run,challenge);
+}
+function withinExecution(value, run, challenge) {
+  const end = run.properties.endTime;
+  // ARM can omit fractional seconds entirely. Bound any allowance to that second.
+  const last = Date.parse(end) + (/T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(end) ? 999 : 0);
+  return Number.isFinite(value) && value >= challenge.issuedAt && value <= challenge.expiresAt
+    && value >= Date.parse(run.properties.startTime) && value <= last && value <= Date.now();
+}
+function receiptFromFrame(frame,p,run,challenge) {
+  need(withinExecution(Date.parse(frame.timestamp),run,challenge) && typeof frame.payload==="string"
+    && Buffer.byteLength(frame.payload)<=16384 && frame.payload.startsWith(HEALTH_PROBE_PREFIX),"HEALTH_JOB_LOG_BINDING_MISMATCH");
+  let receipt;try{receipt=JSON.parse(frame.payload.slice(HEALTH_PROBE_PREFIX.length));}catch{throw new HealthJobError("HEALTH_JOB_RECEIPT_INVALID");}
   need(exact(receipt,`schemaVersion,type,challengeSha256,nonce,domain,intentSha256,sourceFenceSha256,targetSha256,identity,request,observedAt,health,ready${challenge.authority?",authority":""}`)
     &&receipt.schemaVersion===challenge.schemaVersion&&same(receipt.authority??null,challenge.authority??null)&&receipt.type==="WORKER_HEALTH_OBSERVATION"&&receipt.challengeSha256===hash(challenge)&&receipt.nonce===challenge.nonce
     &&receipt.domain===challenge.domain&&receipt.intentSha256===challenge.intentSha256&&receipt.sourceFenceSha256===challenge.sourceFenceSha256
     &&receipt.targetSha256===hash(p.worker)&&same(receipt.identity,identity(p))&&same(receipt.request,challenge.request)
-    &&Number.isSafeInteger(receipt.observedAt)&&receipt.observedAt>=Date.parse(run.properties.startTime)&&receipt.observedAt<=Date.parse(run.properties.endTime)
+    &&Number.isSafeInteger(receipt.observedAt)&&withinExecution(receipt.observedAt,run,challenge)
     &&receipt.health?.status===200&&receipt.ready?.status===200,"HEALTH_JOB_RECEIPT_INVALID");
   need(same(projectWorkerHealth(receipt.health.body,receipt.ready.body,p.worker,Date.now()),{health:receipt.health,ready:receipt.ready}),"HEALTH_JOB_RECEIPT_INVALID");
   return receipt;
 }
-function query(p,run,c){return`ContainerAppConsoleLogs_CL\n| where TimeGenerated between (datetime(${new Date(c.issuedAt).toISOString()}) .. datetime(${new Date(c.expiresAt).toISOString()}))\n`
-  +`| where tolower(_ResourceId) in ('${p.environmentResourceId.toLowerCase()}', '${p.jobResourceId.toLowerCase()}')\n`
-  +`| where EnvironmentName_s == '${p.environmentResourceId.split("/").at(-1)}' and ContainerGroupName_s startswith '${run.name}-'\n`
+function query(p,run,c,environments){return`ContainerAppConsoleLogs_CL\n| where TimeGenerated between (datetime(${new Date(c.issuedAt).toISOString()}) .. datetime(${new Date(c.expiresAt).toISOString()}))\n`
+  +`| where TenantId == '${p.workspaceId}' and Category == 'ContainerAppConsoleLogs' and EnvironmentName_s in (${environments.map(e=>`'${e}'`).join(", ")})\n`
+  +`| where _ResourceId == '' or tolower(_ResourceId) in ('${p.environmentResourceId.toLowerCase()}', '${p.jobResourceId.toLowerCase()}')\n`
+  +`| where ContainerJobName_s == '${p.jobResourceId.split("/").at(-1)}' and ContainerGroupName_s startswith_cs '${run.name}-'\n`
   +`| where ContainerName_s == 'health-probe' and ContainerImage_s == '${p.image}'\n`
-  +`| where (Log_s startswith '${HEALTH_PROBE_PREFIX}' and Log_s contains '${c.nonce}') or Log_s == 'CORGTEX_HEALTH_PROBE_FAILED'\n`
-  +"| project TimeGenerated, EnvironmentName_s, ContainerGroupName_s, ContainerName_s, ContainerImage_s, Log_s, _ResourceId\n| take 3";}
+  +`| where (Log_s startswith_cs '${HEALTH_PROBE_PREFIX}' and Log_s contains_cs '${c.nonce}') or Log_s == 'CORGTEX_HEALTH_PROBE_FAILED'\n`
+  +`| project ${logColumns.join(", ")}\n| take 3`;}
+
+/** Shared read-only admission for native observer history. This validates the
+ * original challenge/template; it never turns an expired observation into proof. */
+export function assertHealthJobStartDescriptor(record,{plan:value,context,index,authority}){
+  const p=plan(value);
+  need(exact(record,"kind,input")&&record.kind==="AZURE_HEALTH_PROBE_START"&&exact(record.input,"plan,context,index,challenge,template")
+    &&same(record.input.plan,p)&&same(record.input.context,context)&&record.input.index===index,"HEALTH_JOB_DESCRIPTOR_INVALID");
+  validateHealthChallenge(record.input.challenge,p.worker,identity(p),{fresh:false});
+  need(same(record.input.challenge.authority??null,authority)&&record.input.challenge.domain===context.domain
+    &&record.input.challenge.intentSha256===context.intentSha256&&record.input.challenge.sourceFenceSha256===context.sourceFenceSha256,"HEALTH_JOB_DESCRIPTOR_INVALID");
+  // A retained old start must reconcile against the exact command actually dispatched.
+  need(same(record.input.template,template(p,record.input.challenge))
+    ||same(record.input.template,template(p,record.input.challenge,false)),"HEALTH_JOB_DESCRIPTOR_INVALID");
+  return record;
+}
 
 /** Bounded worker health observations during pending TARGET_ACTIVATING only.
  * Source assertions and the external lease remain outside the probe container.
@@ -141,13 +184,14 @@ function query(p,run,c){return`ContainerAppConsoleLogs_CL\n| where TimeGenerated
  * Up to ten immutable sequential attempts support activation's repeat checks.
  * A previous exact start intent must reconcile to a terminal execution before
  * another nonce can start; missing/unknown/running state cannot trigger replay.
- * Log Analytics must provide a fresh exact receipt. This is point-in-time health,
+ * The captured provider stdout or exact Log Analytics row must contain a fresh receipt. This is point-in-time health,
  * not proof of all business workflows, sustained uptime, or a no-write interval.
  */
 function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertDeploymentAuthority,
-  plan:value,custody,assertSourceFenced,descriptorStore,operations,transport,workerDemand,pollIntervalMs=1000,timeoutMs=180000}){
+  plan:value,custody,assertSourceFenced,descriptorStore,operations,transport,workerDemand,readJobLogs=createManagedAzureJobLogReader(),pollIntervalMs=1000,timeoutMs=180000}){
   const p=plan(value),send=transport??createHealthJobTransport(p),initial=custody?.snapshot?.();
   const releaseMode=mode==="release",acceptanceMode=mode==="acceptance";
+  const attemptLimit=mode==="migration"?20:10;
   if(workerDemand){
     need(exact(workerDemand,"plan,target"),"HEALTH_JOB_DEMAND_INVALID");
     validateManagedAzureWorkerDemand(workerDemand.plan,workerDemand.target);
@@ -160,7 +204,7 @@ function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertD
   need(!releaseMode||(exact(releaseContext,"migrationSourceFenceSha256,acceptedMigrationSha256")
     &&HASH.test(releaseContext.migrationSourceFenceSha256)&&HASH.test(releaseContext.acceptedMigrationSha256)),"HEALTH_JOB_RELEASE_CONTEXT_INVALID");
   need(custody?.signal instanceof AbortSignal&&[custody.assertOwned,releaseMode?assertDeploymentAuthority:assertSourceFenced,descriptorStore?.assertPrivate,descriptorStore?.readOptional,
-    descriptorStore?.createOnly,operations?.readIntent,operations?.runRecordedOperation,send].every(f=>typeof f==="function")
+    descriptorStore?.createOnly,operations?.readIntent,operations?.runRecordedOperation,send,readJobLogs].every(f=>typeof f==="function")
     &&Number.isInteger(pollIntervalMs)&&pollIntervalMs>=0&&pollIntervalMs<=5000&&Number.isInteger(timeoutMs)&&timeoutMs>0&&timeoutMs<=300000,"HEALTH_JOB_CUSTODY_REQUIRED");
   const context={domain:initial.domain,intentSha256:initial.intentSha256,
     sourceFenceSha256:releaseMode?releaseContext.migrationSourceFenceSha256:initial.history?.find(x=>x.phase==="SOURCE_FENCED")?.evidenceSha256,
@@ -176,7 +220,16 @@ function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertD
   function snapshotCheck(){const j=custody.snapshot();need(j.domain===context.domain&&j.intentSha256===context.intentSha256
     &&j.phase===expectedPhase&&j.pending?.to===phase&&j.pending?.operationId===context.phaseOperationId
     &&(releaseMode||(j.destinationMayHaveWritten===true&&j.history?.find(x=>x.phase==="SOURCE_FENCED")?.evidenceSha256===context.sourceFenceSha256)),"HEALTH_JOB_CUSTODY_CHANGED");}
-  async function check(signal){need(!signal.aborted&&!custody.signal.aborted,"HEALTH_JOB_ABORTED");await custody.assertOwned();snapshotCheck();
+  async function check(signal) {
+    need(!signal.aborted&&!custody.signal.aborted,"HEALTH_JOB_ABORTED");
+    await custody.assertOwned();
+    snapshotCheck();
+    need(!signal.aborted&&!custody.signal.aborted,"HEALTH_JOB_ABORTED");
+  }
+  // One source proof includes two complete Railway writer inventories and the
+  // PostgreSQL census. Bracket observations with it; lease/phase/abort still
+  // guard every ARM/log/store read and the provider recorder's own operations.
+  async function assertAuthority(signal){await check(signal);
     if(releaseMode){
       // This asserts retained migration acceptance, exact deployment target and
       // the CURRENT release lease. The source-fence hash is historical provenance;
@@ -186,11 +239,11 @@ function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertD
     }else{
       const s=await assertSourceFenced();need(s?.complete===true&&s.domain===context.domain&&s.intentSha256===context.intentSha256&&s.sourceFenceSha256===context.sourceFenceSha256,"HEALTH_JOB_SOURCE_UNFENCED");
     }
-    await custody.assertOwned();snapshotCheck();need(!signal.aborted&&!custody.signal.aborted,"HEALTH_JOB_ABORTED");}
+    await check(signal);}
   async function request(method,path,signal,body){await check(signal);const r=await send({method,path,signal,...(body===undefined?{}:{body})});await check(signal);
     need(r&&[200,202,404].includes(r.status),"HEALTH_JOB_TRANSPORT_INVALID");return r;}
   async function prepare(signal = custody.signal) { return prepareHealthJob(p, request, signal); }
-  async function assertWorker(r,signal,allowCold=false){
+  async function assertWorker(r,signal,{allowCold=false,postReceiptIdle=false}={}){
     const a=await request("GET",pathFor(p.worker.appId),signal),ap=a.body?.properties,ingress=ap?.configuration?.ingress;
     need(a.status===200&&equalId(a.body?.id,p.worker.appId)&&equalId(ap?.environmentId??ap?.managedEnvironmentId,p.environmentResourceId)
       &&ap.provisioningState==="Succeeded"&&ap.configuration?.activeRevisionsMode==="Single"&&ap.latestRevisionName===r.revisionName&&(ap.latestReadyRevisionName===r.revisionName||workerDemand&&allowCold)
@@ -199,14 +252,17 @@ function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertD
       &&(ingress.traffic[0].revisionName===r.revisionName||ingress.traffic[0].latestRevision===true),"HEALTH_JOB_WORKER_BINDING_CHANGED");
     if(workerDemand)assertManagedAzureWorkerDemandApp(a.body,workerDemand.plan,workerDemand.target);
     const rev=await request("GET",pathFor(`${p.worker.appId}/revisions/${r.revisionName}`),signal),rp=rev.body?.properties;
-    let cold=false;
-    if(workerDemand&&allowCold){
+    let cold=false,verifiedIdle=false;
+    if(workerDemand&&(allowCold||postReceiptIdle)){
       const replicas=await request("GET",pathFor(`${p.worker.appId}/revisions/${r.revisionName}/replicas`),signal);
       need(replicas.status===200&&Array.isArray(replicas.body?.value)&&!replicas.body.nextLink&&replicas.body.value.length<=1,"HEALTH_JOB_DEMAND_REPLICAS_INVALID");
-      cold=replicas.body.value.length===0&&["Stopped","ScaleToZero","Running","Activating"].includes(rp?.runningState);
+      cold=allowCold&&replicas.body.value.length===0&&["Stopped","ScaleToZero","ScaledToZero","Running","Activating"].includes(rp?.runningState);
+      // The completed probe can outlive the demand scaler cooldown. This final-only
+      // allowance keeps ready-revision and Healthy checks; pre-wake admission is separate.
+      verifiedIdle=postReceiptIdle&&replicas.body.value.length===0&&["ScaleToZero","ScaledToZero"].includes(rp?.runningState);
     }
     need(rev.status===200&&rev.body?.name===r.revisionName&&(!rev.body.id||equalId(rev.body.id,`${p.worker.appId}/revisions/${r.revisionName}`))
-      &&rp?.active===true&&rp.provisioningState==="Provisioned"&&(cold||rp.healthState==="Healthy"&&["Running","RunningAtMaxScale"].includes(rp.runningState))
+      &&rp?.active===true&&rp.provisioningState==="Provisioned"&&(cold||rp.healthState==="Healthy"&&(["Running","RunningAtMaxScale"].includes(rp.runningState)||verifiedIdle))
       &&rp.template?.containers?.length===1&&rp.template.containers[0].name==="worker"&&rp.template.containers[0].image===p.worker.image,"HEALTH_JOB_WORKER_REVISION_CHANGED");
     return hash({appId:p.worker.appId,revisionName:r.revisionName,image:p.worker.image,origin:p.worker.origin});
   }
@@ -219,67 +275,113 @@ function createBoundHealthJobDispatcher({mode="migration",releaseContext,assertD
   const slotKey=index=>`${prefix}/${hash({kind:"AZURE_HEALTH_PROBE_SLOT",inputSha256:hash({plan:p,context,index})})}/descriptor.json`;
   async function readSlot(index,signal){await check(signal);await descriptorStore.assertPrivate();const text=await descriptorStore.readOptional(slotKey(index),signal);await check(signal);
     if(text===null)return null;need(typeof text==="string"&&text.length<65536,"HEALTH_JOB_DESCRIPTOR_INVALID");const record=JSON.parse(text);
-    need(exact(record,"kind,input")&&record.kind==="AZURE_HEALTH_PROBE_START"&&exact(record.input,"plan,context,index,challenge,template")
-      &&same(record.input.plan,p)&&same(record.input.context,context)&&record.input.index===index,"HEALTH_JOB_DESCRIPTOR_INVALID");
-    validateHealthChallenge(record.input.challenge,p.worker,identity(p),{fresh:false});
-    need(same(record.input.challenge.authority??null,authority)&&record.input.challenge.domain===context.domain
-      &&record.input.challenge.intentSha256===context.intentSha256&&record.input.challenge.sourceFenceSha256===context.sourceFenceSha256,"HEALTH_JOB_DESCRIPTOR_INVALID");
-    need(same(record.input.template,template(p,record.input.challenge)),"HEALTH_JOB_DESCRIPTOR_INVALID");return record;}
+    assertHealthJobStartDescriptor(record,{plan:p,context,index,authority});return record;}
   async function retain(record,index,signal){await check(signal);await descriptorStore.assertPrivate();const text=JSON.stringify(record);
     await descriptorStore.createOnly(slotKey(index),text,signal);need(same(await readSlot(index,signal),record),"HEALTH_JOB_DESCRIPTOR_INVALID");
     const key=`${prefix}/${hash({kind:record.kind,inputSha256:hash(record.input)})}/descriptor.json`;
     await check(signal);await descriptorStore.createOnly(key,text,signal);await check(signal);
     need((await descriptorStore.readOptional(key,signal))===text,"HEALTH_JOB_DESCRIPTOR_INVALID");}
-  async function locate(record,signal){const c=record.input.challenge;const matches=(await inventory(signal)).filter(row=>row.properties.template?.containers?.some(v=>v.env?.some(e=>
+  async function locate(record,signal,rows){const c=record.input.challenge;const matches=(rows??await inventory(signal)).filter(row=>row.properties.template?.containers?.some(v=>v.env?.some(e=>
     e.name==="CORGTEX_HEALTH_CHALLENGE"&&e.value===JSON.stringify(c))));need(matches.length<=1,"HEALTH_JOB_EXECUTION_AMBIGUOUS");if(!matches.length)return null;
     const found=matches[0];verifyTemplate(found.properties.template,record.input.template);need(Date.parse(found.properties.startTime)>=c.issuedAt,"HEALTH_JOB_EXECUTION_STALE");return found;}
-  async function reconcile(record,signal){need(await operations.readIntent(record.kind,record.input),"HEALTH_JOB_START_INTENT_UNPROVEN");let found;
+  async function reconcile(record,signal,rows){need(await operations.readIntent(record.kind,record.input),"HEALTH_JOB_START_INTENT_UNPROVEN");let found;
     await operations.runRecordedOperation({...record,apply:async()=>{throw new HealthJobError("HEALTH_JOB_REPLAY_DENIED");},verify:async()=>{
-      found=await locate(record,signal);return{complete:!!found,evidence:found?{executionResourceId:found.id,challengeSha256:hash(record.input.challenge)}:{}};
+      found=await locate(record,signal,rows);return{complete:!!found,evidence:found?{executionResourceId:found.id,challengeSha256:hash(record.input.challenge)}:{}};
     }});return found;}
-  async function readRetainedStart(){let last=null;for(let index=0;index<10;index++){const r=await readSlot(index,custody.signal);if(!r)break;last=r;}return last;}
+  async function readRetainedStart(){let last=null;for(let index=0;index<attemptLimit;index++){const r=await readSlot(index,custody.signal);if(!r)break;last=r;}return last;}
   const safe=async action=>{try{return await action();}catch(e){throw e instanceof HealthJobError?e:new HealthJobError("HEALTH_JOB_RECONCILE_REQUIRED");}};
   async function probeHealth({role,origin,release,appId,revisionName,invocationContext,signal}){
     need(!busy,"HEALTH_JOB_CONCURRENT");busy=true;
     try{
-      need(signal instanceof AbortSignal,"HEALTH_JOB_SIGNAL_REQUIRED");signal=AbortSignal.any([signal,custody.signal,AbortSignal.timeout(timeoutMs)]);
+      need(signal instanceof AbortSignal,"HEALTH_JOB_SIGNAL_REQUIRED");
+      const ownerSignal=AbortSignal.any([signal,custody.signal]);
+      signal=AbortSignal.any([ownerSignal,AbortSignal.timeout(timeoutMs)]);
       const requested={role,origin,release,appId,revisionName,invocationContext};const now=Date.now();const challenge={schemaVersion:releaseMode?2:1,...(authority?{authority}:{}),nonce:randomBytes(32).toString("hex"),
         domain:context.domain,intentSha256:context.intentSha256,sourceFenceSha256:context.sourceFenceSha256,targetSha256:hash(p.worker),identity:identity(p),
         issuedAt:now,expiresAt:now+timeoutMs,request:structuredClone(requested)};
-      validateHealthChallenge(challenge,p.worker,identity(p));await prepare(signal);await assertWorker(requested,signal,true);
-      let index;
-      for(index=0;index<10;index++){const old=await readSlot(index,signal);if(!old)break;
-        const previous=await reconcile(old,signal);need(["Succeeded","Failed","Stopped"].includes(previous.properties.status),"HEALTH_JOB_PREVIOUS_EXECUTION_PENDING");}
-      need(index<10,"HEALTH_JOB_ATTEMPT_BOUND");
+      validateHealthChallenge(challenge,p.worker,identity(p));await assertAuthority(signal);
+      await prepare(signal);await assertWorker(requested,signal,{allowCold:true});
+      let index, history;
+      for(index=0;index<attemptLimit;index++){const old=await readSlot(index,signal);if(!old)break;
+        history??=await inventory(signal);
+        const previous=await reconcile(old,signal,history);need(["Succeeded","Failed","Stopped"].includes(previous.properties.status),"HEALTH_JOB_PREVIOUS_EXECUTION_PENDING");}
+      need(index<attemptLimit,"HEALTH_JOB_ATTEMPT_BOUND");
       need((await inventory(signal)).every(r=>["Succeeded","Failed","Stopped"].includes(r.properties.status)),"HEALTH_JOB_FOREIGN_EXECUTION");
+      if(mode==="migration"&&index>0){
+        // Prior executions were admitted under the first bounded interval. Give
+        // the as-yet unpublished challenge a full capture interval under the same owner.
+        await check(signal);signal=AbortSignal.any([ownerSignal,AbortSignal.timeout(timeoutMs)]);
+        challenge.issuedAt=Date.now();challenge.expiresAt=challenge.issuedAt+timeoutMs;
+        validateHealthChallenge(challenge,p.worker,identity(p));
+      }
       const record={kind:"AZURE_HEALTH_PROBE_START",input:{plan:p,context,index,challenge,template:template(p,challenge)}};await retain(record,index,signal);let found,acceptedId;
+      let captured = null, captureError;
+      async function observeFrames(run) {
+        await check(signal);
+        const read = await readJobLogs({ jobId:p.jobResourceId, execution:run, containerName:"health-probe", signal,
+          select:payload=>payload.startsWith(HEALTH_PROBE_PREFIX)||payload==="CORGTEX_HEALTH_PROBE_FAILED" });
+        await check(signal);
+        if (!read) return;
+        need(equalId(read.jobId,p.jobResourceId)&&equalId(read.executionId,run.id)&&read.containerName==="health-probe"
+          &&typeof read.replicaName==="string"&&read.replicaName.startsWith(run.name+"-")&&/^[a-z0-9-]{1,100}$/.test(read.replicaName)
+          &&Array.isArray(read.frames)&&read.frames.length<=1,"HEALTH_JOB_DIRECT_LOG_AMBIGUOUS");
+        if (!read.frames.length) return;
+        const frame=read.frames[0];
+        need(typeof frame.payload==="string"&&frame.payload.startsWith(HEALTH_PROBE_PREFIX)&&Buffer.byteLength(frame.payload)<=16384
+          &&Number.isFinite(Date.parse(frame.timestamp)),"HEALTH_JOB_DIRECT_LOG_INVALID");
+        const match={replicaName:read.replicaName,timestamp:frame.timestamp,payload:frame.payload};
+        need(!captured||same(captured,match),"HEALTH_JOB_DIRECT_LOG_AMBIGUOUS");
+        captured=match;
+      }
       await operations.runRecordedOperation({...record,apply:async()=>{
-        await prepare(signal);await assertWorker(requested,signal,true);const boundary=Math.ceil(challenge.issuedAt/1000)*1000;
-        if(Date.now()<boundary)await delay(boundary-Date.now(),undefined,{signal});validateHealthChallenge(challenge,p.worker,identity(p));
+        await prepare(signal);await assertWorker(requested,signal,{allowCold:true});const boundary=Math.ceil(challenge.issuedAt/1000)*1000;
+        if(Date.now()<boundary)await delay(boundary-Date.now(),undefined,{signal});
+        await assertAuthority(signal);validateHealthChallenge(challenge,p.worker,identity(p));
         const r=await request("POST",pathFor(`${p.jobResourceId}/start`),signal,record.input.template);
         if(r.body){need(typeof r.body.name==="string"&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(r.body.name)&&(!r.body.id||equalId(r.body.id,`${p.jobResourceId}/executions/${r.body.name}`)),"HEALTH_JOB_EXECUTION_INVALID");acceptedId=`${p.jobResourceId}/executions/${r.body.name}`;}
       },verify:async()=>{for(;;){validateHealthChallenge(challenge,p.worker,identity(p));found=await locate(record,signal);
-        if(found){need(!acceptedId||equalId(found.id,acceptedId),"HEALTH_JOB_EXECUTION_CHANGED");return{complete:true,evidence:{executionResourceId:found.id,challengeSha256:hash(challenge)}};}
+        if(found){
+          need(!acceptedId||equalId(found.id,acceptedId),"HEALTH_JOB_EXECUTION_CHANGED");
+          // Persist the proven start even if its first log read fails validation.
+          try { await observeFrames(found); } catch(error) { captureError=error; }
+          return{complete:true,evidence:{executionResourceId:found.id,challengeSha256:hash(challenge)}};
+        }
         await delay(pollIntervalMs,undefined,{signal});}}});
+      if(captureError)throw captureError;
       for(;;){validateHealthChallenge(challenge,p.worker,identity(p));const r=await request("GET",pathFor(found.id),signal);need(r.status===200,"HEALTH_JOB_EXECUTION_CHANGED");
         const next=execution(r.body,p);need(equalId(next.id,found.id),"HEALTH_JOB_EXECUTION_CHANGED");found=next;verifyTemplate(found.properties.template,record.input.template);
         need(["Running","Processing","Succeeded"].includes(found.properties.status),"HEALTH_JOB_EXECUTION_FAILED");
+        await observeFrames(found);
         if(found.properties.status==="Succeeded"){
           const start=Date.parse(found.properties.startTime),end=Date.parse(found.properties.endTime);need(Number.isFinite(start)&&Number.isFinite(end)&&start>=challenge.issuedAt&&end>=start&&end<=Date.now()&&end<=challenge.expiresAt,"HEALTH_JOB_EXECUTION_STALE");
-          const logs=await request("POST",`/v1/workspaces/${p.workspaceId}/query`,signal,{query:query(p,found,challenge),timespan:`${new Date(challenge.issuedAt).toISOString()}/${new Date(challenge.expiresAt).toISOString()}`});
-          need(logs.status===200,"HEALTH_JOB_LOG_UNAVAILABLE");const receipt=parseLogs(logs.body,p,found,challenge);
-          if(receipt){await prepare(signal);const workerSha256=await assertWorker(requested,signal);const last=await request("GET",pathFor(found.id),signal);
-            need(last.status===200&&same(execution(last.body,p),found),"HEALTH_JOB_EXECUTION_CHANGED");validateHealthChallenge(challenge,p.worker,identity(p));
-            return{health:receipt.health,ready:receipt.ready,evidence:{challengeSha256:hash(challenge),receiptSha256:hash(receipt),executionSha256:hash(found),workerSha256,
+          let receipt;
+          if(captured){receipt=receiptFromFrame(captured,p,found,challenge);}
+          else {
+            const environments=await readHealthEnvironment(p,request,signal);
+            const logs=await request("POST",`/v1/workspaces/${p.workspaceId}/query`,signal,{query:query(p,found,challenge,environments),timespan:`${new Date(challenge.issuedAt).toISOString()}/${new Date(challenge.expiresAt).toISOString()}`});
+            need(logs.status===200,"HEALTH_JOB_LOG_UNAVAILABLE");receipt=parseLogs(logs.body,p,found,challenge,environments);
+          }
+          if(receipt){await prepare(signal);const workerSha256=await assertWorker(requested,signal,{postReceiptIdle:true});const last=await request("GET",pathFor(found.id),signal);
+            need(last.status===200&&same(execution(last.body,p),found),"HEALTH_JOB_EXECUTION_CHANGED");
+            await assertAuthority(signal);validateHealthChallenge(challenge,p.worker,identity(p));
+            projectWorkerHealth(receipt.health.body,receipt.ready.body,p.worker,Date.now());
+            return{health:receipt.health,ready:receipt.ready,evidence:{...(captured?{directFrameSha256:hash(captured)}:{}),challengeSha256:hash(challenge),receiptSha256:hash(receipt),executionSha256:hash(found),workerSha256,
               jobIdentitySha256:hash(identity(p)),sourceFenceSha256:context.sourceFenceSha256,intentSha256:context.intentSha256,
               ...(releaseMode?{mode:"release",invocationContext,sourceFenceProvenance:"historical-migration",authoritySha256:hash(authority),requestSha256:hash(requested)}:{})}};}
         }await delay(pollIntervalMs,undefined,{signal});
       }
     }finally{busy=false;}
   }
-  return{identity:identity(p),prepare:()=>safe(()=>prepare()),probeHealth:args=>safe(()=>probeHealth(args)),readRetainedStart:()=>safe(readRetainedStart),
-    reconcileStart:()=>safe(async()=>{need(!busy,"HEALTH_JOB_CONCURRENT");busy=true;try{const record=await readRetainedStart();need(record,"HEALTH_JOB_START_INTENT_UNPROVEN");
-      const found=await reconcile(record,custody.signal);return{executionResourceId:found.id,status:found.properties.status,expired:Date.now()>=record.input.challenge.expiresAt};}finally{busy=false;}})};
+  async function guardedRead(read) {
+    await assertAuthority(custody.signal);
+    const result=await read();
+    await assertAuthority(custody.signal);
+    return result;
+  }
+  return{identity:identity(p),prepare:()=>safe(()=>guardedRead(()=>prepare())),probeHealth:args=>safe(()=>probeHealth(args)),
+    readRetainedStart:()=>safe(()=>guardedRead(readRetainedStart)),
+    reconcileStart:()=>safe(()=>guardedRead(async()=>{need(!busy,"HEALTH_JOB_CONCURRENT");busy=true;try{const record=await readRetainedStart();need(record,"HEALTH_JOB_START_INTENT_UNPROVEN");
+      const found=await reconcile(record,custody.signal);return{executionResourceId:found.id,status:found.properties.status,expired:Date.now()>=record.input.challenge.expiresAt};}finally{busy=false;}}))};
 }
 
 /** Construction does not require activation to have begun. The recorder opens
@@ -311,15 +413,23 @@ export function createHealthJobDispatcher(options) {
     readRetainedStart:async()=> (await get()).readRetainedStart(),reconcileStart:async()=> (await get()).reconcileStart()};
 }
 
-async function prepareHealthJob(p, request, signal) {
-    const j=await request("GET",pathFor(p.jobResourceId),signal);need(j.status===200,"HEALTH_JOB_NOT_PREPARED");verifyJob(j.body,p);
+// Like the scheduler retained reader, bind Azure's log namespace to current
+// authenticated environment metadata. Azure can leave _ResourceId empty: that
+// is admissible only alongside the exact workspace/category/job/replica fields.
+async function readHealthEnvironment(p, request, signal) {
     const e=await request("GET",pathFor(p.environmentResourceId),signal),props=e.body?.properties;
+    const domain=props?.defaultDomain,group=typeof domain==="string"?domain.split(".")[0]:null;
     need(e.status===200&&equalId(e.body?.id,p.environmentResourceId)&&props?.provisioningState==="Succeeded"
       &&equalId(props.vnetConfiguration?.infrastructureSubnetId,p.infrastructureSubnetId)&&props.appLogsConfiguration?.destination==="log-analytics"
       &&props.appLogsConfiguration.logAnalyticsConfiguration?.customerId===p.workspaceId
-      &&p.worker.origin===`https://${p.worker.appId.split("/").at(-1)}.internal.${props.defaultDomain}`,"HEALTH_JOB_ENVIRONMENT_CHANGED");
+      &&typeof group==="string"&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(group)&&domain===`${group}.${p.location}.azurecontainerapps.io`
+      &&p.worker.origin===`https://${p.worker.appId.split("/").at(-1)}.internal.${domain}`,"HEALTH_JOB_ENVIRONMENT_CHANGED");
+    return [...new Set([p.environmentResourceId.split("/").at(-1),group])];
+}
+async function prepareHealthJob(p, request, signal) {
+    const j=await request("GET",pathFor(p.jobResourceId),signal);need(j.status===200,"HEALTH_JOB_NOT_PREPARED");verifyJob(j.body,p);
+    await readHealthEnvironment(p,request,signal);
     return{identity:identity(p),planSha256:hash(p),definitionSha256:hash(buildHealthProbeJobDefinition(p))};
-
 }
 
 /** Read-only resource and query-access proof before a source fence. No probe
