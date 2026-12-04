@@ -228,7 +228,8 @@ its compilation and assertions succeed; respect any active execution pause.
 
 ## What QA expects
 
-A separate agent assesses the integrated outcome against acceptance criteria.
+The delivery owner assesses the integrated outcome against acceptance criteria.
+A second agent or reviewer is optional, not a delivery gate.
 Run relevant checks and reuse sufficient existing coverage and CI results. Add tests
 for meaningful uncovered behavior or regressions; source changes do not require a
 new test-file edit. Ordinary copy and nonvisual refactors need proportionate checks.
@@ -257,9 +258,9 @@ Summary:
 
 ## Frontend E2E via browser agent
 
-When a PR changes visible UI behavior, the delivery owner or QA agent uses
+When a PR changes visible UI behavior, the delivery owner uses
 seeded credentials and links a screen recording, screenshot, or CI
-artifact from the PR body's **Visual Proof** section. Preferred proof
+artifact from the PR body's **Test plan** section. Preferred proof
 storage is Corgtex Build Artifacts: capture browser output under
 ignored `.artifacts/`, upload it with `node scripts/upload-build-artifacts.mjs`,
 and paste the emitted markdown links into the PR. Generated browser
