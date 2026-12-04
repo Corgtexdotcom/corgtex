@@ -40,7 +40,7 @@ type DashboardAction = {
   createdAt: Date;
 };
 
-export type DashboardFeedItem<TArticle extends DashboardFeedBrainArticle = DashboardFeedBrainArticle, TMeeting extends DashboardMeeting = DashboardMeeting> =
+type DashboardFeedItem<TArticle extends DashboardFeedBrainArticle = DashboardFeedBrainArticle, TMeeting extends DashboardMeeting = DashboardMeeting> =
   | {
     kind: "ARTICLE";
     id: string;
