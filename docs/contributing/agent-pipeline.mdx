@@ -1,11 +1,11 @@
 ---
 title: "Agent Delivery"
-description: "Substantive outcomes, autonomous ownership, and independent QA."
+description: "Substantive outcomes, autonomous ownership, and owner-led validation."
 ---
 
 Corgtex agents build substantial, cohesive features and workflows in one PR.
-One GPT-6 Astra owner implements and integrates the outcome, then a separate agent
-performs QA. The owner fixes concrete findings and delivers through protected merge.
+One GPT-6 Astra owner implements, integrates, and validates the outcome, fixes
+concrete findings, and delivers through protected merge.
 
 ## Direction
 
@@ -21,18 +21,18 @@ The canonical [delivery guide](https://github.com/Corgtexdotcom/corgtex/blob/mai
 contains repository commands and product boundaries. Keep process there instead of
 maintaining competing instruction copies.
 
-## Independent QA
+## Validation
 
-A separate agent reviews the complete integrated diff and acceptance evidence,
-exercises relevant behavior, and reports concrete blockers together. QA covers
-correctness, usability, integration, and affected security/data boundaries. The
-owner fixes findings in the same PR; QA rechecks affected behavior using prior
-unchanged evidence. Minor imperfections and speculative hardening do not block delivery.
+The delivery owner validates the complete integrated diff and acceptance evidence,
+exercises relevant behavior, and fixes concrete issues in the same PR. Validation
+covers correctness, usability, integration, and affected security/data boundaries.
+After fixes, the owner rechecks affected behavior and reuses unchanged evidence.
+Minor imperfections and speculative hardening do not block delivery.
 
-QA can also perform formal review with the independent reviewer identity. Native
-GitHub checks, latest-push approval, conversations, and merge queue govern delivery.
-There is no custom approval attestation. Valid metadata-only edits do not require
-another complete code review.
+A second agent or reviewer is optional, not a delivery gate. Merge after required
+CI passes and conversations are resolved. No separate approval, handoff, or merge
+queue is required. Only `beepto-codex`, `puncar-dev`, and `Corgtex-builder` may
+merge to `main`. Valid metadata-only edits do not require another complete code review.
 
 See [pull requests](/contributing/pull-requests) and
 [testing](/contributing/testing) for the short delivery forms and available tools.
