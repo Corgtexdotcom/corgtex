@@ -629,3 +629,274 @@ test("demand activation rejects runtime/scaler credential reuse before effects",
   assert.throws(() => createOpsCoreActivation(f.options));
   assert.equal(f.records.size, 0);
 });
+
+const optionalName = "POSTHOG_INSTANCE_ID";
+function addOptional(plan) {
+  for (const [role, runtime] of Object.entries(plan.roles)) {
+    const name = "optional-" + role;
+    runtime.env.push({ name: optionalName, secretRef: name });
+    runtime.secrets.push({ name, keyVaultUrl: plan.runtimeVaultUri + "secrets/" + name + "/" + "a".repeat(32), identity: plan.managedIdentityId });
+  }
+}
+function failedBootstrap({ failedRole = "web", loseRepair = false } = {}) {
+  let legacy = true;
+  const f = demandFixture({ mutatePlan: addOptional, put({ request, role, body, map }) {
+    const p = body.properties;
+    if (role !== failedRole) return { status: 202 };
+    if (legacy) {
+      legacy = false;
+      const alias = "optional-" + role, identity = f.plan.managedIdentityId;
+      body.systemData = { createdByType: "Application", lastModifiedByType: "Application", createdBy: subscription,
+        lastModifiedBy: subscription, createdAt: "2026-01-01T12:00:00Z", lastModifiedAt: "2026-01-01T12:00:00Z" };
+      p.provisioningState = "Failed";
+      delete p.latestRevisionName; delete p.latestReadyRevisionName;
+      p.configuration.ingress.fqdn = null; p.configuration.ingress.transport = "Auto";
+      p.template.initContainers = p.template.volumes = p.template.serviceBinds = null;
+      p.deploymentErrors = "The following field(s) are either invalid or missing. Field 'configuration.secrets' is invalid with details: "
+        + `'Invalid value: "${alias}": Unable to get value using Managed identity ${identity} for secret ${alias}. `
+        + `Error: unable to fetch secret '${alias}' using Managed identity '${identity}'';.`;
+      map.get(request.resourceId + "/revisions").body.value = [];
+    } else if (loseRepair) throw new Error("lost acknowledgement");
+    return { status: 202 };
+  } });
+  const arm = f.options.armTransport;
+  f.options.armTransport = async request => {
+    const response = await arm(request);
+    if (request.apiVersion === "2025-10-02-preview") response.callerApplicationId = subscription;
+    return response;
+  };
+  f.options.observeEmptySecret = async () => false; // The legacy controller submitted the versioned reference.
+  const stage = async () => {
+    await assert.rejects(createOpsCoreActivation(f.options).activate());
+    f.options.observeEmptySecret = async reference => f.plan.roles.web.secrets.concat(f.plan.roles.worker.secrets)
+      .some(v => v.name.startsWith("optional-") && v.keyVaultUrl === reference);
+    assert.equal(f.journal.pending.to, "TARGET_ACTIVATING");
+  };
+  return { ...f, stage };
+}
+
+for (const failedRole of ["web", "worker"]) test(`reconciles the original failed ${failedRole} create and one uncertain repair`, async () => {
+  const f = failedBootstrap({ failedRole, loseRepair: true }); await f.stage();
+  const original = [...f.records.entries()];
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).nextAction, "resume-activate");
+  assert.equal(f.log.filter(v => v === "put:" + failedRole).length, 1);
+  await assert.rejects(createOpsCoreActivation(f.options).resume());
+  assert.equal(f.log.filter(v => v === "put:" + failedRole).length, 2);
+  const next = await createOpsCoreActivation(f.options).reconcile();
+  if (!next.complete) assert.equal((await createOpsCoreActivation(f.options).resume()).phase, "TARGET_ACTIVE");
+  assert.equal(f.log.filter(v => v === "put:" + failedRole).length, 2);
+  for (const [key, value] of original) assert.equal(f.records.get(key), value);
+  for (const role of ["web", "worker"]) {
+    const retained = f.map.get(f.appId(role)).body.properties;
+    const originalWeb = failedRole === "worker" && role === "web";
+    assert.equal(retained.configuration.secrets.some(s => s.name === "optional-" + role), originalWeb);
+    assert.equal(retained.template.containers[0].env.some(e => e.name === optionalName), originalWeb);
+  }
+  const schedule = f.map.get(f.schedulerId).body.properties;
+  assert.equal(schedule.configuration.triggerType, "Schedule");
+  assert.equal(schedule.template.containers[0].env.some(e => e.name === optionalName), false);
+  assert.equal(schedule.configuration.secrets.some(s => s.name === "optional-worker"), false);
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).historical, true);
+  assert.equal((await createOpsCoreActivation(f.options).observe()).complete, true);
+  const key = [...f.records.keys()].find(k => k.endsWith("/activation-empty-bindings.json"));
+  const overlay = JSON.parse(f.records.get(key));
+  f.records.delete(key);
+  await assert.rejects(createOpsCoreActivation(f.options).reconcile());
+  f.records.set(key, JSON.stringify({ ...overlay, effectiveSha256: "a".repeat(64) }));
+  await assert.rejects(createOpsCoreActivation(f.options).reconcile());
+});
+
+for (const [label, change] of [
+  ["image", (f, p) => { p.template.containers[0].image += "a"; }],
+  ["other env", (f, p) => { p.template.containers[0].env.pop(); }],
+  ["other alias", (f, p) => { p.configuration.secrets[0].keyVaultUrl += "b"; }],
+  ["unexpected revision", f => { f.map.get(f.appId("web") + "/revisions").body.value.push({ name:"foreign" }); }],
+  ["foreign writer", f => { f.map.get(f.appId("web")).body.systemData.lastModifiedBy = "00000000-0000-4000-8000-000000123456"; }],
+  ["foreign failure", (f, p) => { p.deploymentErrors += " second error"; }],
+  ["ready pointer", (f, p) => { p.latestReadyRevisionName = "other"; }],
+  ["custom ingress", (f, p) => { p.configuration.ingress.corsPolicy = { allowedOrigins:["*"] }; }],
+  ["competing worker", f => { f.set(f.appId("worker"), {}); }],
+  ["competing scheduler", f => { f.set(f.schedulerId, {}); }],
+  ["unavailable secret", f => { f.options.observeEmptySecret = async () => { throw new Error("unavailable"); }; }],
+]) test(`refuses failed creation repair with ${label}`, async () => {
+  const f = failedBootstrap(); await f.stage();
+  change(f, f.map.get(f.appId("web")).body.properties);
+  await assert.rejects(createOpsCoreActivation(f.options).resume());
+  assert.deepEqual(f.log.filter(v => v.startsWith("put:")), ["put:web"]);
+});
+
+test("fresh activation removes only a verified optional empty binding and preserves nonempty and shared bindings", async () => {
+  const f = demandFixture({ mutatePlan(plan) {
+    addOptional(plan);
+    plan.roles.worker.env.push({ name: "ALIAS_CONSUMER", secretRef: "optional-worker" });
+  } });
+  const seen = [];
+  f.options.observeEmptySecret = async ref => { seen.push(ref); return true; };
+  await createOpsCoreActivation(f.options).activate();
+  assert.ok(seen.length >= 2 && seen.every(ref => ref.includes("/optional-web/")));
+  const worker = f.map.get(f.appId("worker")).body.properties;
+  assert.ok(worker.configuration.secrets.some(v => v.name === "optional-worker"));
+  assert.ok(worker.template.containers[0].env.some(v => v.name === optionalName && v.secretRef === "optional-worker"));
+});
+
+test("only a verified empty field may be serialized as an explicit empty literal on readback", async () => {
+  let unexpected = false;
+  const f = demandFixture({ mutatePlan: addOptional, mutateRead(q, r) {
+    if (!r.body?.properties?.template) return;
+    const env = r.body.properties.template.containers[0].env;
+    env.push({ name: optionalName, value: unexpected ? "nonempty" : "" });
+  } });
+  f.options.observeEmptySecret = async () => true;
+  assert.equal((await createOpsCoreActivation(f.options).activate()).phase, "TARGET_ACTIVE");
+  unexpected = true;
+  await assert.rejects(createOpsCoreActivation(f.options).observe());
+});
+
+test("the failed-create diagnostic API authenticates its caller and permits only exact app reads", async () => {
+  let reads = 0;
+  const claims = Buffer.from(JSON.stringify({ appid: subscription })).toString("base64url");
+  const transport = createOpsCoreActivationArmTransport({ subscriptionId: subscription,
+    execFileImpl: async () => ({ stdout: "header." + claims + ".signature" }),
+    fetchImpl: async () => { reads++; return new Response(JSON.stringify({ safe: true }), { status: 200 }); } });
+  const q = { resourceId: id("Microsoft.App/containerApps", "fixture-web"), apiVersion: "2025-10-02-preview", signal: new AbortController().signal };
+  assert.equal((await transport(q)).callerApplicationId, subscription);
+  await rejects(transport({ ...q, method: "PUT", body: {} }), "ACTIVATION_REQUEST_INVALID");
+  await rejects(transport({ ...q, resourceId: id("Microsoft.App/jobs", "fixture") }), "ACTIVATION_REQUEST_INVALID");
+  assert.equal(reads, 1);
+});
+
+async function rejectedWorkerFixture() {
+  let corrected;
+  const f = demandFixture({ mutatePlan(p) { p.target.apps.worker = "ca-corgtex-opscore-ops-worker"; addOptional(p); },
+    put({ role, request }) {
+      if (role === "worker") { corrected = structuredClone(request.body); return { status: 400 }; }
+      return { status: 202 };
+    } });
+  f.options.observeEmptySecret = async () => true;
+  await assert.rejects(createOpsCoreActivation(f.options).activate());
+  const {operationId} = f.journal.pending;
+  const prefix = `operations/ops/${f.journal.intentSha256}/${operationId}/`;
+  const long = "boot-" + operationId.replaceAll("-", "").slice(0,16) + "-worker";
+  const before = structuredClone(corrected); before.properties.template.revisionSuffix = long;
+  const phase = JSON.parse(f.records.get(prefix+"phase-plan.json"));
+  const overlay = JSON.parse(f.records.get(prefix+"activation-empty-bindings.json"));
+  phase.bodies.worker.properties.template.revisionSuffix = long;
+  f.records.set(prefix+"phase-plan.json", JSON.stringify(phase));
+  const submitted = structuredClone(phase.bodies);
+  for (const role of ["web","worker"]) {
+    const p = submitted[role].properties;
+    p.configuration.secrets = p.configuration.secrets.filter(s => s.name !== "optional-"+role);
+    p.template.containers[0].env = p.template.containers[0].env.filter(e => e.name !== optionalName);
+  }
+  submitted.scheduler.properties.configuration.secrets = submitted.scheduler.properties.configuration.secrets.filter(s => s.name !== "optional-worker");
+  submitted.scheduler.properties.template.containers[0].env = submitted.scheduler.properties.template.containers[0].env.filter(e => e.name !== optionalName);
+  overlay.originalSha256 = hash(phase.bodies); overlay.effectiveSha256 = hash(submitted);
+  f.records.set(prefix+"activation-empty-bindings.json", JSON.stringify(overlay));
+  const [key,value] = [...f.records].find(([k,v]) => k.endsWith("/intent.json") && JSON.parse(v).kind === "azure.create.worker");
+  const original = JSON.parse(value);
+  original.inputSha256 = hash({planSha256:phase.planSha256, resourceId:f.appId("worker"), bodySha256:hash(before)});
+  original.operationKey = hash({kind:original.kind,inputSha256:original.inputSha256});
+  f.records.delete(key); f.records.set(prefix+original.operationKey+"/intent.json",JSON.stringify(original));
+  const worker = f.map.get(f.appId("worker")).body;
+  const recovery = { schemaVersion:1,domain:"ops",intentSha256:f.journal.intentSha256,activationOperationId:operationId,
+    originalCreateIntentSha256:hash(original),resourceId:f.appId("worker"),originalBodySha256:hash(before),correctedBodySha256:hash(corrected),
+    correctedRevisionName:worker.properties.latestRevisionName,rejectionCorrelationId:"11111111-1111-4111-8111-111111111111",
+    correctedWriteCorrelationId:"22222222-2222-4222-8222-222222222222" };
+  assert.equal(recovery.correctedRevisionName.length,54);
+  const route = {schemaVersion:1,domain:"ops",intentSha256:f.journal.intentSha256,activationOperationId:operationId,resourceId:f.appId("web"),
+    hostname:"ops.corgtex.com",certificateId:f.plan.target.environmentId+"/managedCertificates/fixture-cert"};
+  f.set(route.certificateId,resource(route.certificateId,{subjectName:route.hostname,provisioningState:"Succeeded"}));
+  f.map.get(f.appId("web")).body.properties.configuration.ingress.customDomains = [{ name:route.hostname,bindingType:"SniEnabled",certificateId:route.certificateId }];
+  const recoveryKey = prefix+"worker-revision-recovery.json", routeKey = prefix+"activation-web-route.json";
+  f.records.set(recoveryKey,JSON.stringify(recovery)); f.records.set(routeKey,JSON.stringify(route));
+  const calls = [];
+  f.options.readRecoveryActivity = async correlationId => {
+    calls.push(correlationId);
+    const rejected = correlationId === recovery.rejectionCorrelationId;
+    return [{ eventName:"EndRequest",correlationId,resourceId:recovery.resourceId,scope:recovery.resourceId,action:"Microsoft.App/containerApps/write",
+      operationName:"Microsoft.App/containerApps/write",status:rejected?"Failed":"Succeeded",subStatus:rejected?"BadRequest":"Created",
+      ...(rejected?{statusMessage:JSON.stringify({error:{code:"ContainerAppInvalidRevisionName",message:`Invalid value '${worker.name}--${long}'`}})}:{}) }];
+  };
+  return {...f,calls,recoveryKey,routeKey,route,recovery,worker};
+}
+
+test("adopts the single corrected external worker, exact early SNI and both original operations through native proof", async () => {
+  const f = await rejectedWorkerFixture(), writes = f.log.filter(x=>x.startsWith("put:"));
+  const seen = [];
+  const health = f.options.healthProbe;
+  f.options.healthProbe = async req => { if(req.role==="worker")seen.push(req.revisionName);return health(req); };
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).nextAction,"resume-activate");
+  assert.equal((await createOpsCoreActivation(f.options).resume()).phase,"TARGET_ACTIVE");
+  assert.deepEqual(f.calls,[f.recovery.rejectionCorrelationId,f.recovery.correctedWriteCorrelationId]);
+  assert.ok(seen.length && seen.every(name=>name===f.recovery.correctedRevisionName));
+  assert.deepEqual(f.log.filter(x=>x.startsWith("put:")),writes);
+  assert.equal((await createOpsCoreActivation(f.options).observe({customDomains:["ops.corgtex.com"]})).complete,true);
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).historical,true);
+  for (const key of [f.recoveryKey,f.routeKey]) {
+    const saved=f.records.get(key);f.records.delete(key);
+    await assert.rejects(createOpsCoreActivation(f.options).reconcile());
+    f.records.set(key,saved);
+  }
+});
+
+for (const [label, change] of [
+  ["wrong intent hash", f=>f.records.set(f.recoveryKey,JSON.stringify({...f.recovery,originalCreateIntentSha256:"a".repeat(64)}))],
+  ["replaced corrected body", f=>f.records.set(f.recoveryKey,JSON.stringify({...f.recovery,correctedBodySha256:"b".repeat(64)}))],
+  ["replaced external revision", f=>{f.map.get(f.appId("worker")+"/revisions").body.value[0].properties.template.containers[0].image+="a";}],
+  ["duplicate correlation", f=>f.records.set(f.recoveryKey,JSON.stringify({...f.recovery,correctedWriteCorrelationId:f.recovery.rejectionCorrelationId}))],
+  ["unrelated cloud activity", f=>{f.options.readRecoveryActivity=async()=>[];}],
+  ["foreign certificate", f=>{f.map.get(f.route.certificateId).body.properties.subjectName="foreign.example";}],
+  ["extra route", f=>{f.map.get(f.appId("web")).body.properties.configuration.ingress.customDomains.push({name:"other.example"});}],
+]) test(`external worker recovery rejects ${label} without another create`,async()=>{
+  const f=await rejectedWorkerFixture();change(f);
+  await assert.rejects(createOpsCoreActivation(f.options).resume());
+  assert.deepEqual(f.log.filter(x=>x.startsWith("put:")),["put:web","put:worker"]);
+  assert.equal(f.log.some(x=>x.startsWith("scheduler:")),false);
+});
+
+test("accepts only named complete probe permutations, empty managed registry login and fixed-web null rules", async()=>{
+  let tamper=false;
+  const f=fixture({mutateRead(req,r){
+    const project=t=>{if(!t)return;const c=t.containers[0];c.probes.reverse();if(tamper)c.probes[0].type=c.probes[1].type;
+      if(c.name==="web")t.scale.rules=null;};
+    if(r.body?.properties?.configuration){const reg=r.body.properties.configuration.registries[0];reg.username="";reg.passwordSecretRef="";project(r.body.properties.template);}
+    if(req.resourceId.endsWith("/revisions"))for(const row of r.body.value)project(row.properties.template);
+  }});
+  assert.equal((await createOpsCoreActivation(f.options).activate()).phase,"TARGET_ACTIVE");
+  tamper=true;await assert.rejects(createOpsCoreActivation(f.options).observe());
+});
+
+test("worker revision may omit its nondefault intervals only with the exact full concurrent app scale", async()=>{
+  let drift="";
+  const f=demandFixture({mutateRead(req,r){
+    if(req.resourceId.endsWith("/fixture-worker/revisions")) {
+      const scale=r.body.value[0].properties.template.scale;
+      scale.cooldownPeriod=null;delete scale.pollingInterval;
+      if(drift==="revision")scale.pollingInterval=30;
+      if(drift==="rule")scale.rules[0].name="foreign";
+    } else if(req.resourceId.endsWith("/fixture-worker")&&drift==="app"&&r.body?.properties?.template) {
+      r.body.properties.template.scale.pollingInterval=15;
+    }
+  }});
+  assert.equal((await createOpsCoreActivation(f.options).activate()).phase,"TARGET_ACTIVE");
+  for(drift of ["app","revision","rule"])await assert.rejects(createOpsCoreActivation(f.options).observe());
+});
+
+test("a retained long plan can submit a never-attempted worker exactly once under the safe suffix", async()=>{
+  const f=await rejectedWorkerFixture();
+  const oldIntent=[...f.records].find(([k,v])=>k.endsWith("/intent.json")&&JSON.parse(v).kind==="azure.create.worker")[0];
+  f.records.delete(oldIntent);f.records.delete(f.recoveryKey);f.records.delete(f.routeKey);
+  f.map.get(f.appId("web")).body.properties.configuration.ingress.customDomains=[];
+  f.map.set(f.appId("worker"),missing());
+  const priorArm=f.options.armTransport;
+  f.options.armTransport=async req=>{
+    const res=await priorArm(req);
+    return req.method==="PUT"&&req.resourceId===f.appId("worker") ? {status:202} : res;
+  };
+  const before=f.log.filter(x=>x==="put:worker").length;
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).nextAction,"resume-activate");
+  assert.equal((await createOpsCoreActivation(f.options).resume()).phase,"TARGET_ACTIVE");
+  assert.equal((await createOpsCoreActivation(f.options).reconcile()).historical,true);
+  assert.equal(f.log.filter(x=>x==="put:worker").length,before+1);
+  assert.equal(f.map.get(f.appId("worker")).body.properties.latestRevisionName.length,54);
+});

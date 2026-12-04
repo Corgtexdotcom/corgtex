@@ -10,6 +10,7 @@ import { Prisma, type EventStatus, type NewspaperCadence, type WorkflowJobStatus
 import { logger, prisma, type AppActor } from "@corgtex/shared";
 import { withWorkspaceSupportExecution, withMcpConnectionExecution, withMeetingTranscriptWorker, isMeetingTranscriptWorkerJob } from "@corgtex/domain";
 import { deriveJobsForEvent } from "./derive-jobs";
+import { decodeActionEvent } from "@corgtex/shared/work-item-events";
 import { handleReleaseDiagnostic } from "./release-diagnostic-handler";
 import { deriveDispatchNotifications } from "./derive-notifications";
 import { createActionAssignmentNotification } from "./action-assignment-notifications";
@@ -620,9 +621,17 @@ async function failEvent(event: ClaimedEvent, error: unknown) {
   });
 }
 
-async function completeJob(jobId: string) {
-  await prisma.workflowJob.update({
-    where: { id: jobId },
+// Compare the claim atomically with settlement. An unrenewed generic handler
+// may outlive the reclaim window; only an actual takeover invalidates its claim.
+function genericClaimWhere(job: ClaimedJob, workerId: string): Prisma.WorkflowJobWhereInput {
+  return { id: job.id, workspaceId: job.workspaceId, type: job.type, status: "RUNNING",
+    lockedBy: workerId, attempts: job.attempts, startedAt: job.startedAt,
+    lockedAt: job.lockedAt };
+}
+
+async function completeJob(job: ClaimedJob, workerId: string) {
+  return prisma.workflowJob.updateMany({
+    where: genericClaimWhere(job, workerId),
     data: {
       status: "COMPLETED",
       completedAt: new Date(),
@@ -633,12 +642,12 @@ async function completeJob(jobId: string) {
   });
 }
 
-async function failJob(job: ClaimedJob, error: unknown) {
+async function failJob(job: ClaimedJob, workerId: string, error: unknown) {
   const message = error instanceof Error ? error.message : "Unknown worker error.";
-  const status: WorkflowJobStatus = job.attempts >= MAX_ATTEMPTS || executionAuthorizationRevoked(error) ? "FAILED" : "PENDING";
+  const status: WorkflowJobStatus = job.attempts >= MAX_ATTEMPTS || executionAuthorizationRevoked(error) || (error instanceof Error && (error as Error & {code?: string}).code === "AGENT_RUN_RECOVERY_REQUIRED") ? "FAILED" : "PENDING";
 
-  await prisma.workflowJob.update({
-    where: { id: job.id },
+  return prisma.workflowJob.updateMany({
+    where: genericClaimWhere(job, workerId),
     data: {
       status,
       error: message,
@@ -1218,6 +1227,14 @@ export async function dispatchPendingEvents(workerId: string, batchSize = DEFAUL
   for (const event of events) {
     try {
       await withWorkspaceSupportExecution(event, () => withMcpConnectionExecution(event, () => prisma.$transaction(async (tx) => {
+        const actionEvent = decodeActionEvent(event);
+        if (actionEvent.status === "invalid" || actionEvent.status === "unsupported-version") {
+          logger.warn("action_event_sync_rejected", {
+            eventId: event.id, eventType: event.type, workspaceId: event.workspaceId,
+            decodeStatus: actionEvent.status,
+            ...(actionEvent.status === "invalid" ? { reason: actionEvent.reason } : { version: actionEvent.version }),
+          });
+        }
         const derivedJobs = deriveJobsForEvent(event);
         for (const job of derivedJobs) {
           let dependsOnJobId: string | null = null;
@@ -1341,7 +1358,11 @@ async function processClaimedJob(workerId: string, job: ClaimedJob) {
           data: { status: "COMPLETED", completedAt: new Date(), error: null, lockedAt: null, lockedBy: null },
         });
       } else if (!superseded) {
-        await completeJob(job.id);
+        const settled = await completeJob(job, workerId);
+        if (settled.count !== 1) {
+          logger.warn("workflow_job_claim_lost", {jobId: job.id, workerId, attempts: job.attempts});
+          return;
+        }
       }
     }
   } catch (error) {
@@ -1384,7 +1405,11 @@ async function processClaimedJob(workerId: string, job: ClaimedJob) {
           lockedAt: null, lockedBy: null },
       });
     } else {
-      await failJob(job, error);
+      const settled = await failJob(job, workerId, error);
+      if (settled.count !== 1) {
+        logger.warn("workflow_job_claim_lost", {jobId: job.id, workerId, attempts: job.attempts});
+        return;
+      }
     }
   } finally {
     await sqlLease?.stop();

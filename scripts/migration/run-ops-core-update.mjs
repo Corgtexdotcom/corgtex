@@ -1,3 +1,4 @@
+import { createOpsCoreSchedulerProofReader } from "./ops-core-scheduler-logs.mjs";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -8,10 +9,14 @@ import { AzureCliCredential } from "@azure/identity";
 import { ContainerClient } from "@azure/storage-blob";
 import { archiveEvidenceHash as hash } from "./ops-core-archive.mjs";
 import { validateCutoverJournal } from "./ops-core-custody.mjs";
-import { opsCoreAzureTargetBindingSha256 } from "./ops-core-azure-target.mjs";
+import { opsCoreAzureTargetBindingSha256, opsCoreAzureTargetDiagnostic } from "./ops-core-azure-target.mjs";
 import { azureProviderOperationStore, providerOperationDiagnostic } from "./ops-core-provider-operations.mjs";
 import { openOpsCoreReleaseCustody, opsCoreReleaseCustodyDiagnostic } from "./ops-core-release-custody.mjs";
-import { buildHealthProbeJobDefinition, createHealthJobDispatcher } from "./ops-core-health-job.mjs";
+import { buildHealthProbeJobDefinition, createHealthJobDispatcher, healthJobDiagnostic } from "./ops-core-health-job.mjs";
+import { healthProbeDiagnostic } from "./ops-core-health-probe.mjs";
+import { opsCoreActivationDiagnostic } from "./ops-core-activation.mjs";
+import { ManagedAzureContainerAppError } from "../release/managed-azure-container-app-transport.mjs";
+import { managedAzureWorkerDemandDiagnostic } from "../release/managed-azure-worker-demand.mjs";
 import { validateOpsCoreUpdatePlan, runOpsCoreUpdate, opsCoreUpdateDiagnostic } from "./ops-core-update.mjs";
 
 const LIMIT = 2 * 1024 * 1024;
@@ -118,7 +123,7 @@ export async function assertRetainedUpdateAuthority(envelope, container, signal)
 }
 
 export async function executeOpsCoreUpdate(action, input, dependencies = {}) {
-  need(["apply", "reconcile", "recover"].includes(action), "UPDATE_ACTION_INVALID");
+  need(["apply", "reconcile", "recover", "resume"].includes(action), "UPDATE_ACTION_INVALID");
   const envelope = validateUpdateEnvelope(input), p = envelope.plan;
   await (dependencies.identityCheck ?? assertUpdateAzureIdentity)(envelope.operator.azureIdentity);
   const container = (dependencies.containerFactory ?? client)(envelope.operator.custodyContainerUrl);
@@ -127,6 +132,18 @@ export async function executeOpsCoreUpdate(action, input, dependencies = {}) {
   // controller plan. A different probe job cannot bypass an uncertain start.
   const envelopeKey = `update-envelopes/${p.domain}/${p.releaseId}.json`;
   const existing = await readUpdateBlob(container, envelopeKey, undefined, true);
+  if (action === "resume") {
+    // Resume must never initialize a new owner/envelope. Native custody repeats
+    // these immutable checks while holding its lease before the controller runs.
+    need(existing !== null && same(existing, envelope), "UPDATE_RESUME_ENVELOPE_MISSING");
+    const binding = { schemaVersion: 1, domain: p.domain, targetBindingSha256: opsCoreAzureTargetBindingSha256(p.target) };
+    const root = `release-custody/${p.domain}`, owner = await readUpdateBlob(container, `${root}/owner.json`);
+    need(owner.domain === binding.domain && owner.targetBindingSha256 === binding.targetBindingSha256
+      && same(owner.current, { releaseId: p.releaseId, planSha256: hash(p), status: "unfinished", resultSha256: null }), "UPDATE_RESUME_OWNER_MISMATCH");
+    need(same(await readUpdateBlob(container, `${root}/releases/${p.releaseId}/plan.json`),
+      { ...binding, releaseId: p.releaseId, planSha256: hash(p), plan: p })
+      && await readUpdateBlob(container, `${root}/releases/${p.releaseId}/result.json`, undefined, true) === null, "UPDATE_RESUME_PLAN_MISMATCH");
+  }
   if (existing === null) {
     const text = JSON.stringify(envelope);
     await container.getBlockBlobClient(envelopeKey).upload(text, Buffer.byteLength(text), { conditions: { ifNoneMatch: "*" },
@@ -165,6 +182,7 @@ export async function executeOpsCoreUpdate(action, input, dependencies = {}) {
     }
     const result = await (dependencies.runUpdate ?? runOpsCoreUpdate)({ plan: p, custody, operationStore, action,
       assertDeploymentAuthority: authority,
+      ...(p.workerDemand ? { schedulerProof: createOpsCoreSchedulerProofReader({ health: envelope.health.baseline, schedulerJobName: p.workerDemand.schedulerJobName }) } : {}),
       prepareHealth: async ({ phase }) => {
         const phases = phase === "baseline" ? ["baseline"] : ["baseline", "incoming", "recovery"];
         for (const name of phases) await dispatchers[name].prepare();
@@ -173,6 +191,14 @@ export async function executeOpsCoreUpdate(action, input, dependencies = {}) {
         need(Object.hasOwn(dispatchers, phase), "UPDATE_HEALTH_PHASE_INVALID");
         const h = envelope.health[phase];
         return dispatchers[phase].probeHealth({ role: "worker", ...h.worker, revisionName, invocationContext, signal });
+      },
+      settleHealth: async ({ phase, plan, index }) => {
+        need(["baseline", "incoming"].includes(phase) && same(plan, envelope.health[phase]), "UPDATE_RESUME_HEALTH_PLAN_MISMATCH");
+        const retained = await dispatchers[phase].readRetainedStart();
+        need(retained?.input.index === index && same(retained.input.plan, plan), "UPDATE_RESUME_HEALTH_SLOT_MISMATCH");
+        const found = await dispatchers[phase].reconcileStart();
+        need(["Succeeded", "Failed", "Stopped"].includes(found.status), "UPDATE_RESUME_HEALTH_UNSETTLED");
+        return { complete: true, phase, planSha256: hash(plan), index };
       } });
     return { status: result.outcome, freshAcceptance: true, domain: p.domain, releaseId: p.releaseId, resultSha256: hash(result) };
   } finally { await custody.close(); }
@@ -193,20 +219,28 @@ export async function downloadUpdateEnvelope({ domain, sha256, output, env = pro
   try { await file.writeFile(JSON.stringify(e)); await file.sync(); } finally { await file.close(); }
 }
 
-export async function updateMain(argv = process.argv.slice(2)) {
+export async function updateMain(argv = process.argv.slice(2), dependencies = {}) {
   try {
     if (argv[0] === "fetch-envelope") {
       need(argv.length === 4, "UPDATE_ARGUMENTS_INVALID");
-      await downloadUpdateEnvelope({ domain: argv[1], sha256: argv[2], output: argv[3] });
+      await (dependencies.downloadEnvelope ?? downloadUpdateEnvelope)({ domain: argv[1], sha256: argv[2], output: argv[3] });
       process.stdout.write("UPDATE_ENVELOPE_VERIFIED\n");
     } else {
       need(argv.length === 2, "UPDATE_ARGUMENTS_INVALID");
-      const result = await executeOpsCoreUpdate(argv[0], await readPrivateUpdateEnvelope(argv[1]));
+      const envelope = await (dependencies.readEnvelope ?? readPrivateUpdateEnvelope)(argv[1]);
+      const result = await (dependencies.execute ?? executeOpsCoreUpdate)(argv[0], envelope);
       process.stdout.write(`${JSON.stringify(result)}\n`);
     }
   } catch (error) {
-    const code = error instanceof CliError ? error.message : opsCoreUpdateDiagnostic(error)
-      ?? opsCoreReleaseCustodyDiagnostic(error) ?? providerOperationDiagnostic(error) ?? "UPDATE_RECONCILIATION_REQUIRED";
+    const known = error instanceof CliError ? error.message : opsCoreUpdateDiagnostic(error)
+      ?? opsCoreReleaseCustodyDiagnostic(error) ?? providerOperationDiagnostic(error)
+      ?? healthJobDiagnostic(error) ?? healthProbeDiagnostic(error) ?? opsCoreAzureTargetDiagnostic(error)
+      ?? opsCoreActivationDiagnostic(error) ?? managedAzureWorkerDemandDiagnostic(error)
+      ?? (error instanceof ManagedAzureContainerAppError ? error.code : null);
+    // Only typed diagnostic codes cross the CLI boundary, never arbitrary
+    // messages, provider bodies, transport details, causes or stack traces.
+    const code = typeof known === "string" && /^[A-Z][A-Z0-9_]{2,99}$/.test(known)
+      ? known : "UPDATE_RECONCILIATION_REQUIRED";
     process.stderr.write(`${code}\n`); process.exitCode = 1;
   }
 }
