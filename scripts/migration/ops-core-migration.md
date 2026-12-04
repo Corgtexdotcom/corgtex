@@ -302,7 +302,13 @@ image, not a public download. Default test runs skip this explicit local fixture
 Keep plan and credential JSON files owned by the operator with mode0600 and no
 symlinks. Credentials are separate from the retained plan:
 `sourceConfig`, `readerConfig`, `targetAdminConfig`, `objectSource`, `redisSource`
-and optional `railwayToken`. PostgreSQL objects use the existing rehearsal config
+and one Railway API credential. Use `railwayProjectToken` for a project token scoped
+to the source environment. The operator checks its project and environment before
+source operations. Existing bearer credentials use `railwayToken`. An optional
+`railwaySshIdentityFile` selects an already registered operator SSH key at an
+absolute path. This uses OpenSSH with strict host verification for the instance
+identified by the provider. The operator must already trust the Railway SSH host key.
+PostgreSQL objects use the existing rehearsal config
 shape; the Azure connection requires verified TLS. Keep artifacts in a private,
 ignored directory. Before fencing, retain the exact original source PostgreSQL
 password in the independent custody vault and bind its immutable version as
@@ -605,6 +611,7 @@ historical source-fence evidence hash.
 ```sh
 node scripts/migration/run-ops-core-update.mjs apply /private/update-envelope.json
 node scripts/migration/run-ops-core-update.mjs reconcile /private/update-envelope.json
+node scripts/migration/run-ops-core-update.mjs resume /private/update-envelope.json
 node scripts/migration/run-ops-core-update.mjs recover /private/update-envelope.json
 ```
 
@@ -633,6 +640,19 @@ reads. An explicit recovery uses distinct recorded effects and the approved Azur
 recovery images. It preserves the current database; it does not reactivate the old
 Railway source. Unknown forward effects must settle before recovery proceeds.
 Never clear an unfinished owner or use a new release identifier to bypass it.
+For demand-mode updates interrupted after both incoming template intents exist,
+`resume` continues the **same envelope and unfinished release**. It requires the
+completed incoming web, scheduler-disable, stop and drain receipts, the retained
+phase plan, and no recovery/unchanged decision or result. Fresh paired inventories
+and exact template/configuration checks settle every inherited provider intent
+before another effect can start. A pending worker PATCH is read back, never
+repeated; acknowledged provisioning is observed for at most three minutes while
+ownership, cancellation, stopped state and exact template binding remain valid.
+The original baseline health is not rerun after its web has been drained. Only
+missing subsequent intents may start the incoming worker, prove and enable its
+scheduler, and earn fresh final health. Earlier interruptions still use
+`reconcile` or approved `recover`. An absent or ambiguous inherited write blocks
+resume; it is never converted into permission to replay a provider request.
 If ownership was interrupted before baseline retention, reconciliation first
 proves the operation prefix is empty. A preflight failure after retention can
 also finish unchanged when the complete prefix contains only the baseline and
