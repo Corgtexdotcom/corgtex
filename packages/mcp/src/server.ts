@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { supportsAgentGovernancePrompt } from "@corgtex/domain";
 /**
  * Corgtex MCP server — every workspace operation Claude/ChatGPT/Cursor can perform.
  *
@@ -1321,22 +1322,18 @@ export function createCorgtexMcpServer(sessionCtx: McpSessionContext): McpServer
 
   tool(
     "execute_external_tool",
-    "Execute a same-user delegated external MCP tool, such as a Notion tool, under the authenticated user's connected account. Normal writes auto-run when explicit/high-confidence; sensitive Corgtex actions are not routed through this generic gateway.",
+    "Execute a same-user delegated external MCP tool, such as a Notion tool, under the authenticated user's connected account. Operation is server-derived and normal writes require valid high confidence; sensitive Corgtex actions are not routed through this generic gateway.",
     {
       providerKey: z.enum(["notion"]).describe("Connected external provider key"),
       toolName: z.string().describe("External MCP tool name to execute"),
       arguments: z.record(z.string(), z.unknown()).optional().describe("External MCP tool arguments"),
-      operation: z.enum(["read", "write"]).optional().describe("External operation class. Unknown tools default to write."),
       confidence: z.number().optional().describe("Model confidence from 0 to 1 when available"),
-      explicitUserIntent: z.boolean().optional().describe("True only when the user explicitly asked for this external execution."),
     },
-    async ({ providerKey, toolName, arguments: args, operation, confidence, explicitUserIntent }: {
+    async ({ providerKey, toolName, arguments: args, confidence }: {
       providerKey: "notion";
       toolName: string;
       arguments?: Record<string, unknown>;
-      operation?: "read" | "write";
       confidence?: number;
-      explicitUserIntent?: boolean;
     }) => {
       requireToolCapability("execute_external_tool");
       const result = await executeExternalMcpTool(actor, {
@@ -1344,9 +1341,7 @@ export function createCorgtexMcpServer(sessionCtx: McpSessionContext): McpServer
         providerKey,
         toolName,
         arguments: args ?? {},
-        operation,
         confidence,
-        explicitUserIntent: explicitUserIntent === true,
       });
       return structuredJsonResult(result as Record<string, unknown>);
     },
@@ -2287,7 +2282,8 @@ export function createCorgtexMcpServer(sessionCtx: McpSessionContext): McpServer
           category: config.category,
           enabled: config.enabled,
           modelOverride: config.modelOverride,
-          hasGovernancePolicy: Boolean(config.governancePolicy?.trim()),
+          hasGovernancePolicy: config.hasGovernancePolicy ?? Boolean(config.governancePolicy?.trim()),
+          governancePromptSupported: supportsAgentGovernancePrompt(config.agentKey),
           costTier: config.costTier,
         })),
       });
@@ -2310,7 +2306,7 @@ export function createCorgtexMcpServer(sessionCtx: McpSessionContext): McpServer
 
   tool(
     "update_agent_policy",
-    "Update an agent governance policy or model override for support repair. Returns only redacted policy state.",
+    "Update saved governance guidance or model override for support repair. Source proof is required for prompt use; unsupported routes have no policy prompt effect. This does not grant approvals, scopes, or spending authority. Returns redacted policy state.",
     {
       agentKey: z.string(),
       governancePolicy: z.string().nullable().optional(),
@@ -2330,7 +2326,8 @@ export function createCorgtexMcpServer(sessionCtx: McpSessionContext): McpServer
           agentKey: config.agentKey,
           enabled: config.enabled,
           modelOverride: config.modelOverride,
-          hasGovernancePolicy: Boolean(config.governancePolicy?.trim()),
+          hasGovernancePolicy: config.hasGovernancePolicy ?? Boolean(config.governancePolicy?.trim()),
+          governancePromptSupported: supportsAgentGovernancePrompt(config.agentKey),
           updatedAt: config.updatedAt,
         },
       });

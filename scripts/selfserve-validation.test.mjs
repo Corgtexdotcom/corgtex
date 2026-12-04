@@ -13,7 +13,7 @@ import {
 } from "./lib/selfserve-validation-target.mjs";
 import { openSelfserveValidationSession } from "./selfserve-validation-smoke.mjs";
 import { resolveProductionValidationContext, requiresProductionAppRelease } from "./production-validation-context.mjs";
-import { isolatedInputs, requireFullIsolatedMatrix, stageIsolatedImages, ghcrPreparationInputs, withGhcrReadAuth, runIsolatedValidation } from "./selfserve-validation-isolated.mjs";
+import { isolatedSmokeMounts, isolatedInputs, requireFullIsolatedMatrix, stageIsolatedImages, ghcrPreparationInputs, withGhcrReadAuth, runIsolatedValidation } from "./selfserve-validation-isolated.mjs";
 import { selfserveOutcome } from "./selfserve-validation-outcome.mjs";
 import { schemaAuditConnection, schemaAuditPrismaConnection, AUDITOR_PRIVILEGES_SQL } from "./selfserve-validation-schema.mjs";
 import { databaseIdentity } from "./accepted-core-baseline.mjs";
@@ -264,14 +264,16 @@ describe("workflow and fixture secret isolation", () => {
   const ci = workflow("ci"), validation = workflow("production-validation"), recovery = workflow("auto-revert");
   it("retires Core CI and automatic source reverts", () => {
     expect(ci.jobs["smoke-prod"]).toBeUndefined();
-    expect(ci.jobs["smoke-target"].steps[0].env.TARGET).toBe(target.name);
-    expect(ci.jobs["smoke-selfserve"].if).toContain("needs.smoke-target.outputs.target == 'selfserve-validation'");
+    expect(ci.jobs["smoke-target"]).toBeUndefined();
+    expect(ci.jobs["smoke-selfserve"]).toBeUndefined();
     expect(recovery.jobs.revert).toBeUndefined();
-    expect(Object.keys(validation.jobs)).toEqual(["validation-context", "selfserve-live", "selfserve-isolated", "selfserve-parity", "selfserve-outcome"]);
+    expect(Object.keys(validation.jobs)).toEqual(["validation-context", "selfserve-live", "selfserve-isolated", "selfserve-parity", "selfserve-outcome", "observe-prod"]);
   });
-  it("exposes only dedicated credentials to reusable selfserve validation, no broad DB/ADMIN fallback", () => {
-    expect(Object.keys(ci.jobs["smoke-selfserve"].secrets).sort()).toEqual(["SELFSERVE_SCHEMA_AUDITOR_URL", "SELFSERVE_VALIDATION_EMAIL", "SELFSERVE_VALIDATION_PASSWORD"]);
+  it("exposes only dedicated secrets to live Selfserve validation", () => {
     const live = JSON.stringify(validation.jobs["selfserve-live"]);
+    expect([...new Set(live.match(/secrets\.SELFSERVE_[A-Z_]+/g))].sort()).toEqual([
+      "secrets.SELFSERVE_SCHEMA_AUDITOR_URL", "secrets.SELFSERVE_VALIDATION_EMAIL", "secrets.SELFSERVE_VALIDATION_PASSWORD",
+    ]);
     expect(live).not.toMatch(/secrets\.(?:ADMIN_|PRODUCTION_DATABASE_URL|PRODUCTION_VALIDATION_ADMIN_)/);
     expect(live).toContain("selfserve-validation-schema.mjs");
     expect(live).toContain("selfserve-validation-navigation.mjs");
@@ -280,8 +282,7 @@ describe("workflow and fixture secret isolation", () => {
     const isolated = validation.jobs["selfserve-isolated"];
     expect(isolated.environment).toBeUndefined();
     expect(JSON.stringify(isolated).match(/secrets\.[A-Za-z_]+/g)).toEqual(["secrets.GITHUB_TOKEN"]);
-    expect(isolated.permissions).toEqual({ contents: "read", packages: "read" });
-    expect(ci.jobs["smoke-selfserve"].permissions.packages).toBe("read");
+    expect(isolated.permissions).toEqual({ actions: "read", contents: "read", packages: "read" });
     expect(isolated.env.SELFSERVE_IMAGE_READ_TOKEN).toBeUndefined();
     const tokenSteps = isolated.steps.filter((step) => step.env?.SELFSERVE_IMAGE_READ_TOKEN);
     expect(tokenSteps).toHaveLength(1);
@@ -289,6 +290,24 @@ describe("workflow and fixture secret isolation", () => {
     const runner = readFileSync(new URL("./selfserve-validation-isolated.mjs", import.meta.url), "utf8");
     for (const fragment of ["--internal", "--pull=never", "--cpus=1", "--memory=1g", "source-intake-production-smoke.mjs", "briefing-fixture-production-smoke.mjs", "ISOLATED_CLEANUP_FAILED"]) expect(runner).toContain(fragment);
     expect(runner).not.toMatch(/--publish|--network=host/);
+  });
+  it.each(["source-intake-production-smoke.mjs", "briefing-fixture-production-smoke.mjs"])(
+    "mounts reviewed %s over the accepted source at the actual runner entrypoint", (script) => {
+      const args = isolatedSmokeMounts({ source: "/accepted-716", scripts: "/verifier/scripts",
+        laneOutput: "/output/lane", tlsDirectory: "/ephemeral/tls", script });
+      expect(args).toEqual(["-v", "/accepted-716:/app:ro",
+        "-v", `/verifier/scripts/${script}:/app/scripts/${script}:ro`,
+        "-v", "/output/lane:/proof", "-v", "/ephemeral/tls:/fixture-tls:ro",
+        "-v", "/verifier/scripts/selfserve-validation-browser.mjs:/fixture-browser.mjs:ro"]);
+      const runner = readFileSync(new URL("./selfserve-validation-isolated.mjs", import.meta.url), "utf8");
+      expect(runner).toContain("...isolatedSmokeMounts({ source, scripts, laneOutput, tlsDirectory, script })");
+      expect(runner).toContain('"-w", "/app"');
+      expect(runner).toContain("scripts/${script} https://fixture-web:3443 /proof");
+      expect(args.filter((arg) => arg.includes(":/app"))).toHaveLength(2);
+    });
+  it("does not allow the verifier overlay to replace arbitrary accepted application files", () => {
+    expect(() => isolatedSmokeMounts({ script: "../packages/domain/src/brain.ts" }))
+      .toThrow("ISOLATED_SMOKE_SCRIPT_INVALID");
   });
   it.each([
     ["selfserve-validation-browser.mjs", {}, "ISOLATED_TLS_PIN_REQUIRED"],
@@ -312,8 +331,8 @@ describe("workflow and fixture secret isolation", () => {
   it("requires outcome uploads and the selected complete job, while preserving Ops observation", () => {
     expect(validation.jobs["selfserve-outcome"].needs).toEqual(["validation-context", "selfserve-live", "selfserve-isolated", "selfserve-parity"]);
     expect(validation.jobs["selfserve-outcome"].steps.at(-1).with["if-no-files-found"]).toBe("error");
-    expect(ci.jobs["smoke-mode-gate"].steps[0].run).toContain('test "$SELFSERVE_PROOF" = true');
-    const observation = JSON.stringify(ci.jobs["observe-prod"]);
+    const observation = JSON.stringify(validation.jobs["observe-prod"]);
+    expect(observation).toContain("needs.selfserve-outcome.outputs.available == 'true'");
     expect(observation).toContain("observation_targets=azure-selfserve,ops");
     expect(observation).not.toContain("backup-app");
   });

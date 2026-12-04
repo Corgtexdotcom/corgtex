@@ -1,6 +1,8 @@
+import { matchesSelfserveBaseline } from "./managed-azure-selfserve-baseline.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 const execFileAsync = promisify(execFile);
 const API_VERSION = "2025-01-01";
@@ -8,12 +10,14 @@ const MANAGEMENT_ORIGIN = "https://management.azure.com";
 const MAX_JSON_BYTES = 256 * 1024;
 const REQUEST_TIMEOUT_MS = 20_000;
 const OPERATION_TIMEOUT_MS = 180_000;
+const CENSUS_TIMEOUT_MS = 180_000, CENSUS_SPACING_MS = 500, CENSUS_HEARTBEAT_MS = 15_000;
 const PATCH_CONTENT_TYPE = "application/json";
 const RELEASE_ENV = Object.freeze([
   "CORGTEX_RELEASE_GIT_SHA",
   "CORGTEX_RELEASE_IMAGE_TAG",
   "CORGTEX_RELEASE_VERSION",
 ]);
+const VERIFIED_BASELINE = Symbol("verified selfserve baseline");
 const RUNTIME_GITHUB_SHA_ENV = "GITHUB_SHA";
 const LOWERCASE_GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
@@ -188,7 +192,8 @@ function canonicalizeTemplateIdentity(template, location, revisionName, input) {
     || typeof template.revisionSuffix !== "string"
     || !revisionNameMatches(appName, template, revisionName)) fail("AZURE_TEMPLATE_INVALID");
   const container = template.containers[0];
-  let imageDigest = input.imageDigest;
+  const adopted = input[VERIFIED_BASELINE];
+  let imageDigest = input.imageDigest ?? adopted?.digest;
   if (imageDigest === undefined) {
     const match = new RegExp(`^${target.acrServer.replaceAll(".", "\\.")}\\/corgtex\\/${role}@(sha256:[0-9a-f]{64})$`).exec(container?.image);
     if (!match) fail("AZURE_IMAGE_MISMATCH");
@@ -196,7 +201,7 @@ function canonicalizeTemplateIdentity(template, location, revisionName, input) {
   }
   const expected = expectedImage(target, role, imageDigest);
   if (!container || typeof container.name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(container.name)
-    || container.image !== expected) fail("AZURE_IMAGE_MISMATCH");
+    || container.image !== (adopted?.taggedImage ?? expected) || (adopted && expected !== adopted.image)) fail("AZURE_IMAGE_MISMATCH");
   assertReleaseEnvironment(container, release);
   // Generic fleet releases do not own the separate scheduler writer. Only the
   // explicit demand-aware Core/Ops release controller may update this runtime.
@@ -209,7 +214,7 @@ function canonicalizeTemplateIdentity(template, location, revisionName, input) {
     revisionName,
     revisionSuffix: template.revisionSuffix,
     containerName: container.name,
-    image: container.image,
+    image: expected,
     imageDigest,
     template,
     templateDigest: managedAzureTemplateDigest(template),
@@ -266,7 +271,7 @@ export function managedAzureConsumptionEphemeralStorage(cpu) {
   return cpu <= 0.25 ? "1Gi" : cpu <= 0.5 ? "2Gi" : cpu <= 1 ? "4Gi" : "8Gi";
 }
 
-export function assertManagedAzureRevisionProjection(expectedTemplate, revisionTemplate, appName, revisionName) {
+export function assertManagedAzureRevisionProjection(expectedTemplate, revisionTemplate, appName, revisionName, liveWorker) {
   const expected = safeJsonClone(expectedTemplate);
   const actual = safeJsonClone(revisionTemplate);
   if (!revisionNameMatches(appName, expected, revisionName)
@@ -278,6 +283,18 @@ export function assertManagedAzureRevisionProjection(expectedTemplate, revisionT
     delete actual.revisionSuffix;
   }
   const expectedContainer = expected.containers[0]; const actualContainer = actual.containers[0];
+  // ARM app templates can serialize an empty literal alongside a secretRef.
+  // The immutable revision omits just that placeholder. Retain the exact
+  // name, secretRef, ordering, and any nonempty literal for comparison.
+  if (Array.isArray(expectedContainer.env) && Array.isArray(actualContainer.env)) {
+    expectedContainer.env.forEach((entry, index) => {
+      const projected = actualContainer.env[index];
+      if (entry.value === "" && typeof entry.secretRef === "string" && entry.secretRef.length
+        && projected?.name === entry.name && projected.secretRef === entry.secretRef && !Object.hasOwn(projected, "value")) {
+        delete entry.value;
+      }
+    });
+  }
   const defaultStorage = managedAzureConsumptionEphemeralStorage(expectedContainer.resources?.cpu);
   if (defaultStorage && expectedContainer.resources?.ephemeralStorage === defaultStorage && actualContainer.resources?.ephemeralStorage == null) {
     delete expectedContainer.resources.ephemeralStorage;
@@ -287,6 +304,18 @@ export function assertManagedAzureRevisionProjection(expectedTemplate, revisionT
   if (emptyProbes(expectedContainer.probes) && emptyProbes(actualContainer.probes)) {
     delete expectedContainer.probes;
     delete actualContainer.probes;
+  }
+  // ACA omits the demand intervals from revisions even when their nondefault
+  // values are retained on the current app. Only the same live revision can
+  // supply them. Remaining rules, auth, role and template still compare exactly.
+  const live = liveWorker?.app, liveTemplate = live?.properties?.template, scale = expected.scale;
+  if (liveWorker && typeof live?.id === "string" && live.id.toLowerCase() === liveWorker.resourceId.toLowerCase()
+    && live.name === appName && live.properties.provisioningState === "Succeeded" && live.properties.latestRevisionName === revisionName
+    && liveTemplate?.containers?.length === 1 && liveTemplate.containers[0].name === "worker" && expectedContainer.name === "worker"
+    && liveTemplate.containers[0].image === expectedContainer.image && liveTemplate.containers[0].env?.some(e => e.name === "WORKER_EXECUTION_MODE" && e.value === "queue-only")
+    && scale?.minReplicas === 0 && scale.maxReplicas === 1 && scale.cooldownPeriod === 30 && scale.pollingInterval === 10
+    && canonicalJson(scale) === canonicalJson(liveTemplate.scale) && actual.scale) {
+    for (const key of ["cooldownPeriod", "pollingInterval"]) if (actual.scale[key] == null) actual.scale[key] = scale[key];
   }
   for (const [key, value] of [["cooldownPeriod", 300], ["pollingInterval", 30]]) {
     if (expected.scale?.[key] === value && actual.scale?.[key] == null) {
@@ -305,6 +334,18 @@ function revisionUrl(target, appName, revisionName, suffix = "") {
   if (!revisionName.startsWith(`${appName}--`)
     || !/^[a-z][a-z0-9-]*[a-z0-9]--[a-z0-9][a-z0-9-]*$/.test(revisionName)) fail("AZURE_REVISION_INVALID");
   return `${MANAGEMENT_ORIGIN}/subscriptions/${target.subscriptionId}/resourceGroups/${encodeURIComponent(target.resourceGroup)}/providers/Microsoft.App/containerApps/${appName}/revisions/${revisionName}${suffix}?api-version=${API_VERSION}`;
+}
+
+function nextRevisionPage(link, first) {
+  const invalid = () => fail("AZURE_EXCLUSIVE_REVISION_LIST_INVALID", true);
+  let page;
+  try { page = new URL(link); } catch { invalid(); }
+  const initial = new URL(first);
+  const query = page.searchParams;
+  if (page.origin !== initial.origin || page.pathname !== initial.pathname || page.username || page.password || page.hash
+    || [...query].length !== 3 || query.get("api-version") !== initial.searchParams.get("api-version")
+    || !/^(?:[1-9]|[1-9][0-9]|100)$/.test(query.get("pageSize")) || !/^[!-~]{1,2048}$/.test(query.get("skipToken") ?? "")) invalid();
+  return page.href;
 }
 
 function validOperationSearch(url) {
@@ -368,6 +409,13 @@ function operationUrl(raw, target) {
   }
 }
 
+async function readAzureRegistryTag(target, binding) {
+  const { stdout } = await execFileAsync("az", ["acr", "repository", "show", "--subscription", target.subscriptionId,
+    "--name", target.acrName, "--image", `${binding.repo}:${binding.tag}`, "--only-show-errors", "--output", "json"],
+  { timeout: REQUEST_TIMEOUT_MS, maxBuffer: 16_384, encoding: "utf8" });
+  return JSON.parse(stdout);
+}
+
 async function defaultAccessToken() {
   try {
     const { stdout, stderr } = await execFileAsync("az", ["account", "get-access-token", "--resource", MANAGEMENT_ORIGIN, "--query", "accessToken", "--output", "tsv"], {
@@ -408,48 +456,78 @@ function patchResult(terminal, succeeded, code, body = null, stage, providerStat
 export function createManagedAzureContainerAppTransport(dependencies = {}) {
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const getAccessToken = dependencies.getAccessToken ?? defaultAccessToken;
-  const sleep = dependencies.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep = dependencies.sleep ?? ((ms, signal) => signal ? delay(ms, undefined, { signal }) : new Promise(resolve => setTimeout(resolve, ms)));
   const clock = dependencies.clock ?? Date.now;
+  // Shared by both roles and subsequent censuses; a failed census cannot erase
+  // the provider cooldown and immediately repeat the same pressure in recovery.
+  let nextCensusReadAt = 0, censusAdmission = Promise.resolve();
 
-  async function request(url, init, ambiguous) {
+  async function request(url, init, ambiguous, acquireToken = getAccessToken, attempts = init.method === "GET" ? 3 : 1, onFetchStart) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let requestStage = "ACCESS_TOKEN";
+    const requestSignal = init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
+    let requestStage = "ACCESS_TOKEN", admissionFailure;
     let requestAttempts = 0;
     try {
-      const token = await getAccessToken();
-      if (controller.signal.aborted) throw new Error("REQUEST_DEADLINE");
+      const token = await acquireToken();
+      if (requestSignal.aborted) throw new Error("REQUEST_DEADLINE");
       requestStage = "FETCH";
-      const attempts = init.method === "GET" ? 3 : 1;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
-        if (controller.signal.aborted) break;
+        if (requestSignal.aborted) break;
         requestAttempts += 1;
         try {
           // Only transport rejection of an idempotent GET may be retried.
           // Responses, parsing and identity checks stay outside this loop.
+          try { onFetchStart?.(); } catch (error) { admissionFailure = error; throw error; }
           return await fetchImpl(url, {
             ...init,
             headers: { authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
             redirect: "error",
-            signal: controller.signal,
+            signal: requestSignal,
           });
         } catch (error) {
-          if (attempt + 1 === attempts || controller.signal.aborted) throw error;
+          if (attempt + 1 === attempts || requestSignal.aborted) throw error;
           await sleep(attempt === 0 ? 250 : 750);
         }
       }
       throw new Error("REQUEST_DEADLINE");
     } catch {
+      if (admissionFailure !== undefined) throw admissionFailure;
       const failure = requestStage === "ACCESS_TOKEN"
         ? new ManagedAzureContainerAppError("AZURE_ACCESS_TOKEN_UNAVAILABLE", ambiguous)
         : new ManagedAzureContainerAppError(ambiguous ? "AZURE_REQUEST_AMBIGUOUS" : "AZURE_READ_FAILED", ambiguous);
       failure.requestStage = requestStage;
       failure.requestAttempts = requestAttempts;
-      failure.requestDeadlineExceeded = controller.signal.aborted;
+      failure.requestDeadlineExceeded = requestSignal.aborted;
       throw failure;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function verifyTaggedBaseline(app, input) {
+    const binding = input.originalBaseline;
+    if (!binding || app?.properties?.template?.containers?.[0]?.image !== binding.taggedImage) return input;
+    const { target, role } = input;
+    if (!matchesSelfserveBaseline(binding, target, role, input.release) || app.properties.latestRevisionName !== binding.revision
+      || managedAzureTemplateDigest(app.properties.template) !== binding.appTemplate
+      || (input.imageDigest !== undefined && input.imageDigest !== binding.digest)) fail("AZURE_LEGACY_BASELINE_DRIFT");
+    const response = await request(revisionUrl(target, appNameFor(target, role), binding.revision), { method: "GET" }, true);
+    if (response.status !== 200) fail("AZURE_LEGACY_REVISION_UNPROVEN");
+    const revision = await responseBody(response);
+    if (revision?.name !== binding.revision || revision.properties?.createdTime !== binding.revisionCreated
+      || revision.properties?.template?.containers?.[0]?.image !== binding.taggedImage
+      || managedAzureTemplateDigest(revision.properties.template) !== binding.revisionTemplate) fail("AZURE_LEGACY_REVISION_UNPROVEN");
+    // The protected runner only needs the registry's existing metadata-read permission.
+    let tag;
+    try {
+      const readTag = dependencies.readRegistryTag ?? readAzureRegistryTag;
+      tag = await readTag(target, binding);
+    } catch { fail("AZURE_LEGACY_TAG_UNREADABLE"); }
+    if (tag?.name !== binding.tag || tag.digest !== binding.digest || tag.createdTime !== binding.tagCreated || tag.lastUpdateTime !== binding.tagCreated
+      || tag.changeableAttributes?.writeEnabled !== false || tag.changeableAttributes?.deleteEnabled !== false
+      || tag.changeableAttributes?.readEnabled !== true) fail("AZURE_LEGACY_TAG_DRIFT");
+    return { ...input, [VERIFIED_BASELINE]: binding };
   }
 
   async function readApp(input) {
@@ -458,7 +536,8 @@ export function createManagedAzureContainerAppTransport(dependencies = {}) {
     const url = resourceUrl(target, appName);
     const response = await request(url, { method: "GET" }, input.ambiguous === true);
     if (response.status !== 200) fail(input.ambiguous === true ? "AZURE_READBACK_AMBIGUOUS" : "AZURE_READ_FAILED", input.ambiguous === true);
-    return canonicalizeManagedAzureContainerAppState(await responseBody(response), input);
+    const app = await responseBody(response);
+    return canonicalizeManagedAzureContainerAppState(app, await verifyTaggedBaseline(app, input));
   }
 
   async function readAppTemplate(input) {
@@ -469,7 +548,7 @@ export function createManagedAzureContainerAppTransport(dependencies = {}) {
     assertRevisionMode(app?.properties?.configuration, input);
     if (typeof app?.properties?.latestRevisionName !== "string"
       || typeof app.properties.latestReadyRevisionName !== "string") fail("AZURE_BASELINE_NOT_READY", true);
-    return Object.freeze({ state: canonicalizeTemplateIdentity(app.properties.template, app.location, app.properties.latestRevisionName, input),
+    return Object.freeze({ state: canonicalizeTemplateIdentity(app.properties.template, app.location, app.properties.latestRevisionName, await verifyTaggedBaseline(app, input)),
       latestReadyRevisionName: app.properties.latestReadyRevisionName, provisioningState: app.properties.provisioningState });
   }
 
@@ -483,7 +562,14 @@ export function createManagedAzureContainerAppTransport(dependencies = {}) {
     if (response.status !== 200) fail(`AZURE_REVISION_HTTP_${response.status}`, true);
     const revision = await responseBody(response);
     if (revision?.name !== input.revisionName) fail("AZURE_REVISION_READBACK_AMBIGUOUS", true);
-    assertManagedAzureRevisionProjection(input.expectedTemplate, revision.properties?.template, appName, input.revisionName);
+    let liveWorker;
+    if (input.workerDemandEnabled && input.role === "worker") {
+      const resource = resourceUrl(target, appName);
+      const current = await request(resource, { method: "GET" }, true);
+      if (current.status !== 200) fail("AZURE_READBACK_AMBIGUOUS", true);
+      liveWorker = { app: await responseBody(current), resourceId: new URL(resource).pathname };
+    }
+    assertManagedAzureRevisionProjection(input.expectedTemplate, revision.properties?.template, appName, input.revisionName, liveWorker);
     const replicasResponse = await request(revisionUrl(target, appName, input.revisionName, "/replicas"), { method: "GET" }, true);
     if (replicasResponse.status !== 200) fail(`AZURE_REVISION_REPLICAS_HTTP_${replicasResponse.status}`, true);
     const replicas = await responseBody(replicasResponse);
@@ -643,7 +729,90 @@ export function createManagedAzureContainerAppTransport(dependencies = {}) {
     const target = targetValue(input.target);
     const appName = appNameFor(target, input.role);
     const url = input.workerDemandEnabled ? resourceUrl(target, appName).replace(`api-version=${API_VERSION}`, "api-version=2025-07-01") : resourceUrl(target, appName);
-    const response = await request(url, { method: "GET" }, true);
+    if (input.onProgress !== undefined && typeof input.onProgress !== "function"
+      || input.signal !== undefined && !(input.signal instanceof AbortSignal)) fail("AZURE_PROGRESS_INVALID", true);
+    const deadline = clock() + CENSUS_TIMEOUT_MS;
+    const stopped = new AbortController(), deadlineSignal = AbortSignal.timeout(CENSUS_TIMEOUT_MS);
+    const signal = AbortSignal.any([stopped.signal, deadlineSignal, ...(input.signal ? [input.signal] : [])]);
+    let censusToken, renewing, lastProgressAt = -Infinity;
+    const remaining = () => deadline - clock();
+    async function progress(force = false) {
+      if (input.signal?.aborted || stopped.signal.aborted) fail("AZURE_EXCLUSIVE_CENSUS_ABORTED", true);
+      if (deadlineSignal.aborted || remaining() <= 0) fail("AZURE_EXCLUSIVE_CENSUS_DEADLINE", true);
+      if (force || renewing || clock() - lastProgressAt >= CENSUS_HEARTBEAT_MS) {
+        renewing ??= (async () => { await input.onProgress?.(); lastProgressAt = clock(); })();
+        try { await renewing; } finally { renewing = null; }
+        if (input.signal?.aborted || stopped.signal.aborted) fail("AZURE_EXCLUSIVE_CENSUS_ABORTED", true);
+        if (deadlineSignal.aborted || remaining() <= 0) fail("AZURE_EXCLUSIVE_CENSUS_DEADLINE", true);
+      }
+    }
+    function throttled(ms) {
+      const seconds = Math.ceil(ms / 1000);
+      const error = new ManagedAzureContainerAppError(`AZURE_EXCLUSIVE_THROTTLED_RETRY_AFTER_${seconds}_SECONDS`, true);
+      error.retryAfterSeconds = seconds;
+      throw error;
+    }
+    async function wait(ms) {
+      if (ms >= remaining()) throttled(ms);
+      for (let left = ms; left > 0;) {
+        await progress();
+        const part = Math.min(left, CENSUS_HEARTBEAT_MS);
+        try { await sleep(part, signal); } catch (error) { await progress(); throw error; }
+        left -= part;
+      }
+      await progress();
+    }
+    async function admittedGet(resource) {
+      const previous = censusAdmission;
+      let release;
+      censusAdmission = new Promise(resolve => { release = resolve; });
+      const shifted = Symbol("census admission moved");
+      try {
+        await previous;
+        for (;;) {
+          await progress();
+          // Another in-flight response may extend the shared cooldown while
+          // this read waits or acquires its token. Never use a stale reservation.
+          while (nextCensusReadAt > clock()) await wait(nextCensusReadAt - clock());
+          await progress();
+          try {
+            return await request(resource, { method: "GET", signal }, true, () => (censusToken ??= getAccessToken()), 1, () => {
+              if (nextCensusReadAt > clock()) throw shifted;
+              nextCensusReadAt = clock() + CENSUS_SPACING_MS;
+              release();
+            });
+          } catch (error) { if (error !== shifted) throw error; }
+        }
+      } finally { release(); }
+    }
+    async function read(resource) {
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          let response;
+          try { response = await admittedGet(resource); }
+          catch (error) {
+            await progress();
+            // The outer budget covers network rejection and HTTP 429 together.
+            // Other callers retain the original bounded transport GET retries.
+            if (attempt < 2 && error instanceof ManagedAzureContainerAppError && error.requestStage === "FETCH" && !error.requestDeadlineExceeded) continue;
+            throw error;
+          }
+          await progress();
+          if (response.status !== 429) return response;
+          const header = response.headers.get("retry-after");
+          void response.body?.cancel().catch(() => {});
+          let retryMs;
+          if (typeof header === "string" && /^[0-9]{1,10}$/.test(header)) retryMs = Number(header) * 1000;
+          else if (typeof header === "string" && /^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/.test(header)) {
+            retryMs = Math.max(0, Date.parse(header) - clock());
+          }
+          if (!Number.isSafeInteger(retryMs)) fail("AZURE_EXCLUSIVE_THROTTLED_RETRY_AFTER_UNPROVEN", true);
+          nextCensusReadAt = Math.max(nextCensusReadAt, clock() + retryMs);
+          if (retryMs >= remaining() || attempt === 2) throttled(retryMs);
+        }
+      } catch (error) { stopped.abort(); throw error; }
+    }
+    const response = await read(url);
     if (response.status !== 200) fail("AZURE_EXCLUSIVE_READ_FAILED", true);
     const app = await responseBody(response);
     const configuration = app?.properties?.configuration;
@@ -655,20 +824,41 @@ export function createManagedAzureContainerAppTransport(dependencies = {}) {
       || traffic[0].weight !== 100 || Object.keys(traffic[0]).some((key) => !["latestRevision", "weight"].includes(key))) {
       fail("AZURE_EXCLUSIVE_ROUTING_UNSUPPORTED");
     }
-    const revisionResponse = await request(url.replace("?", "/revisions?"), { method: "GET" }, true);
-    if (revisionResponse.status !== 200) fail(`AZURE_EXCLUSIVE_REVISION_LIST_HTTP_${revisionResponse.status}`, true);
-    const revisions = await responseBody(revisionResponse);
-    if (!Array.isArray(revisions?.value) || revisions.nextLink || revisions.value.length > 256) fail("AZURE_EXCLUSIVE_REVISION_LIST_INVALID", true);
+    const firstPage = url.replace("?", "/revisions?");
+    let page = firstPage;
+    const seenNames = new Set();
+    const pages = new Set();
     const inventory = [];
-    for (const revision of revisions.value) {
-      const name = revision?.name;
-      const replicasResponse = await request(revisionUrl(target, appName, name, "/replicas"), { method: "GET" }, true);
-      if (replicasResponse.status !== 200) fail(`AZURE_EXCLUSIVE_REPLICA_LIST_HTTP_${replicasResponse.status}`, true);
-      const replicas = await responseBody(replicasResponse);
-      if (typeof revision.properties?.active !== "boolean") fail("AZURE_EXCLUSIVE_REVISION_METADATA_INVALID", true);
-      if (!Array.isArray(replicas?.value) || replicas.nextLink || replicas.value.length > 256) fail("AZURE_EXCLUSIVE_REPLICA_LIST_INVALID", true);
-      inventory.push({ revisionName: name, active: revision.properties.active, replicaCount: replicas.value.length });
+    while (page) {
+      if (pages.size >= 32 || pages.has(page)) fail("AZURE_EXCLUSIVE_REVISION_LIST_INVALID", true);
+      pages.add(page);
+      const response = await read(page);
+      if (response.status !== 200) fail(`AZURE_EXCLUSIVE_REVISION_LIST_HTTP_${response.status}`, true);
+      const revisions = await responseBody(response);
+      if (!Array.isArray(revisions?.value) || seenNames.size + revisions.value.length > 256) fail("AZURE_EXCLUSIVE_REVISION_LIST_INVALID", true);
+      const names = revisions.value.map(revision => {
+        const name = revision?.name;
+        if (typeof name !== "string" || seenNames.has(name) || typeof revision.properties?.active !== "boolean") fail("AZURE_EXCLUSIVE_REVISION_METADATA_INVALID", true);
+        seenNames.add(name);
+        return { name, active: revision.properties.active, url: revisionUrl(target, appName, name, "/replicas") };
+      });
+      // Include all inactive history. At most two requests overlap network
+      // latency; the shared admission gate still spaces every GET start.
+      for (let i = 0; i < names.length; i += 2) {
+        try {
+          const group = await Promise.all(names.slice(i, i + 2).map(async revision => {
+            const replicaResponse = await read(revision.url);
+            if (replicaResponse.status !== 200) fail(`AZURE_EXCLUSIVE_REPLICA_LIST_HTTP_${replicaResponse.status}`, true);
+            const replicas = await responseBody(replicaResponse);
+            if (!Array.isArray(replicas?.value) || replicas.nextLink || replicas.value.length > 256) fail("AZURE_EXCLUSIVE_REPLICA_LIST_INVALID", true);
+            return { revisionName: revision.name, active: revision.active, replicaCount: replicas.value.length };
+          }));
+          inventory.push(...group);
+        } catch (error) { stopped.abort(); throw error; }
+      }
+      page = revisions.nextLink == null ? null : nextRevisionPage(revisions.nextLink, firstPage);
     }
+    await progress(true);
     return Object.freeze({ mode: configuration.activeRevisionsMode,
       configurationDigest: managedAzureConfigurationDigest(configuration), location: app.location,
       provisioningState: app.properties.provisioningState,
