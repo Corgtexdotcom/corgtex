@@ -39,6 +39,8 @@ type Fixture = {
   postCount: number;
   completePostDuringCommit: (change: CommitChange) => void;
   postSettledBeforePassive: boolean | null;
+  completeBlobDuringNavigation: () => void;
+  blobSettledBeforePassive: boolean | null;
   queuedFrames: Array<{ id: number; callback: FrameRequestCallback; canceled: boolean }>;
   holdFrames: () => void;
   runQueuedFrames: () => boolean[];
@@ -115,13 +117,17 @@ describe.runIf(process.env.PRODUCT_FEEDBACK_BROWSER_QA === "1")("ProductFeedback
           function FixtureRoot({version}) {
             useLayoutEffect(() => {
               const finishPost = fixture.finishPostOnCommit;
-              if (!finishPost) return;
+              const finishBlob = fixture.finishBlobOnCommit;
+              if (!finishPost && !finishBlob) return;
               fixture.finishPostOnCommit = null;
+              fixture.finishBlobOnCommit = null;
               queueMicrotask(async () => {
-                finishPost();
+                finishPost?.();
+                finishBlob?.();
                 // Drain the fetch/json/await chain before checking the passive marker.
                 for (let i = 0; i < 5; i++) await Promise.resolve();
-                fixture.postSettledBeforePassive = fixture.passiveVersion !== version;
+                if (finishPost) fixture.postSettledBeforePassive = fixture.passiveVersion !== version;
+                if (finishBlob) fixture.blobSettledBeforePassive = fixture.passiveVersion !== version;
               });
               // Make React yield after commit so the microtask runs before passive effects,
               // rather than relying on network delivery or a fixed-duration timing race.
@@ -135,6 +141,11 @@ describe.runIf(process.env.PRODUCT_FEEDBACK_BROWSER_QA === "1")("ProductFeedback
             Object.assign(fixture, {pathname, search, workspaceId}); render();
           };
           fixture.unmount = () => root.unmount();
+          fixture.completeBlobDuringNavigation = () => {
+            fixture.finishBlobOnCommit = fixture.resolveBlob;
+            fixture.blobSettledBeforePassive = null;
+            startTransition(() => fixture.navigate('/en/workspaces/demo/meetings'));
+          };
           fixture.holdPost = outcome => {
             const nativeFetch = window.fetch.bind(window);
             fixture.postReady = false;
@@ -422,6 +433,24 @@ describe.runIf(process.env.PRODUCT_FEEDBACK_BROWSER_QA === "1")("ProductFeedback
     await page.evaluate((value) => window.__feedbackFixture[value === "canvas-pending" ? "resolveCanvas" : "resolveBlob"](), mode);
     await settle();
     expect(await page.locator('[role="img"]').count()).toBe(0);
+  });
+
+  it("discards a stale screenshot between navigation commit and passive effects", async () => {
+    await page.evaluate(() => { window.__feedbackFixture.mode = "blob-pending"; });
+    await open();
+    await releaseModule();
+    await expect.poll(() => page.evaluate(() => typeof window.__feedbackFixture.resolveBlob)).toBe("function");
+    await page.getByRole("textbox").fill("Preserve this draft");
+    await attach();
+    await expect.poll(() => page.getByRole("img").count()).toBe(1);
+    await page.evaluate(() => window.__feedbackFixture.completeBlobDuringNavigation());
+    await expect.poll(() => page.evaluate(() => window.__feedbackFixture.blobSettledBeforePassive)).toBe(true);
+    await settle();
+    expect(await page.getByRole("textbox").inputValue()).toBe("Preserve this draft");
+    expect(await page.getByRole("img").count()).toBe(1);
+    await page.evaluate(() => { window.__feedbackFixture.mode = "success"; });
+    await page.getByRole("button", { name: "capture", exact: true }).click();
+    await expect.poll(() => page.getByRole("img").count()).toBe(2);
   });
 
   it.each(["canvas-pending", "blob-pending"] as const)("keeps a newer capture pending when an older %s completes", async (mode) => {

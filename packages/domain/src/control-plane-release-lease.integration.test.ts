@@ -20,6 +20,7 @@ import {
   heartbeatManagedReleaseLease,
   markManagedReleaseRecoveryRequired,
   recordManagedReleaseRecoveryIntent,
+  supersedeInvalidManagedReleaseRecoveryIntent,
   recordManagedReleaseRollbackRecord,
 } from "./control-plane-release-lease";
 import {
@@ -27,7 +28,7 @@ import {
   managedReleaseRecoveryIntentRevisionSuffix,
   type ManagedReleaseRecoveryIntentRole,
 } from "./managed-azure-recovery-intent";
-import { managedAzureRecoveryAuthorityDigest, managedAzureTargetDigest, managedAzureTargets } from "./managed-azure-targets";
+import { SELFSERVE_RELEASE_HOST_ID, SELFSERVE_RELEASE_ORIGIN, SELFSERVE_RELEASE_PROFILE, managedAzureRecoveryAuthorityDigest, managedAzureTargetDigest, managedAzureTargets } from "./managed-azure-targets";
 const prisma = getPrismaClient();
 const BASE = `sha-${"a".repeat(40)}`; const NEXT = `sha-${"b".repeat(40)}`;
 const SYNTHETIC_CANARY_PREFLIGHT_DEPLOYMENT_ID = "123e4567-e89b-42d3-a456-426614174099";
@@ -105,7 +106,7 @@ async function authorizeHosted(row: Awaited<ReturnType<typeof deployment>>, acti
     targets: [{
       deploymentId: row.id,
       customerAccountId: row.customerAccountId,
-      deploymentKind: "HOSTED_DEDICATED",
+      deploymentKind: row.deploymentKind,
       origin: row.url.replace(/\/$/, ""),
       subscriptionId: row.providerSubscriptionId,
       resourceGroup: row.providerResourceGroup,
@@ -126,7 +127,7 @@ async function authorizeHosted(row: Awaited<ReturnType<typeof deployment>>, acti
   }));
 }
 async function acquire(deploymentId: string, overrides = {}) {
-  const protectedTarget = managedAzureTargets().find((target) => target.deploymentId === deploymentId && target.deploymentKind === "HOSTED_DEDICATED");
+  const protectedTarget = managedAzureTargets().find((target) => target.deploymentId === deploymentId);
   const result = await acquireManagedReleaseLease({ deploymentId, expectedImageTag: BASE, incomingImageTag: NEXT, incomingVersion: "release-2", owner: "fleet:test",
     ...(protectedTarget ? { expectedTargetDigest: managedAzureTargetDigest(protectedTarget) } : {}), ...overrides });
   return { deploymentId: result.deploymentId, leaseId: result.leaseId, capability: result.capability, fence: result.fence };
@@ -421,7 +422,7 @@ describe("managed release lease CAS", () => {
     const before = await releaseState(target.id);
     await expect(getManagedReleaseTargetPreflight(target.id, ACR_IDENTITY)).resolves.toEqual({
       deploymentId: target.id,
-      writeIntentProtocolVersion: 2,
+      writeIntentProtocolVersion: 3,
       deployment: expect.objectContaining({ deploymentKind: "REMOTE_MANAGED", workloadClass: "ACTIVE_CLIENT_PRIMARY" }),
       authorityDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       origin: target.url,
@@ -442,7 +443,7 @@ describe("managed release lease CAS", () => {
     const before = await releaseState(canary.id);
     await expect(getManagedReleaseTargetPreflight(canary.id, ACR_IDENTITY, "ACTIVE_CLIENT_CANARY")).resolves.toEqual({
       deploymentId: canary.id,
-      writeIntentProtocolVersion: 2,
+      writeIntentProtocolVersion: 3,
       deployment: expect.objectContaining({ deploymentKind: "HOSTED_DEDICATED", workloadClass: "ACTIVE_CLIENT_CANARY", releaseEligible: false }),
       authorityDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       origin: canary.url,
@@ -465,7 +466,7 @@ describe("managed release lease CAS", () => {
     const before = await releaseState(target.id);
     await expect(getManagedReleaseTargetPreflight(target.id, ACR_IDENTITY)).resolves.toEqual({
       deploymentId: target.id,
-      writeIntentProtocolVersion: 2,
+      writeIntentProtocolVersion: 3,
       deployment: expect.objectContaining({ deploymentKind: "REMOTE_MANAGED", workloadClass: "ACTIVE_CLIENT_PRIMARY" }),
       authorityDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       origin: target.url,
@@ -632,6 +633,48 @@ describe("managed release lease CAS", () => {
     expect(await getManagedReleaseRollbackRecord({ deploymentId: target.id, leaseId: claimed.leaseId,
       capability: claimed.capability, fence: claimed.fence })).toEqual(payload);
   });
+  it("atomically supersedes only an invalid unapplied v1 intent, preserves full history, and never repeats creation authority", async () => {
+    const appName = "ca-corgtex-ss-prod-web";
+    const row = await deployment({ deploymentKind: "HOSTED_DEDICATED", providerWebServiceId: appName }); await authorizeHosted(row);
+    const original = await acquire(row.id);
+    const basePayload = rollbackPayloadV2();
+    const payload = { ...basePayload, schemaVersion: 3 as const,
+      target: { ...basePayload.target, webAppName: appName },
+      previous: { ...basePayload.previous, web: { ...basePayload.previous.web, readyRevision: `${appName}--old` } },
+      exclusiveActivation: { originalMode: "Single", temporaryMode: "Multiple", configurationDigests: { web: DIGESTS[2]!, worker: DIGESTS[3]! } } };
+    await recordManagedReleaseRollbackRecord(original, payload); await beginManagedReleaseMutation(original);
+    const old = recoveryIntent("web", original, { ...payload, schemaVersion: 2 });
+    const worker = recoveryIntent("worker", original, { ...payload, schemaVersion: 2 });
+    await recordManagedReleaseRecoveryIntent(original, old); await recordManagedReleaseRecoveryIntent(original, worker);
+    const { revisionSuffix: ignoredSuffix, intentDigest: ignoredDigest, templateDigest: ignoredTemplate, ...oldBase } = old;
+    const nextBase = { ...oldBase, protocolVersion: 2 as const };
+    const unsigned = { ...nextBase, revisionSuffix: managedReleaseRecoveryIntentRevisionSuffix(nextBase), templateDigest: DIGESTS[0]! };
+    const replacement = { ...unsigned, intentDigest: managedReleaseRecoveryIntentDigest(unsigned) };
+    const now = Date.now();
+    const evidence = { schemaVersion: 1, startedAt: now - 2_000, observedAt: now, leaseId: original.leaseId, fence: original.fence,
+      targetDigest: `sha256:${createHash("sha256").update(JSON.stringify(Object.fromEntries(Object.entries(payload.target).sort()))).digest("hex")}`,
+      oldIntentDigest: old.intentDigest, role: "web", appName, latestRevisionName: old.predecessorRevisionName,
+      latestReadyRevisionName: old.predecessorRevisionName, templateDigest: old.predecessorTemplateDigest,
+      configurationDigest: payload.exclusiveActivation.configurationDigests.web, provisioningState: "Succeeded",
+      revisions: [{ revisionName: old.predecessorRevisionName, active: true, replicaCount: 1 }] };
+    const before = await releaseState(row.id);
+    await expectCode(supersedeInvalidManagedReleaseRecoveryIntent({ ...original, capability: "wrong" }, old.intentDigest, replacement, evidence), "MANAGED_RELEASE_LEASE_CONFLICT");
+    await expectCode(supersedeInvalidManagedReleaseRecoveryIntent(original, old.intentDigest, replacement, { ...evidence, fence: original.fence + 1 }), "MANAGED_RELEASE_RECOVERY_SUPERSESSION_INVALID");
+    expect(await releaseState(row.id)).toEqual(before);
+    await expect(supersedeInvalidManagedReleaseRecoveryIntent(original, old.intentDigest, replacement, evidence)).resolves.toMatchObject({ created: true, intent: replacement });
+    await expect(supersedeInvalidManagedReleaseRecoveryIntent(original, old.intentDigest, replacement, evidence)).resolves.toMatchObject({ created: false, intent: replacement });
+    const after = await releaseState(row.id);
+    expect(after.deployment.releaseLeaseRollbackRecord).toEqual(before.deployment.releaseLeaseRollbackRecord);
+    expect(after.deployment.releaseLeaseRecoveryEvidence).toMatchObject({ schemaVersion: 2, intents: [replacement, worker] });
+    const events = after.events.filter(item => item.action === "control_plane.release_lease.recovery_intent_superseded");
+    expect(events).toHaveLength(1); expect(events[0]!.meta).toMatchObject({ old, replacement, evidence });
+    expect(after.events.filter(item => item.action === "control_plane.release_lease.recovery_intent_recorded")).toHaveLength(2);
+    await markManagedReleaseRecoveryRequired(original, { stage: "READBACK", code: "RECOVERY_INTENT_RECORDED_REVISION_ABSENT" });
+    await expire(row.id);
+    const claimed = await claimManagedReleaseRecovery({ deploymentId: row.id, expectedLeaseId: original.leaseId, expectedFence: original.fence, owner: "recovery:resume" });
+    await expectCode(supersedeInvalidManagedReleaseRecoveryIntent(original, old.intentDigest, replacement, evidence), "MANAGED_RELEASE_LEASE_CONFLICT");
+    await expect(getManagedReleaseRecoveryStatus(row.id, ACR_IDENTITY)).resolves.toMatchObject({ leaseId: claimed.leaseId, recovery: { intents: [replacement, worker] } });
+  });
   it("records immutable recovery write intents and preserves them through mark, claim, and finalize", async () => {
     const target = await deployment(); const original = await acquire(target.id); const rollback = rollbackPayloadV2();
     await recordManagedReleaseRollbackRecord(original, rollback); await beginManagedReleaseMutation(original);
@@ -660,7 +703,7 @@ describe("managed release lease CAS", () => {
       intents: [webIntent, workerIntent],
     });
     await expect(getManagedReleaseRecoveryStatus(target.id, ACR_IDENTITY)).resolves.toMatchObject({
-      writeIntentProtocolVersion: 2,
+      writeIntentProtocolVersion: 3,
       recovery: { schemaVersion: 2, stage: "ROLLBACK", code: "RECOVERY_WRITE_INTENT_RECORDED", intents: [webIntent, workerIntent] },
     });
     await markManagedReleaseRecoveryRequired(original, { stage: "AUTH", code: "AUTH_ACCEPTANCE_FAILED" });
@@ -784,7 +827,7 @@ describe("selected hosted Azure release lifecycle", () => {
   it("runs a selected hosted release through V2 recording and success without relabelling", async () => {
     const row = await hosted();
     const preflight = await getManagedReleaseTargetPreflight(row.id, ACR_IDENTITY);
-    expect(preflight).toMatchObject({ writeIntentProtocolVersion: 2 });
+    expect(preflight).toMatchObject({ writeIntentProtocolVersion: 3 });
     expect(preflight.deployment).toMatchObject({ deploymentKind: "HOSTED_DEDICATED", group: "hosted-dedicated", releaseEligible: true });
     const handle = await acquire(row.id);
     await recordManagedReleaseRollbackRecord(handle, rollbackPayloadV2());
@@ -980,4 +1023,79 @@ it("applies the exact hosted migration without changing retained remote leases, 
   await authorizeHosted(hosted);
   const hostedHandle = await acquire(hosted.id);
   await abortManagedReleaseLease(hostedHandle);
+});
+
+
+describe("configured selfserve host protected release", () => {
+  async function host() {
+    const row = await deployment({ id: SELFSERVE_RELEASE_HOST_ID, url: SELFSERVE_RELEASE_ORIGIN });
+    await authorizeHosted(row);
+    return row;
+  }
+  function exclusivePayload() {
+    return { ...rollbackPayloadV2(), schemaVersion: 3 as const,
+      exclusiveActivation: { originalMode: "Single", temporaryMode: "Multiple",
+        configurationDigests: { web: `sha256:${"8".repeat(64)}`, worker: `sha256:${"9".repeat(64)}` } } };
+  }
+  it("emits server-derived profile and exact target digest without relabelling the host", async () => {
+    const row = await host();
+    const target = managedAzureTargets()[0]!;
+    const before = await releaseState(row.id);
+    await expect(getManagedReleaseTargetPreflight(row.id, ACR_IDENTITY)).resolves.toMatchObject({
+      protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE, targetDigest: managedAzureTargetDigest(target),
+      deployment: { deploymentKind: "REMOTE_MANAGED", releaseEligible: true },
+    });
+    expect(await releaseState(row.id)).toEqual(before);
+    const handle = await acquire(row.id);
+    await expect(getManagedReleaseLeaseTarget(handle, ACR_IDENTITY)).resolves.toMatchObject({ targetDigest: managedAzureTargetDigest(target) });
+    await abortManagedReleaseLease(handle);
+    expect((await releaseState(row.id)).deployment.deploymentKind).toBe("REMOTE_MANAGED");
+  });
+  it("denies missing config, wrong primary and tenant identity without granting a lease", async () => {
+    const row = await host(); const config = process.env.MANAGED_RELEASE_TARGETS_JSON!;
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", "");
+    await expect(getManagedReleaseTargetPreflight(row.id, ACR_IDENTITY)).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_REQUIRED" });
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", config);
+    await prisma.customerAccount.update({ where: { id: row.customerAccountId! }, data: { primaryDeploymentId: null } });
+    await expect(getManagedReleaseTargetPreflight(row.id, ACR_IDENTITY)).rejects.toMatchObject({ status: 409 });
+    await prisma.customerAccount.update({ where: { id: row.customerAccountId! }, data: { primaryDeploymentId: row.id } });
+    await prisma.customerDeployment.update({ where: { id: row.id }, data: { deploymentKind: "SHARED_WORKSPACE" } });
+    await expect(acquire(row.id)).rejects.toMatchObject({ status: 409 });
+    expect((await releaseState(row.id)).deployment.releaseLeaseId).toBeNull();
+  });
+  it("rejects stale approval, legacy envelopes, and configuration removal during forward work", async () => {
+    const row = await host();
+    await expect(acquire(row.id, { expectedTargetDigest: "0".repeat(64) })).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT" });
+    const handle = await acquire(row.id);
+    await expect(recordManagedReleaseRollbackRecord(handle, rollbackPayload())).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT" });
+    await expect(recordManagedReleaseRollbackRecord(handle, rollbackPayloadV2())).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT" });
+    const bad = exclusivePayload(); bad.compatibleRecovery.schemaCompatibilityApprovalDigest = `sha256:${"0".repeat(64)}`;
+    await expect(recordManagedReleaseRollbackRecord(handle, bad)).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT" });
+    await recordManagedReleaseRollbackRecord(handle, exclusivePayload());
+    await beginManagedReleaseMutation(handle);
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", "");
+    await expect(heartbeatManagedReleaseLease(handle)).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_REQUIRED" });
+    expect((await releaseState(row.id)).deployment.releaseLeaseId).toBe(handle.leaseId);
+  });
+  it("retains V3 ownership through recovery and rechecks configuration even after completion", async () => {
+    const row = await host(); const config = process.env.MANAGED_RELEASE_TARGETS_JSON!;
+    const original = await acquire(row.id); const payload = exclusivePayload();
+    await recordManagedReleaseRollbackRecord(original, payload); await beginManagedReleaseMutation(original);
+    await markManagedReleaseRecoveryRequired(original, { stage: "WORKER", code: "SYNTHETIC_RECOVERY" });
+    await expire(row.id);
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", "");
+    const claim = () => claimManagedReleaseRecovery({ deploymentId: row.id, expectedLeaseId: original.leaseId, expectedFence: original.fence, owner: "recovery:selfserve-test" });
+    await expect(claim()).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_REQUIRED" });
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", config);
+    const claimed = await claim(); const handle = { deploymentId: row.id, leaseId: claimed.leaseId, capability: claimed.capability, fence: claimed.fence };
+    await expect(getManagedReleaseRecoveryStatus(row.id, ACR_IDENTITY)).resolves.toMatchObject({ protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE });
+    await expect(getManagedReleaseRollbackRecord(handle)).resolves.toEqual(payload);
+    await expect(finalizeManagedReleaseRollback(handle)).rejects.toMatchObject({ code: "MANAGED_RELEASE_LEASE_STATE_CONFLICT" });
+    await expect(heartbeatManagedReleaseLease(original, true)).rejects.toMatchObject({ code: "MANAGED_RELEASE_LEASE_CONFLICT" });
+    await finalizeManagedReleaseCompatibleRecovery(handle, { gitSha: "c".repeat(40), imageTag: `sha-${"c".repeat(40)}`, releaseVersion: "recovery-1",
+      webDigest: DIGESTS[0], workerDigest: DIGESTS[1], acceptanceEvidenceDigest: `sha256:${"7".repeat(64)}` });
+    await expect(getManagedReleaseRecoveryStatus(row.id, ACR_IDENTITY)).resolves.toMatchObject({ protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE, status: "RECOVERED_COMPATIBLE" });
+    vi.stubEnv("MANAGED_RELEASE_TARGETS_JSON", "");
+    await expect(getManagedReleaseRecoveryStatus(row.id, ACR_IDENTITY)).rejects.toMatchObject({ code: "MANAGED_RELEASE_TARGET_CONFIG_REQUIRED" });
+  });
 });

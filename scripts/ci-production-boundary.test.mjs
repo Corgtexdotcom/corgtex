@@ -1,19 +1,21 @@
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import { buildObservationSummary, normalizeObservationTargets, runObservationGate } from "./post-deploy-observation-gate.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+const validation = readFileSync(new URL("../.github/workflows/production-validation.yml", import.meta.url), "utf8");
 const recovery = readFileSync(new URL("../.github/workflows/auto-revert.yml", import.meta.url), "utf8");
 
-function job(name) {
-  const match = workflow.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z][a-z-]*:|$(?![\\s\\S]))`, "m"));
+function job(name, source = workflow) {
+  const match = source.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z][a-z-]*:|$(?![\\s\\S]))`, "m"));
   if (!match) throw new Error(`Missing CI job ${name}`);
   return match[1];
 }
 
 describe("automatic production CI boundary", () => {
-  const observationTargets = job("observe-prod").match(/observation_targets=([^\s]+)/)?.[1];
+  const observationTargets = job("observe-prod", validation).match(/observation_targets=([^\s]+)/)?.[1];
 
   it("serializes QA fixture writes with fleet and direct Azure production releases", () => {
     for (const name of ["qa-workspaces.yml", "fleet-release.yml", "azure-selfserve-production.yml"]) {
@@ -22,8 +24,8 @@ describe("automatic production CI boundary", () => {
     }
   });
 
-  it("observes only selfserve and Ops releases collected by main CI", () => {
-    const observe = job("observe-prod");
+  it("observes only Selfserve and Ops releases after production validation", () => {
+    const observe = job("observe-prod", validation);
     const manifests = [...observe.matchAll(/\{ target: "([^"]+)"/g)].map((match) => match[1]);
     expect(manifests).toEqual(["azure-selfserve", "ops"]);
     expect([...normalizeObservationTargets(observationTargets)]).toEqual(manifests);
@@ -32,7 +34,7 @@ describe("automatic production CI boundary", () => {
   });
 
   function workflowManifest(mode) {
-    const script = job("observe-prod").match(/node -e '\n(\s+const targetManifests = [\s\S]*?)\n\s*'/)?.[1];
+    const script = job("observe-prod", validation).match(/node -e '\n(\s+const targetManifests = [\s\S]*?)\n\s*'/)?.[1];
     expect(script).toBeTruthy();
     return JSON.parse(execFileSync(process.execPath, ["-e", script], { encoding: "utf8", env: {
       PRODUCTION_VALIDATION_TARGET: mode, GITHUB_SHA: "a".repeat(40),
@@ -46,8 +48,8 @@ describe("automatic production CI boundary", () => {
   });
 
   it("runs sequence ACL regression on the existing isolated CI database", () => {
-    expect(job("check")).toContain("node --test scripts/selfserve-validation-schema.integration.test.mjs");
-    expect(job("check")).toContain("QA_SCHEMA_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}");
+    expect(job("check-native")).toContain("node --test scripts/selfserve-validation-schema.integration.test.mjs");
+    expect(job("check-native")).toContain("QA_SCHEMA_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}");
   });
 
   it.each(["corgtex_route_error", "corgtex_route_response"])("blocks accepted selfserve %s, not stale source failures", (event) => {
@@ -138,14 +140,59 @@ describe("automatic production CI boundary", () => {
   it("keeps legacy Core writers, baseline consumption and source reverts out of automatic delivery", () => {
     expect(workflow).not.toMatch(/smoke-prod:|accepted-core-baseline|https:\/\/app\.corgtex\.com|secrets\.PRODUCTION_DATABASE_URL/);
     expect(recovery).not.toMatch(/git revert|contents: write|Open revert PR/);
-    expect(job("smoke-selfserve")).toContain("uses: ./.github/workflows/production-validation.yml");
-    expect(job("observe-prod")).toContain("post-deploy-observation-gate.mjs");
-    expect(job("observe-prod")).toContain("SELFSERVE_VALIDATION_EXPECTED_SHA");
-    expect(job("check")).toContain("npx vitest run --project unit --project integration");
+    expect(workflow).not.toMatch(/production-validation\.yml|post-deploy-observation-gate\.mjs|fleet-release-production/);
+    expect(job("observe-prod", validation)).toContain("post-deploy-observation-gate.mjs");
+    expect(job("observe-prod", validation)).toContain("SELFSERVE_VALIDATION_EXPECTED_SHA");
+    expect(job("test")).toContain("npx vitest run --project unit --project integration");
+  });
+
+
+  it("runs all original Vitest projects on three isolated runners without weakening failures", () => {
+    const jobs = parse(workflow).jobs;
+    const tests = jobs.test;
+    expect(tests.strategy).toEqual({"fail-fast": false, matrix: {shard: [1, 2, 3]}});
+    const fixtureJobs = Object.entries(jobs).filter(([, value]) =>
+      value.steps?.some(step => step.uses === "./.github/actions/ci-pgvector"));
+    expect(fixtureJobs.map(([name]) => name).sort()).toEqual(["check-native", "db-sync", "test"]);
+    for (const [, fixtureJob] of fixtureJobs) expect(fixtureJob["runs-on"]).toBe("ubuntu-24.04");
+    expect(tests.if).toBeUndefined();
+    expect(tests["continue-on-error"]).toBeUndefined();
+    expect(tests.steps.some(step => step["continue-on-error"])).toBe(false);
+    expect(tests.env.DATABASE_URL).toBe(jobs["check-native"].env.DATABASE_URL);
+    expect(tests.steps.filter(step => step.run?.includes("vitest run")).map(step => step.run))
+      .toEqual(["npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/3"]);
+    // A supplemental bounded regression check must not replace or duplicate the
+    // full projects above, and cannot opt out of normal failure propagation.
+    expect(jobs["check-native"].steps.filter(step => step.run?.includes("vitest run"))).toEqual([{
+      name: "Test bounded Ops GitHub synchronization",
+      "timeout-minutes": 5,
+      run: "npx vitest run --project unit scripts/ops/github-api.test.mjs scripts/ops/github-incident.test.mjs scripts/ci-production-boundary.test.mjs",
+    }]);
+    expect(tests.steps.at(-1)).toMatchObject({if: "always()", run: "docker rm --force --volumes corgtex-ci-postgres || true"});
+  });
+
+  it("keeps the required check fail closed for unsuccessful, cancelled, skipped or missing dependencies", () => {
+    const gate = parse(workflow).jobs.check;
+    expect(gate.name).toBe("Lint, Typecheck & Test");
+    expect(gate.needs).toEqual(["check-native", "test", "hotfix-candidate"]);
+    expect(gate.if).toBe("${{ always() }}");
+    expect(gate["continue-on-error"]).toBeUndefined();
+    expect(gate.steps).toHaveLength(1);
+    const step = gate.steps[0];
+    expect(step.env).toEqual({NATIVE_RESULT: "${{ needs.check-native.result }}", TEST_RESULT: "${{ needs.test.result }}", HOTFIX_RESULT: "${{ needs.hotfix-candidate.result }}"});
+    for (const native of ["success", "failure", "cancelled", "skipped", ""]) {
+      for (const tests of ["success", "failure", "cancelled", "skipped", ""]) {
+        for (const hotfix of ["success", "failure", "cancelled", "skipped", ""]) {
+          const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", step.run],
+            {env: {...process.env, NATIVE_RESULT: native, TEST_RESULT: tests, HOTFIX_RESULT: hotfix}});
+          expect(result.status === 0).toBe(native === "success" && tests === "success" && hotfix === "success");
+        }
+      }
+    }
   });
 
   it("retains isolated PostgreSQL migration, integration and seed-fixture checks", () => {
-    for (const name of ["check", "db-sync"]) {
+    for (const name of ["check-native", "test", "db-sync"]) {
       expect(job(name)).toContain("uses: ./.github/actions/ci-pgvector");
       expect(job(name)).not.toContain("services:");
       expect(job(name)).toContain("Remove isolated PostgreSQL fixture");
@@ -153,7 +200,7 @@ describe("automatic production CI boundary", () => {
       expect(job(name)).toContain("npx prisma migrate deploy");
       expect(job(name)).not.toContain("secrets.PRODUCTION_DATABASE_URL");
     }
-    expect(job("check")).toContain("npx vitest run --project unit --project integration");
+    expect(job("test")).toContain("npx vitest run --project unit --project integration");
     expect(job("db-sync")).toContain("npm run check:migration-fixtures");
     expect(job("db-sync")).toContain("npm run check:seed-fixtures");
   });

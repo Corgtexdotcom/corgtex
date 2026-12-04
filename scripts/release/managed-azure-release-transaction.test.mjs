@@ -1,3 +1,4 @@
+import * as adoption from "./managed-azure-selfserve-baseline.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +11,9 @@ import {
   managedAzureRevisionSuffix,
   managedAzureTemplateDigest,
 } from "./managed-azure-container-app-transport.mjs";
-import { managedAzureFailureDetail, managedAzureCliResultAccepted, managedAzureHealthReady, runManagedAzureReleaseTransaction, writeManagedAzureCliResult } from "./managed-azure-release-transaction.mjs";
+import { runtimeDependencies, managedAzureFailureDetail, managedAzureCliResultAccepted, managedAzureHealthReady, runManagedAzureReleaseTransaction, writeManagedAzureCliResult } from "./managed-azure-release-transaction.mjs";
+
+import { SELFSERVE_RELEASE_HOST_ID, SELFSERVE_RELEASE_ORIGIN, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 
 const deploymentId = "123e4567-e89b-42d3-a456-426614174001";
 const inventoryRef = "123e4567-e89b-42d3-a456-426614174002";
@@ -119,6 +122,7 @@ function transportResponse(status, body, headers = {}) {
 }
 
 function dependencies(options = {}) {
+  const deploymentId = options.selfserve ? SELFSERVE_RELEASE_HOST_ID : "123e4567-e89b-42d3-a456-426614174001";
   const events = [];
   const current = { web: "BASELINE", worker: "BASELINE" };
   const currentTemplates = { web: null, worker: null };
@@ -126,10 +130,10 @@ function dependencies(options = {}) {
   const intents = new Map();
   const pendingRoles = new Set();
   const releaseKind = (sha) => sha === baseSha ? "BASELINE" : sha === recoverySha ? "RECOVERY" : "FORWARD";
-  const hosted = options.hosted !== false;
+  const hosted = !options.selfserve && options.hosted !== false;
   const targetDigest = "7".repeat(64);
   const deployment = { deploymentId, deploymentKind: hosted ? "HOSTED_DEDICATED" : "REMOTE_MANAGED", cloudProvider: "AZURE", environment: "production", deploymentStatus: "ACTIVE", provisioningStatus: "active", releaseEligible: true, provider: "azure", group: hosted ? "hosted-dedicated" : "managed-customers", workload: hosted ? "hosted-dedicated" : "managed-customers", workloadClass: "ACTIVE_CLIENT_PRIMARY" };
-  const preflight = { ...(Object.hasOwn(options, "protocolVersion") && options.protocolVersion === undefined ? {} : { writeIntentProtocolVersion: options.protocolVersion ?? 2 }), deploymentId, deployment, authorityDigest: "e".repeat(64), origin: "https://customer.example", release: { baselineImageTag: `sha-${baseSha}`, baselineVersion: "release-1" }, target };
+  const preflight = { ...(Object.hasOwn(options, "protocolVersion") && options.protocolVersion === undefined ? {} : { writeIntentProtocolVersion: options.protocolVersion ?? 3 }), deploymentId, deployment, authorityDigest: "e".repeat(64), origin: options.selfserve ? SELFSERVE_RELEASE_ORIGIN : "https://customer.example", ...(options.selfserve && !options.oldServer ? { protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE, targetDigest } : {}), release: { baselineImageTag: `sha-${baseSha}`, baselineVersion: "release-1" }, target };
   const modes = { web: "Single", worker: "Single" };
   const inactive = new Set();
   const deps = {
@@ -230,6 +234,133 @@ function dependencies(options = {}) {
 }
 
 describe("managed Azure single-target transaction", () => {
+  it("refuses either overlength recovery name on an older server before reservation or drain", async () => {
+    const { deps } = dependencies({ protocolVersion: 2 });
+    await expect(runManagedAzureReleaseTransaction({ ...input, execute: true }, deps)).rejects.toThrow("RECOVERY_INTENT_PROTOCOL_UNAVAILABLE");
+    expect(deps.lease).not.toHaveBeenCalledWith("acquire", expect.anything());
+    expect(deps.setRevisionMode).not.toHaveBeenCalled();
+    expect(deps.setRevisionActive).not.toHaveBeenCalled();
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+  it("rejects the old REMOTE server even when its generic write-intent protocol is current", async () => {
+    const { deps } = dependencies({ selfserve: true, oldServer: true, activationPolicy: "EXCLUSIVE" });
+    await expect(runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps))
+      .rejects.toMatchObject({ code: "SELFSERVE_PROTECTED_RELEASE_PROTOCOL_REQUIRED" });
+    expect(deps.lease.mock.calls.map(([operation]) => operation)).toEqual(["preflight"]);
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+    expect(deps.resolveRelease).not.toHaveBeenCalled();
+  });
+
+  it("protects configured REMOTE selfserve with persisted ownership and both drained roles before migration", async () => {
+    const { deps, events } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    const deactivate = deps.setRevisionActive.getMockImplementation();
+    deps.setRevisionActive.mockImplementation(async (request) => { events.push(`active:${request.role}:${request.active}`); return deactivate(request); });
+    const result = await runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps);
+    expect(result.status).toBe("SUCCEEDED");
+    expect(events.indexOf("lease:record_rollback")).toBeLessThan(events.indexOf("mode:web:Multiple"));
+    expect(events.indexOf("mode:worker:Multiple")).toBeLessThan(events.indexOf("active:worker:false"));
+    expect(events.indexOf("active:worker:false")).toBeLessThan(events.indexOf("active:web:false"));
+    expect(events.indexOf("active:web:false")).toBeLessThan(events.indexOf("patch:web:forward"));
+    expect(events.indexOf("patch:worker:forward")).toBeLessThan(events.indexOf("mode:web:Single"));
+    expect(deps.lease.mock.calls.find(([op]) => op === "record_rollback")[1].rollback.schemaVersion).toBe(3);
+    expect(deps.lease).toHaveBeenCalledWith("acquire", expect.objectContaining({ expectedTargetDigest: "7".repeat(64) }));
+    expect(deps.authPreflight).toHaveBeenCalled();
+    expect(deps.acceptanceProbe).toHaveBeenCalled();
+  });
+
+  it.each(["success", "recovery", "reactivation-denied"])("retains the tagged original and writes digest-only revisions (%s)", async (scenario) => {
+    const { deps } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE", ...(scenario === "recovery"
+      ? { patchResults: [null, { state: "BASELINE", result: { terminal: true, succeeded: false, code: "AZURE_PATCH_REJECTED" } }] } : {}) });
+    const pins = {};
+    for (const role of ["web", "worker"]) {
+      const base = state(role, "BASELINE");
+      base.template.containers[0].image = base.image.replace("@" + base.imageDigest, ":sha-" + baseSha);
+      base.templateDigest = managedAzureTemplateDigest(base.template);
+      pins[role] = base;
+    }
+    const spy = vi.spyOn(adoption, "selfserveBaselineBinding").mockImplementation((_s, _r, _p, role, previous) =>
+      !previous || (previous.templateDigest === pins[role].templateDigest && previous.image === pins[role].image) ? pins[role] : undefined);
+    const read = deps.readApp.getMockImplementation();
+    deps.readApp.mockImplementation(async (request) => {
+      const current = await read(request);
+      if (request.release.gitSha !== baseSha) { expect(request.originalBaseline).toBeUndefined(); return current; }
+      expect(request.originalBaseline).toBe(pins[request.role]);
+      return structuredClone(pins[request.role]);
+    });
+    if (scenario === "reactivation-denied") {
+      deps.setRevisionMode.mockRejectedValueOnce(new Error("partial mode change"));
+      deps.readAppTemplate = vi.fn(async () => { throw new Error("historical tag no longer locked"); });
+    }
+    try {
+      const request = { ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID };
+      expect(await runManagedAzureReleaseTransaction(request, deps)).toMatchObject({ status: "DRY_RUN_READY", effects: 0 });
+      expect(deps.patchTemplate).not.toHaveBeenCalled();
+      const actual = await runManagedAzureReleaseTransaction({ ...request, execute: true }, deps);
+      expect(actual.status).toBe({ success: "SUCCEEDED", recovery: "RECOVERED_COMPATIBLE", "reactivation-denied": "RECOVERY_REQUIRED" }[scenario]);
+      if (scenario === "reactivation-denied") {
+        expect(actual.code).toBe("BASELINE_REACTIVATION_AMBIGUOUS");
+        expect(deps.setRevisionActive).not.toHaveBeenCalled(); expect(deps.patchTemplate).not.toHaveBeenCalled();
+      }
+      const { rollback } = deps.lease.mock.calls.find(([op]) => op === "record_rollback")[1];
+      for (const role of ["web", "worker"]) {
+        expect(rollback.previous[role]).toMatchObject({ image: pins[role].image, readyRevision: pins[role].revisionName, templateDigest: pins[role].templateDigest });
+      }
+      expect(deps.patchTemplate.mock.calls.every(([r]) => r.template.containers[0].image.includes("@sha256:"))).toBe(true);
+    } finally { spy.mockRestore(); }
+  });
+
+  it("fences migration191 importer index replacement before migrate-and-web activation", async () => {
+    const migration = readFileSync(new URL("../../prisma/migrations/20261014070000_transcript_source_native_authority/migration.sql", import.meta.url), "utf8");
+    expect(migration).toContain('DROP INDEX "MeetingTranscriptSourceRecord_workspaceId_provider_external_key"');
+    expect(migration).toContain('CREATE UNIQUE INDEX "MeetingTranscriptSourceRecord_published_content_key"');
+    const { deps, events } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    const inspect = deps.readExclusiveState.getMockImplementation();
+    const patch = deps.patchTemplate.getMockImplementation();
+    let migrationStartupObserved = false;
+    deps.patchTemplate.mockImplementation(async request => {
+      if (request.role === "web") {
+        expect(request.template.containers[0].env).toContainEqual({ name: "CORGTEX_STARTUP_MODE", value: "migrate-and-web" });
+        for (const role of ["web", "worker"]) {
+          const inventory = await inspect({ role });
+          expect(inventory.mode).toBe("Multiple");
+          expect(inventory.revisions.every(revision => !revision.active && revision.replicaCount === 0)).toBe(true);
+        }
+        migrationStartupObserved = true;
+      }
+      return patch(request);
+    });
+    const result = await runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps);
+    expect(result.status).toBe("SUCCEEDED");
+    expect(migrationStartupObserved).toBe(true);
+    expect(events.indexOf("lease:record_rollback")).toBeLessThan(events.indexOf("patch:web:forward"));
+    expect(deps.lease.mock.calls.find(([op]) => op === "record_rollback")[1].rollback.schemaVersion).toBe(3);
+  });
+
+  it.each(["unknown", "pending"])("blocks migration191 promotion when importer revision inventory is %s", async scenario => {
+    const { deps } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    const inspect = deps.readExclusiveState.getMockImplementation();
+    deps.readExclusiveState.mockImplementation(async request => {
+      const inventory = await inspect(request);
+      if (request.role !== "worker") return inventory;
+      return scenario === "unknown"
+        ? { ...inventory, revisions: [...inventory.revisions, { revisionName: "unowned-importer", active: true, replicaCount: 1 }] }
+        : { ...inventory, latestReadyRevisionName: "pending-importer" };
+    });
+    await expect(runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps))
+      .rejects.toMatchObject({ code: "AZURE_EXCLUSIVE_BASELINE_NOT_QUIESCENT" });
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+    expect(deps.setRevisionActive).not.toHaveBeenCalled();
+    expect(deps.setRevisionMode).not.toHaveBeenCalled();
+  });
+
+  it.each([{ activationPolicy: "STANDARD" }, { activationPolicy: "EXCLUSIVE", targetDigest: "8".repeat(64) }])("rejects selfserve policy or configuration drift before provider effects: %j", async (options) => {
+    const { deps } = dependencies({ selfserve: true, ...options });
+    await expect(runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps))
+      .rejects.toMatchObject({ code: "SELFSERVE_PROTECTED_RELEASE_PROTOCOL_REQUIRED" });
+    expect(deps.resolveRelease).not.toHaveBeenCalled();
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+
   it("retains a structured failure when compensation observation throws, without disclosing its message", async () => {
     const { deps } = dependencies();
     deps.acceptanceProbe.mockResolvedValueOnce({ accepted: false }).mockImplementation(async ({ operationId, release }) => ({
@@ -400,13 +531,36 @@ describe("managed Azure single-target transaction", () => {
     expect(deps.lease).not.toHaveBeenCalledWith("finalize_success", expect.anything());
   });
 
-  it("attempts both exact baseline activations when containment is uncertain", async () => {
+  it("stops after an uncertain baseline activation", async () => {
     const { deps } = dependencies({ activationPolicy: "EXCLUSIVE" });
     deps.setRevisionMode.mockRejectedValueOnce(new Error("partial mode change"));
     deps.setRevisionActive.mockRejectedValueOnce(new Error("lost activation reply"));
     const result = await runManagedAzureReleaseTransaction({ ...input, execute: true }, deps);
     expect(result).toMatchObject({ status: "RECOVERY_REQUIRED", code: "BASELINE_REACTIVATION_AMBIGUOUS" });
-    expect(deps.setRevisionActive.mock.calls.map(([r]) => [r.role, r.active])).toEqual([["worker", true], ["web", true]]);
+    expect(deps.setRevisionActive.mock.calls.map(([r]) => [r.role, r.active])).toEqual([["worker", true]]);
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each(["after-drain", "after-worker-reactivation"])("stops reactivation on a foreign replica %s", async (when) => {
+    const { deps } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    let foreign = false;
+    const set = deps.setRevisionActive.getMockImplementation();
+    deps.setRevisionActive.mockImplementation(async request => {
+      const result = await set(request);
+      if (request.role === "worker" && request.active === (when === "after-worker-reactivation")) foreign = true;
+      if (when === "after-worker-reactivation" && !request.active) throw new Error("drain reply lost");
+      return result;
+    });
+    const read = deps.readExclusiveState.getMockImplementation();
+    deps.readExclusiveState.mockImplementation(async request => {
+      const snapshot = await read(request);
+      if (foreign && request.role === "worker") snapshot.revisions.push({ revisionName: "unexpected", active: false, replicaCount: 1 });
+      return snapshot;
+    });
+    const result = await runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps);
+    expect(result).toMatchObject({ status: "RECOVERY_REQUIRED", code: "BASELINE_REACTIVATION_DRIFT" });
+    expect(deps.setRevisionActive.mock.calls.filter(([r]) => r.active).map(([r]) => r.role))
+      .toEqual(when === "after-drain" ? [] : ["worker"]);
     expect(deps.patchTemplate).not.toHaveBeenCalled();
   });
 
@@ -816,7 +970,13 @@ describe("managed Azure single-target transaction", () => {
     expect(workflow).toContain("--deployment-id");
     expect(workflow).not.toContain("repository_dispatch:");
     expect(workflow).not.toMatch(/schedule:|targets:|matrix:/);
-    expect(workflow).toContain("timeout-minutes: 150");
+    expect(workflow.split("\n  dry-run:\n")[1].split("\n  execute:\n")[0]).toContain("timeout-minutes: 30");
+    expect(workflow.split("\n  execute:\n")[1]).toContain("timeout-minutes: 240");
+    // Dry run snapshots both baseline roles before execute:false returns. The
+    // unchanged 256-revision limit needs room for paced complete inventories.
+    const perCensusReads = 1 + 256 + 32; // app + full history + bounded pages
+    expect(2 * perCensusReads * 1_250).toBeLessThan(30 * 60_000);
+    expect(34 * perCensusReads * 1_250 + 900_000).toBeLessThan(240 * 60_000);
   });
 
   it("passes immutable SHA build arguments to both self-serve staging images", () => {
@@ -1114,5 +1274,44 @@ describe("authoritative hosted primary release", () => {
     for (const block of workflow.split("run: >-").slice(1)) expect(block.split(/\n\n/)[0]).not.toContain("${{ inputs.");
     expect(workflow).toContain('"$RELEASE_INPUT_REASON"');
     expect(workflow).toContain("environment: managed-azure-release-production");
+  });
+});
+
+
+describe("forward CLI ARM pacing lease ownership", () => {
+  it.each(["forward", "recovery", "rejected-recovery", "mismatched-recovery"])("renews the actual acquired owner and support reason in %s phase before ARM", async phase => {
+    const handle = { deploymentId, leaseId: "123e4567-e89b-42d3-a456-426614174003", capability: "fixture-capability", fence: 9 };
+    const reason = "Deploy the approved managed release with complete ownership checks.";
+    const requests = []; let checkingPacer = false;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      expect(url).toBe("https://ops.example/api/control-plane/mcp");
+      const args = JSON.parse(init.body).params.arguments; requests.push(args);
+      if (args.operation === "acquire") return Response.json({ result: { content: [{ type: "text", text: JSON.stringify(handle) }] } });
+      expect(args).toEqual({ operation: checkingPacer && phase !== "recovery" ? "heartbeat" : "heartbeat_recovery", ...handle,
+        ...(!checkingPacer && phase === "mismatched-recovery" ? { capability: "different-fixture-capability" } : {}), reason });
+      if (!checkingPacer && ["recovery", "mismatched-recovery"].includes(phase)) return Response.json({ result: { content: [{ type: "text", text: "{}" }] } });
+      return Response.json({ error: { code: "LEASE_LOST" } }, { status: 409 });
+    });
+    try {
+      const deps = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "fixture" });
+      await deps.lease("acquire", { deploymentId, reason, owner: "fixture-owner" });
+      if (phase === "recovery") await deps.lease("heartbeat_recovery", { ...handle, reason });
+      if (phase === "mismatched-recovery") await deps.lease("heartbeat_recovery", { ...handle, capability: "different-fixture-capability", reason });
+      if (phase === "rejected-recovery") await expect(deps.lease("heartbeat_recovery", { ...handle, reason })).rejects.toThrow("MANAGED_RELEASE_CONTROL_PLANE_REJECTED");
+      checkingPacer = true;
+      await expect(deps.readExclusiveState({ target, role: "web" })).rejects.toThrow("MANAGED_RELEASE_CONTROL_PLANE_REJECTED");
+      expect(requests.at(-1).operation).toBe(phase === "recovery" ? "heartbeat_recovery" : "heartbeat");
+      expect(requests.filter(value => value.operation === "acquire")).toHaveLength(1);
+    } finally { fetchSpy.mockRestore(); }
+  });
+  it("does not invent a lease before acquire or heartbeat an already aborted call", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw Error("UNEXPECTED_NETWORK"); });
+    try {
+      const deps = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "fixture" });
+      await expect(deps.readExclusiveState({ target: {}, role: "web" })).rejects.toThrow("AZURE_TARGET_INVALID");
+      const controller = new AbortController(); controller.abort();
+      await expect(deps.readExclusiveState({ target, role: "web", signal: controller.signal })).rejects.toThrow("AZURE_ARM_PACING_ABORTED");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
   });
 });

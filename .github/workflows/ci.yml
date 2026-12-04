@@ -92,7 +92,7 @@ jobs:
           node --input-type=module -e 'import { verifyBundle } from "./scripts/migration/synthetic-ops-source.mjs"; verifyBundle(process.env.LOCAL_BUNDLE);'
       - name: Cache pinned official PostgreSQL client
         timeout-minutes: 3
-        run: docker pull public.ecr.aws/docker/library/postgres@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+        run: docker pull docker.io/library/postgres@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
       - name: Exercise native local source and actual client transport
         timeout-minutes: 13
         run: node scripts/migration/prepare-synthetic-ops-local.mjs prepare "$LOCAL_BUNDLE" "$LOCAL_EVIDENCE"
@@ -114,14 +114,70 @@ jobs:
   # Keep the PR and merge-queue gate comprehensive, but do not serialize
   # independent checks. This preserves the existing required check names while
   # letting test, migration, and build failures surface in parallel.
+  hotfix-candidate:
+    uses: ./.github/workflows/selfserve-hotfix-check.yml
+    permissions:
+      contents: read
+
   check:
     name: Lint, Typecheck & Test
+    needs: [check-native, test, hotfix-candidate]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    steps:
+      - name: Require native checks and every test shard
+        env:
+          NATIVE_RESULT: ${{ needs.check-native.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          HOTFIX_RESULT: ${{ needs.hotfix-candidate.result }}
+        run: |
+          set -euo pipefail
+          test "$NATIVE_RESULT" = success
+          test "$TEST_RESULT" = success
+          test "$HOTFIX_RESULT" = success
+
+  test:
+    name: Unit & Integration Tests (${{ matrix.shard }}/3)
+    # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/corgtex_test?schema=public
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Prepare verified upstream PostgreSQL fixture
+        uses: ./.github/actions/ci-pgvector
+        timeout-minutes: 15
+        with:
+          database: corgtex_test
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npx prisma migrate deploy
+      - run: npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/3
+      - name: Remove isolated PostgreSQL fixture
+        if: always()
+        run: docker rm --force --volumes corgtex-ci-postgres || true
+
+  check-native:
+    name: Lint, Typecheck & Native Checks
+    # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/corgtex_test?schema=public
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -152,7 +208,12 @@ jobs:
 
       - run: npx prisma migrate deploy
 
-      - run: npx vitest run --project unit --project integration
+      - name: Prepare custody fixture images on this runner
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          docker pull docker.io/library/postgres@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+          docker pull mcr.microsoft.com/azure-storage/azurite:3.35.0
 
       - name: Test guarded validation owner adoption
         run: node --test scripts/adopt-validation-support-owner.integration.test.mjs
@@ -164,15 +225,53 @@ jobs:
         env:
           QA_SCHEMA_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
 
+      - name: Test exact hotfix admission and provenance
+        run: node --test scripts/release/*hotfix*.node-test.mjs
+
+      - name: Test bounded Ops GitHub synchronization
+        timeout-minutes: 5
+        run: npx vitest run --project unit scripts/ops/github-api.test.mjs scripts/ops/github-incident.test.mjs scripts/ci-production-boundary.test.mjs
+
       - name: Test Azure site image release and read-only Ops receipt
         run: node --test scripts/azure-site-image-release.node-test.mjs scripts/release/ops-readiness-receipt.node-test.mjs
 
-      - name: Prepare custody fixture images on this runner
-        timeout-minutes: 5
+      - name: Test Azure monitor and Ops provisioning defaults
+        timeout-minutes: 3
+        shell: bash
         run: |
           set -euo pipefail
-          docker pull public.ecr.aws/docker/library/postgres@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
-          docker pull mcr.microsoft.com/azure-storage/azurite:3.35.0
+          bicep_dir="$RUNNER_TEMP/bicep-v0.38.5"
+          mkdir -p "$bicep_dir"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 60 --max-filesize 104857600 \
+            https://github.com/Azure/bicep/releases/download/v0.38.5/bicep-linux-x64 \
+            --output "$bicep_dir/bicep"
+          # SHA-256 published for bicep-linux-x64 in the official v0.38.5 release.
+          printf '%s  %s\n' 7853e83d533d93afc67d8ccec87b982edbd334137616ade14b994c6b774bde24 "$bicep_dir/bicep" \
+            | sha256sum --check --strict
+          chmod +x "$bicep_dir/bicep"
+          BICEP_CLI_PATH="$bicep_dir/bicep" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$bicep_dir/.net" \
+            node --test infra/azure/hosting/monitor.node-test.mjs infra/azure/ops-core/infra.node-test.mjs
+
+      # Unconditional on PRs and merge groups: billing sources, fixtures,
+      # templates, and this workflow cannot be excluded by a path filter.
+      - name: Test offline Azure billing ledger and runtime
+        timeout-minutes: 3
+        run: python3 -B -m unittest discover -s scripts/ops -p 'test_azure_billing_*.py' -v
+
+      - name: Exercise synthetic Azure billing runtime
+        timeout-minutes: 1
+        run: python3 -B scripts/ops/azure_billing_mock.py
+
+      - name: Compile inactive Azure billing templates with pinned Bicep
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          bicep_dir="$RUNNER_TEMP/bicep-v0.38.5"
+          DOTNET_BUNDLE_EXTRACT_BASE_DIR="$bicep_dir/.net" "$bicep_dir/bicep" build \
+            infra/azure/billing-monitor/main.bicep \
+            --outfile "$RUNNER_TEMP/billing-monitor.json"
 
       - name: Test Ops and Core migration custody, fences and retained restore
         timeout-minutes: 15
@@ -198,7 +297,8 @@ jobs:
 
   db-sync:
     name: Database Sync
-    runs-on: ubuntu-latest
+    # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
+    runs-on: ubuntu-24.04
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/corgtex_ci?schema=public
       SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres?schema=public
@@ -398,195 +498,15 @@ jobs:
         if: github.event_name == 'merge_group'
         run: echo "Client Data Scan passed on pull_request before merge queue entry."
 
-  smoke-target:
-    name: Pin Production Validation Target
-    needs: [check, db-sync, build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'Corgtexdotcom/corgtex'
+  required:
+    name: CI Required
+    needs: [check, db-sync, build, docs, gitleaks, client-data-scan]
+    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
-    outputs:
-      target: ${{ steps.target.outputs.target }}
+    permissions: {}
     steps:
-      - id: target
+      - name: Require all six CI results
         env:
-          TARGET: selfserve-validation
+          CHECK_RESULTS: ${{ toJSON(needs) }}
         run: |
-          test "$TARGET" = selfserve-validation
-          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
-
-  smoke-selfserve:
-    name: Selfserve Validation
-    needs: [smoke-target, check, db-sync, build]
-    if: needs.smoke-target.outputs.target == 'selfserve-validation'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-      pull-requests: read
-    uses: ./.github/workflows/production-validation.yml
-    with:
-      validation_target: ${{ needs.smoke-target.outputs.target }}
-    secrets:
-      SELFSERVE_VALIDATION_EMAIL: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
-      SELFSERVE_VALIDATION_PASSWORD: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
-      SELFSERVE_SCHEMA_AUDITOR_URL: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
-
-  smoke-mode-gate:
-    name: Production Validation Mode Gate
-    needs: [smoke-target, smoke-selfserve]
-    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'Corgtexdotcom/corgtex'
-    runs-on: ubuntu-latest
-    outputs:
-      smoke_proof: ${{ needs.smoke-selfserve.outputs.smoke_proof }}
-      observation_since: ${{ needs.smoke-selfserve.outputs.observation_since }}
-      selfserve_expected_sha: ${{ needs.smoke-selfserve.outputs.expected_git_sha }}
-      selected_target: ${{ steps.mode.outputs.selected_target }}
-    steps:
-      - name: Require the selected mode; unknown targets fail closed
-        id: mode
-        env:
-          TARGET: ${{ needs.smoke-target.outputs.target }}
-          SELFSERVE_RESULT: ${{ needs.smoke-selfserve.result }}
-          SELFSERVE_PROOF: ${{ needs.smoke-selfserve.outputs.smoke_proof }}
-          SELFSERVE_TARGET: ${{ needs.smoke-selfserve.outputs.target }}
-        run: |
-          set -euo pipefail
-          case "$TARGET" in
-            selfserve-validation) test "$SELFSERVE_RESULT" = success && test "$SELFSERVE_PROOF" = true && test "$SELFSERVE_TARGET" = "$TARGET" || exit 1 ;;
-            *) exit 1 ;;
-          esac
-          echo "selected_target=$TARGET" >> "$GITHUB_OUTPUT"
-
-  observe-prod:
-    name: Post-deploy Observation Gate
-    runs-on: ubuntu-latest
-    needs:
-      - smoke-mode-gate
-    if: always() && github.ref == 'refs/heads/main' && needs.smoke-mode-gate.result == 'success' && needs.smoke-mode-gate.outputs.smoke_proof == 'true'
-    environment: fleet-release-production
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    env:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      AZURE_APPLICATIONINSIGHTS_APP_NAME: ${{ vars.AZURE_APPLICATIONINSIGHTS_APP_NAME || 'appi-corgtex-ss-prod' }}
-      AZURE_APPLICATIONINSIGHTS_RESOURCE_GROUP: ${{ vars.AZURE_APPLICATIONINSIGHTS_RESOURCE_GROUP || 'rg-corgtex-selfserve-production-wus3' }}
-      POSTHOG_PROJECT_ID: ${{ vars.POSTHOG_PROJECT_ID }}
-      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY || secrets.POSTHOG_QUERY_API_KEY }}
-      POSTHOG_QUERY_API_HOST: ${{ vars.POSTHOG_QUERY_API_HOST }}
-      POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST || 'https://us.i.posthog.com' }}
-      GITHUB_TOKEN: ${{ github.token }}
-      OPS_GITHUB_REPOSITORY: ${{ github.repository }}
-      OBSERVATION_REQUIRE_SOURCE: "true"
-      OBSERVATION_WINDOW_MINUTES: ${{ vars.OBSERVATION_WINDOW_MINUTES || '20' }}
-      OBSERVATION_SINCE: ${{ needs.smoke-mode-gate.outputs.observation_since }}
-      PRODUCTION_VALIDATION_TARGET: ${{ needs.smoke-mode-gate.outputs.selected_target }}
-      SELFSERVE_VALIDATION_EXPECTED_SHA: ${{ needs.smoke-mode-gate.outputs.selfserve_expected_sha }}
-      RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-      FLEET_RELEASE_TARGETS_JSON: ${{ vars.FLEET_RELEASE_TARGETS_JSON }}
-      FLEET_RELEASE_OPS_TARGET_JSON: ${{ vars.FLEET_RELEASE_OPS_TARGET_JSON }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      - name: Log in to Azure for observation queries
-        if: ${{ env.AZURE_CLIENT_ID != '' && env.AZURE_TENANT_ID != '' && env.AZURE_SUBSCRIPTION_ID != '' }}
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Run post-deploy observation gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .artifacts/post-deploy-observation-gate
-
-          if [[ -z "${AZURE_CLIENT_ID:-}" || -z "${AZURE_TENANT_ID:-}" || -z "${AZURE_SUBSCRIPTION_ID:-}" ]]; then
-            unset AZURE_APPLICATIONINSIGHTS_APP_NAME
-            unset AZURE_APPLICATIONINSIGHTS_RESOURCE_GROUP
-          fi
-
-          read_health_release() {
-            local health_url="$1"
-            local health_json
-            local curl_args=(--connect-timeout 10 --max-time 30 -fsS)
-            if [[ -n "${2:-}" ]]; then curl_args+=(-H "Cache-Control: no-cache"); fi
-            health_json="$(curl "${curl_args[@]}" "$health_url")" || return 1
-            EXPECTED_BAKED_SHA="${2:-}" node --input-type=module -e '
-              import fs from "node:fs";
-              import { healthPayloadMismatch, healthReleaseValidationMismatch } from "./scripts/railway-smoke.mjs";
-              const health = JSON.parse(fs.readFileSync(0, "utf8"));
-              const expected = process.env.EXPECTED_BAKED_SHA;
-              if (expected && (!/^[a-f0-9]{40}$/.test(expected)
-                || healthPayloadMismatch({ ok: true }, health)
-                || healthReleaseValidationMismatch(health, expected, { requireConfiguredMatch: true })
-                || health?.release?.runtime?.gitSha !== expected || health.release.runtime.evidence !== "baked")) {
-                throw new Error("OBSERVATION_BAKED_RUNTIME_UNPROVEN");
-              }
-              const gitSha = health?.release?.gitSha || process.env.GITHUB_SHA;
-              const imageTag = health?.release?.imageTag || `sha-${gitSha}`;
-              const version = health?.release?.version || `main-${gitSha.slice(0, 12)}`;
-              console.log(gitSha);
-              console.log(imageTag);
-              console.log(version);
-            ' <<< "$health_json"
-          }
-
-          test "$PRODUCTION_VALIDATION_TARGET" = selfserve-validation
-          test -n "$SELFSERVE_VALIDATION_EXPECTED_SHA"
-          selfserve_release="$(read_health_release "https://selfserve.corgtex.com/api/health" "$SELFSERVE_VALIDATION_EXPECTED_SHA")"
-          {
-            read -r selfserve_git_sha
-            read -r selfserve_image_tag
-            read -r selfserve_version
-          } <<< "$selfserve_release"
-          test "$selfserve_git_sha" = "$SELFSERVE_VALIDATION_EXPECTED_SHA"
-
-          {
-            read -r ops_git_sha
-            read -r ops_image_tag
-            read -r ops_version
-          } < <(read_health_release "https://ops.corgtex.com/api/health")
-
-          manifest_json="$(
-            SELFSERVE_GIT_SHA="$selfserve_git_sha" \
-            SELFSERVE_IMAGE_TAG="$selfserve_image_tag" \
-            SELFSERVE_VERSION="$selfserve_version" \
-            OPS_GIT_SHA="$ops_git_sha" \
-            OPS_IMAGE_TAG="$ops_image_tag" \
-            OPS_VERSION="$ops_version" \
-            node -e '
-              const targetManifests = [
-                { target: "azure-selfserve", gitSha: process.env.SELFSERVE_GIT_SHA, imageTag: process.env.SELFSERVE_IMAGE_TAG, releaseVersion: process.env.SELFSERVE_VERSION },
-                { target: "ops", gitSha: process.env.OPS_GIT_SHA, imageTag: process.env.OPS_IMAGE_TAG, releaseVersion: process.env.OPS_VERSION },
-              ];
-              const gitSha = process.env.SELFSERVE_GIT_SHA;
-              console.log(JSON.stringify({ gitSha, targetManifests }));
-            '
-          )"
-          echo "Observation uses live target releases from selfserve and ops health"
-          observation_script="scripts/post-deploy-observation-gate.mjs"
-          observation_targets=azure-selfserve,ops
-          node "$observation_script" \
-            --manifest-json "$manifest_json" \
-            --targets "$observation_targets" \
-            --since "$OBSERVATION_SINCE" \
-            --summary-file .artifacts/post-deploy-observation-gate/main-production-smoke.json
-
-      - name: Upload observation summary
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: post-deploy-observation-main
-          path: .artifacts/post-deploy-observation-gate/main-production-smoke.json
-          if-no-files-found: ignore
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "$CHECK_RESULTS"

@@ -76,7 +76,7 @@ export function ProductFeedbackWidget({
     return () => { mountedRef.current = false; };
   }, []);
 
-  // Retire the previous session during commit, before a settled POST can resume.
+  // Retire the previous session during commit, before any async result can resume.
   useLayoutEffect(() => {
     dialogSessionRef.current = open ? {} : null;
     return () => { dialogSessionRef.current = null; };
@@ -132,10 +132,12 @@ export function ProductFeedbackWidget({
   }, [t]);
 
   const captureScreenshot = useCallback(async () => {
-    if (!open || activeCaptureRef.current || screenshots.length >= MAX_SCREENSHOTS || typeof window === "undefined") return;
+    const session = dialogSessionRef.current;
+    if (!open || !session || activeCaptureRef.current || screenshots.length >= MAX_SCREENSHOTS || typeof window === "undefined") return;
     const request = {};
     activeCaptureRef.current = request;
-    const isCurrentCapture = () => activeCaptureRef.current === request;
+    const isCurrentCapture = () => mountedRef.current && dialogSessionRef.current === session
+      && activeCaptureRef.current === request;
     setError(null);
     setIsCapturing(true);
     try {

@@ -3,10 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { createManagedAzureContainerAppTransport, buildManagedAzureReleaseTemplate, managedAzureRevisionSuffix, managedAzureTemplateDigest } from "./managed-azure-container-app-transport.mjs";
 import { buildManagedAzureRecoveryIntent } from "./managed-azure-recovery-intent.mjs";
 import {
+  createManagedAzureRecoveryArmDependencies,
+  runtimeDependencies,
   managedAzureRecoveryCliResultAccepted,
   runManagedAzureReleaseRecovery,
   writeManagedAzureRecoveryCliResult,
 } from "./managed-azure-release-recovery.mjs";
+
+import { SELFSERVE_RELEASE_HOST_ID, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 
 const deploymentId = "123e4567-e89b-42d3-a456-426614174001";
 const previousLeaseId = "123e4567-e89b-42d3-a456-426614174002";
@@ -98,7 +102,7 @@ function rig(overrides = {}) {
       target,
       originatingLease: { leaseId: previousLeaseId, fence: 7 },
       recovery: { stage: "IMPORT", code: "PROTOCOL_LOCATION_VIOLATION" },
-      writeIntentProtocolVersion: 1,
+      writeIntentProtocolVersion: 3,
     },
     rollbackPayload = rollback,
     patchTemplate: patchTemplateOverride,
@@ -107,7 +111,7 @@ function rig(overrides = {}) {
   } = overrides;
   const recoveryJournal = structuredClone(recoveryStatus.recovery ?? {});
   if (recoveryJournal.schemaVersion === 2 && !Array.isArray(recoveryJournal.intents)) recoveryJournal.intents = [];
-  const statusValue = { writeIntentProtocolVersion: 1, ...recoveryStatus, recovery: recoveryJournal };
+  const statusValue = { writeIntentProtocolVersion: 3, ...recoveryStatus, recovery: recoveryJournal };
   const recordedIntentTemplates = new Map();
   let intentNow = 1_000;
   const deps = {
@@ -115,11 +119,11 @@ function rig(overrides = {}) {
     lease: vi.fn(async (operation, args) => {
       calls.push([operation, args]);
       if (operation === "get_recovery") return statusValue;
-      if (operation === "claim_recovery") return { deploymentId, leaseId: claimedLeaseId, fence: 8, capability: "private-capability" };
+      if (operation === "claim_recovery") return { deploymentId: recoveryStatus.deploymentId, leaseId: claimedLeaseId, fence: 8, capability: "private-capability" };
       if (operation === "get_rollback") return rollbackPayload;
-      if (operation === "finalize_rollback") return { deploymentId, fence: 8, status: "ROLLED_BACK", releaseImageTag: `sha-${baseSha}`, releaseVersion: "release-1" };
-      if (operation === "heartbeat" || operation === "heartbeat_recovery") return { deploymentId, fence: 8, phase: "RECOVERY_REQUIRED" };
-      if (operation === "mark_recovery") return { deploymentId, leaseId: claimedLeaseId, fence: 8, phase: "RECOVERY_REQUIRED", recovery: { stage: args.stage, code: args.code } };
+      if (operation === "finalize_rollback") return { deploymentId: recoveryStatus.deploymentId, fence: 8, status: "ROLLED_BACK", releaseImageTag: `sha-${baseSha}`, releaseVersion: "release-1" };
+      if (operation === "heartbeat" || operation === "heartbeat_recovery") return { deploymentId: recoveryStatus.deploymentId, fence: 8, phase: "RECOVERY_REQUIRED" };
+      if (operation === "mark_recovery") return { deploymentId: recoveryStatus.deploymentId, leaseId: claimedLeaseId, fence: 8, phase: "RECOVERY_REQUIRED", recovery: { stage: args.stage, code: args.code } };
       if (operation === "record_recovery_intent") {
         if (recoveryJournal.schemaVersion !== 2) {
           recoveryJournal.schemaVersion = 2;
@@ -127,10 +131,10 @@ function rig(overrides = {}) {
         }
         recoveryJournal.intents = recoveryJournal.intents.filter((intent) => intent.role !== args.intent.role).concat([args.intent]);
         recordedIntentTemplates.set(args.intent.role, { intent: args.intent, templateDigest: args.intent.templateDigest, kind: "ABSENT" });
-        return { deploymentId, leaseId: claimedLeaseId, fence: 8, phase: "RECOVERY_REQUIRED", created: true, intent: args.intent };
+        return { deploymentId: recoveryStatus.deploymentId, leaseId: claimedLeaseId, fence: 8, phase: "RECOVERY_REQUIRED", created: true, intent: args.intent };
       }
-      if (operation === "finalize_success") return { deploymentId, fence: 8, status: "SUCCEEDED", releaseImageTag: `sha-${nextSha}`, releaseVersion: "release-2" };
-      if (operation === "finalize_compatible_recovery") return { deploymentId, fence: 8, status: "RECOVERED_COMPATIBLE", releaseImageTag: `sha-${"c".repeat(40)}`, releaseVersion: "recovery-1" };
+      if (operation === "finalize_success") return { deploymentId: recoveryStatus.deploymentId, fence: 8, status: "SUCCEEDED", releaseImageTag: `sha-${nextSha}`, releaseVersion: "release-2" };
+      if (operation === "finalize_compatible_recovery") return { deploymentId: recoveryStatus.deploymentId, fence: 8, status: "RECOVERED_COMPATIBLE", releaseImageTag: `sha-${"c".repeat(40)}`, releaseVersion: "recovery-1" };
       throw new Error("unexpected lease operation");
     }),
     readApp: vi.fn(async ({ role }) => state(role)),
@@ -246,6 +250,40 @@ function compatibleTerminalReceipt({
     acceptanceEvidenceDigest: evidence.acceptanceEvidenceDigest ?? `sha256:${"7".repeat(64)}`,
   };
 }
+
+describe("selfserve recovery capability", () => {
+  it("never reactivates incompatible baselines before V3 inventory rejects an unknown importer", async () => {
+    const digest = `sha256:${"f".repeat(64)}`;
+    const payload = { ...compatibleRollbackPayload(), schemaVersion: 3,
+      exclusiveActivation: { originalMode: "Single", temporaryMode: "Multiple", configurationDigests: { web: digest, worker: digest } } };
+    const operations = [];
+    const { deps } = rig({ rollbackPayload: payload,
+      setRevisionActive: vi.fn(async ({ role, active }) => { operations.push(["activation", role, active]); return { terminal: true, succeeded: true }; }),
+      readExclusiveState: vi.fn(async ({ role }) => { operations.push(["inventory", role]); return {
+        mode: "Multiple", configurationDigest: digest, provisioningState: "Succeeded",
+        latestRevisionName: rollback.previous[role].readyRevision, latestReadyRevisionName: rollback.previous[role].readyRevision,
+        revisions: [{ revisionName: rollback.previous[role].readyRevision, active: false, replicaCount: 0 },
+          { revisionName: `${target.webAppName}--unknown-forward`, active: true, replicaCount: 1 }],
+      }; }),
+      recoveryStatus: { deploymentId: SELFSERVE_RELEASE_HOST_ID, protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE,
+        writeIntentProtocolVersion: 2, leaseId: previousLeaseId, fence: 7, phase: "RECOVERY_REQUIRED",
+        release: { baselineImageTag: `sha-${baseSha}`, baselineVersion: "release-1", target: { kind: "FORWARD", imageTag: `sha-${nextSha}`, version: "release-2" } },
+        origin: "https://selfserve.corgtex.com", target, originatingLease: { leaseId: previousLeaseId, fence: 7 },
+        recovery: { stage: "READBACK", code: "WEB_READBACK_AMBIGUOUS" } },
+    });
+    const result = await runManagedAzureReleaseRecovery({ deploymentId: SELFSERVE_RELEASE_HOST_ID, reason: "Keep predecessor importers fenced.", acrName: "acr12" }, deps);
+    expect(result).toMatchObject({ status: "RECOVERY_BLOCKED", code: "AZURE_EXCLUSIVE_REVISION_UNOWNED" });
+    expect(operations.some(([kind, , active]) => kind === "activation" && active)).toBe(false);
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+  it("rejects a legacy server before claiming or touching Azure", async () => {
+    const { deps } = rig({ recoveryStatus: { deploymentId: SELFSERVE_RELEASE_HOST_ID, writeIntentProtocolVersion: 2 } });
+    await expect(runManagedAzureReleaseRecovery({ deploymentId: SELFSERVE_RELEASE_HOST_ID, reason: "Recover protected host.", acrName: "acr12" }, deps))
+      .resolves.toMatchObject({ status: "RECOVERY_BLOCKED", code: "SELFSERVE_PROTECTED_RELEASE_PROTOCOL_REQUIRED" });
+    expect(deps.lease.mock.calls.map(([operation]) => operation)).toEqual(["get_recovery"]);
+    expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+});
 
 describe("managed Azure release recovery", () => {
   it("preserves the actual revision read failure and the sanitized provider context", async () => {
@@ -379,7 +417,9 @@ describe("managed Azure release recovery", () => {
     expect(deps.acceptanceProbe).toHaveBeenCalledTimes(1);
   });
 
-  it.each([2, 3])("resumes a V%s READY intent while preserving the recovery web during worker replacement", async (version) => {
+  it.each([2, 3, "selfserve"])("resumes a V%s READY intent while preserving the recovery web during worker replacement", async (profile) => {
+    const version = profile === "selfserve" ? 3 : profile;
+    const deploymentId = profile === "selfserve" ? SELFSERVE_RELEASE_HOST_ID : "123e4567-e89b-42d3-a456-426614174001";
     const rollbackPayload = compatibleRollbackPayload();
     rollbackPayload.schemaVersion = version;
     const configDigest = `sha256:${"f".repeat(64)}`;
@@ -447,6 +487,7 @@ describe("managed Azure release recovery", () => {
         return { terminal: true, succeeded: true, replicaCount: active ? 1 : 0 };
       }),
       recoveryStatus: {
+      ...(profile === "selfserve" ? { protectedReleaseProfile: SELFSERVE_RELEASE_PROFILE } : {}),
       writeIntentProtocolVersion: version === 3 ? 2 : 1,
       deploymentId, leaseId: previousLeaseId, fence: 7, phase: "RECOVERY_REQUIRED",
       release: { baselineImageTag: `sha-${baseSha}`, baselineVersion: "release-1", target: { kind: "FORWARD", imageTag: `sha-${nextSha}`, version: "release-2" } },
@@ -495,6 +536,15 @@ describe("managed Azure release recovery", () => {
     expect(deps.setRevisionActive).not.toHaveBeenCalled();
     expect(deps.lease).not.toHaveBeenCalledWith("record_recovery_intent", expect.anything());
     expect(modes).toEqual({ web: "Single", worker: "Single" });
+    // One mandatory restoration after exact intent settlement, then the final
+    // paired guard after genuine acceptance/15-minute observation. The native
+    // setRevisionMode transport adds its own complete before/after inventories.
+    expect(deps.setRevisionMode.mock.calls.map(([value]) => [value.role, value.mode]))
+      .toEqual([["web", "Single"], ["worker", "Single"]]);
+    expect(deps.readExclusiveState).toHaveBeenCalledTimes(6);
+    expect(deps.observeNewRelease).toHaveBeenCalledWith(expect.objectContaining({ durationMs: 900_000 }));
+    expect(deps.readExclusiveState.mock.invocationCallOrder.at(-1))
+      .toBeGreaterThan(deps.observeNewRelease.mock.invocationCallOrder.at(-1));
   });
 
   it("repairs a stale current-generation runtime GITHUB_SHA through a normal intent write", async () => {
@@ -1484,5 +1534,110 @@ describe("historical forward runtime identity", () => {
     expect(await runManagedAzureReleaseRecovery({ deploymentId, reason: "Finalize exact current forward identity.", acrName: "acr12" }, deps))
       .toMatchObject({ status: "RECOVERY_CLEARED", resolution: "FORWARD_ALREADY_COMPLETE" });
     expect(deps.patchTemplate).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("overlength unapplied v1 recovery admission before drain", () => {
+  function invalidNameRig({ capability = 3, lostAcknowledgement = false } = {}) {
+    const ownTarget = { ...target, webAppName: "ca-corgtex-ss-prod-web", workerAppName: "ca-corgtex-ss-prod-worker" };
+    const states = Object.fromEntries(["web", "worker"].map(role => {
+      const appName = ownTarget[role === "web" ? "webAppName" : "workerAppName"];
+      return [role, { ...state(role), appName, revisionName: `${appName}--${state(role).revisionSuffix}` }];
+    }));
+    const payload = { ...compatibleRollbackPayload(), schemaVersion: 3, target: ownTarget,
+      previous: { ...rollback.previous, web: { ...rollback.previous.web, readyRevision: states.web.revisionName },
+        worker: { ...rollback.previous.worker, readyRevision: states.worker.revisionName } },
+      exclusiveActivation: { originalMode: "Single", temporaryMode: "Multiple", configurationDigests: { web: `sha256:${"8".repeat(64)}`, worker: `sha256:${"9".repeat(64)}` } } };
+    const recovery = payload.compatibleRecovery;
+    const release = { gitSha: recovery.gitSha, imageTag: recovery.imageTag, version: recovery.releaseVersion };
+    const old = buildManagedAzureRecoveryIntent({ originatingLease: { leaseId: previousLeaseId, fence: 7 }, target: ownTarget,
+      role: "web", predecessor: states.web, release, image: recovery.web.image, imageDigest: recovery.web.digest, protocolVersion: 1 });
+    const events = [], inventories = Object.fromEntries(["web", "worker"].map(role => [role, [{ revisionName: states[role].revisionName, active: true, replicaCount: 1 }]]));
+    const modes = { web: "Single", worker: "Single" };
+    const { deps } = rig({ rollbackPayload: payload, recoveryStatus: { deploymentId, leaseId: previousLeaseId, fence: 7,
+      phase: "RECOVERY_REQUIRED", writeIntentProtocolVersion: capability, origin: "https://selfserve.example", target: ownTarget,
+      originatingLease: { leaseId: previousLeaseId, fence: 7 },
+      release: { baselineImageTag: `sha-${baseSha}`, baselineVersion: "release-1", target: { kind: "FORWARD", imageTag: `sha-${nextSha}`, version: "release-2" } },
+      recovery: { schemaVersion: 2, stage: "READBACK", code: "RECOVERY_INTENT_REVISION_READ_FAILED", intents: [old.intent] } } });
+    const lease = deps.lease.getMockImplementation();
+    deps.lease.mockImplementation(async (operation, args) => {
+      events.push(operation);
+      if (operation === "supersede_invalid_recovery_intent") {
+        expect(args.oldIntentDigest).toBe(old.intent.intentDigest);
+        expect(args.intent.protocolVersion).toBe(2);
+        expect(inventories.web[0].active).toBe(true);
+        if (lostAcknowledgement) throw new Error("reply lost after commit");
+        return { deploymentId, leaseId: claimedLeaseId, fence: 8, phase: "RECOVERY_REQUIRED", created: true, intent: args.intent };
+      }
+      return lease(operation, args);
+    });
+    deps.readApp = vi.fn(async ({ role, release: requested }) => {
+      const current = states[role];
+      if (!current.template.containers[0].env.some(e => e.name === "CORGTEX_RELEASE_GIT_SHA" && e.value === requested.gitSha)) throw new Error("different release");
+      return current;
+    });
+    deps.readAppTemplate = vi.fn(async ({ role }) => ({ state: states[role], latestReadyRevisionName: states[role].revisionName, provisioningState: "Succeeded" }));
+    deps.readExclusiveState = vi.fn(async ({ role }) => ({ mode: modes[role], configurationDigest: payload.exclusiveActivation.configurationDigests[role],
+      provisioningState: "Succeeded", latestRevisionName: states[role].revisionName, latestReadyRevisionName: states[role].revisionName, revisions: structuredClone(inventories[role]) }));
+    deps.setRevisionMode = vi.fn(async ({ role, mode }) => { events.push(`mode:${role}:${mode}`);modes[role] = mode; });
+    deps.setRevisionActive = vi.fn(async ({ role, revisionName, active }) => {
+      events.push(`active:${role}:${active}`);const revision = inventories[role].find(row => row.revisionName === revisionName);
+      revision.active = active;revision.replicaCount = active ? 1 : 0;return { terminal: true, succeeded: true, replicaCount: revision.replicaCount };
+    });
+    deps.patchTemplate = vi.fn(async ({ role, template: next }) => {
+      events.push(`patch:${role}`);expect(inventories[role].every(row => !row.active && row.replicaCount === 0)).toBe(true);
+      const before = states[role];const revisionName = `${before.appName}--${next.revisionSuffix}`;expect(revisionName.length).toBeLessThanOrEqual(54);
+      states[role] = { ...before, revisionName, revisionSuffix: next.revisionSuffix, template: next, templateDigest: managedAzureTemplateDigest(next),
+        image: next.containers[0].image, imageDigest: next.containers[0].image.split("@")[1] };
+      inventories[role].push({ revisionName, active: true, replicaCount: 1 });return { terminal: true, succeeded: true };
+    });
+    deps.readRevisionState = vi.fn(async ({ role, revisionName, expectedTemplate }) => ({ kind:
+      states[role].revisionName === revisionName && states[role].templateDigest === managedAzureTemplateDigest(expectedTemplate) ? "READY" : "ABSENT" }));
+    return { deps, events, old };
+  }
+  it("supersedes before any drain and completes both real-sized roles through the unchanged guarded recovery path", async () => {
+    const { deps, events } = invalidNameRig();
+    const result = await runManagedAzureReleaseRecovery({ deploymentId, reason: "Recover invalid unapplied name.", acrName: "acr12" }, deps);
+    expect(result, JSON.stringify({ result, events })).toMatchObject({ status: "RECOVERY_CLEARED", resolution: "COMPATIBLE_RECOVERY" });
+    expect(events.indexOf("supersede_invalid_recovery_intent")).toBeLessThan(events.findIndex(event => event.startsWith("mode:")));
+    expect(deps.patchTemplate.mock.calls.map(([args]) => args.role)).toEqual(["web", "worker"]);
+  });
+  it.each([{ capability: 2 }, { lostAcknowledgement: true }])("leaves both baselines active when supersession cannot be admitted: %j", async options => {
+    const { deps } = invalidNameRig(options);
+    expect(await runManagedAzureReleaseRecovery({ deploymentId, reason: "Verify fail closed before drain.", acrName: "acr12" }, deps)).toMatchObject({ status: "RECOVERY_BLOCKED" });
+    expect(deps.patchTemplate).not.toHaveBeenCalled();expect(deps.setRevisionMode).not.toHaveBeenCalled();expect(deps.setRevisionActive).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("recovery CLI shared pacing integration", () => {
+  it("passes the actual claimed support reason and owner handle to runtime pacing heartbeats before ARM", async () => {
+    const requests = [], reason = "Resume approved compatible recovery under the current lease.";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      expect(url).toBe("https://ops.example/api/control-plane/mcp");
+      const args = JSON.parse(init.body).params.arguments; requests.push(args);
+      if (args.operation === "claim_recovery") return Response.json({ result: { content: [{ type: "text",
+        text: JSON.stringify({ leaseId: claimedLeaseId, capability: "fixture-capability", fence: 9 }) }] } });
+      expect(args).toEqual({ operation: "heartbeat_recovery", deploymentId, leaseId: claimedLeaseId,
+        capability: "fixture-capability", fence: 9, reason });
+      // Match the native mutation-reason contract, then reject owner loss to
+      // prove the actual CLI adapter cannot delegate an Azure call afterward.
+      expect(args.reason.trim().length).toBeGreaterThan(0);
+      return Response.json({ error: { code: "LEASE_LOST" } }, { status: 409 });
+    });
+    try {
+      const deps = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "fixture" });
+      await deps.lease("claim_recovery", { deploymentId, reason, owner: "fixture-owner" });
+      await expect(deps.readExclusiveState({ target, role: "web" })).rejects.toThrow("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_REJECTED");
+      expect(requests.map(value => value.operation)).toEqual(["claim_recovery", "heartbeat_recovery"]);
+    } finally { fetchSpy.mockRestore(); }
+  });
+  it("preserves the recovery-specific abort diagnostic before owner or ARM calls", async () => {
+    const fetchImpl = vi.fn(), onProgress = vi.fn(), controller = new AbortController(); controller.abort();
+    const apps = createManagedAzureRecoveryArmDependencies({ fetchImpl, onProgress });
+    await expect(apps.readExclusiveState({ target, role: "web", signal: controller.signal }))
+      .rejects.toThrow("MANAGED_RELEASE_RECOVERY_ARM_ABORTED");
+    expect(fetchImpl).not.toHaveBeenCalled(); expect(onProgress).not.toHaveBeenCalled();
   });
 });

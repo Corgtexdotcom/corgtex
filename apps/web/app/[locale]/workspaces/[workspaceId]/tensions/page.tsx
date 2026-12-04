@@ -1,4 +1,5 @@
-import { listAdviceRequests, listCircles, listDeliberationEntriesForParents, listHumanMembers, listTensions, requireWorkspaceMembership } from "@corgtex/domain";
+import { AdviceRequestWindowNotice } from "@/lib/components/AdviceRequestWindowNotice";
+import { listAdviceRequestWindow, listCircles, listDeliberationEntriesForParents, listHumanMembers, listTensions, requireWorkspaceMembership } from "@corgtex/domain";
 import type { ReactNode } from "react";
 import { requirePageActor } from "@/lib/auth";
 import {
@@ -74,12 +75,16 @@ export default async function TensionsPage({
     closedFrom: dateFilters.closedFrom ? startOfUtcDate(dateFilters.closedFrom) : undefined,
     closedTo: dateFilters.closedTo ? endOfUtcDate(dateFilters.closedTo) : undefined,
   };
-  const [{ items: tensions }, circles, members, activeInputRequests] = await Promise.all([
-    listTensions(actor, workspaceId, { take: 200, circleIds, memberIds, sort, ...listDateFilters }),
-    listCircles(workspaceId),
+  const [{ items: tensions, total }, circles, members, adviceWindow] = await Promise.all([
+    listTensions(actor, workspaceId, {
+      take: 200, circleIds, memberIds, sort, ...listDateFilters,
+      statuses: view === "kanban" ? undefined : statusFilters,
+    }),
+    listCircles(actor, workspaceId),
     listHumanMembers(workspaceId),
-    listAdviceRequests(actor, { workspaceId, subjectType: "TENSION", status: "ACTIVE", take: 500 }),
+    listAdviceRequestWindow(actor, { workspaceId, subjectType: "TENSION", status: "ACTIVE", take: 100, cursor: typeof resolvedSearch.adviceCursor === "string" ? resolvedSearch.adviceCursor : undefined }),
   ]);
+  const activeInputRequests = adviceWindow.items;
   const responses = await listDeliberationEntriesForParents(actor, {
     workspaceId,
     parentType: "TENSION",
@@ -89,6 +94,12 @@ export default async function TensionsPage({
 
   const groupedTensions = groupTensionsByStatus(tensions);
   const displayTensions = tensions.filter((tension) => tensionMatchesStatusFilters(tension, statusFilters));
+  function statusFilterLabel(status: TensionStatusFilter) {
+    const label = statusLabel(status);
+    if (view === "kanban") return t("filterWithCount", { label, count: groupedTensions[status].length });
+    const selected = statusFilters.length === 0 ? status === "ALL" : statusFilters.length === 1 && status === statusFilters[0];
+    return selected ? t("filterWithCount", { label, count: total }) : label;
+  }
   const activeInputRequestCounts = activeInputRequests.reduce((counts, request) => {
     const tensionId = request.process.subjectId;
     counts.set(tensionId, (counts.get(tensionId) ?? 0) + 1);
@@ -343,7 +354,7 @@ export default async function TensionsPage({
     }
     if (inputRequestCount > 0) {
       cardBadges.push(
-        <WorkItemAttentionBadge key="input-request">{t("inputRequestedCount", { count: inputRequestCount })}</WorkItemAttentionBadge>,
+        <WorkItemAttentionBadge key="input-request">{t("inputRequestedCount", { count: inputRequestCount })}{(!adviceWindow.complete || Boolean(resolvedSearch.adviceCursor)) && ` (${tWork("adviceCountWindow")})`}</WorkItemAttentionBadge>,
       );
     }
 
@@ -390,6 +401,7 @@ export default async function TensionsPage({
         actions={(
           <ItemActions
             moreLabel={tCommon("moreActions")}
+            moreRole="dialog"
             primary={primary}
             more={moreItems.length > 0 ? moreItems : null}
           />
@@ -481,7 +493,7 @@ export default async function TensionsPage({
               </WorkItemRelationshipTag>
             )}
             {inputRequestCount > 0 && (
-              <WorkItemAttentionBadge>{t("inputRequestedCount", { count: inputRequestCount })}</WorkItemAttentionBadge>
+              <WorkItemAttentionBadge>{t("inputRequestedCount", { count: inputRequestCount })}{(!adviceWindow.complete || Boolean(resolvedSearch.adviceCursor)) && ` (${tWork("adviceCountWindow")})`}</WorkItemAttentionBadge>
             )}
           </div>
         ),
@@ -489,6 +501,7 @@ export default async function TensionsPage({
           <>
             <ItemActions
               moreLabel={tCommon("moreActions")}
+              moreRole="dialog"
               primary={primary}
               more={moreItems.length > 0 ? moreItems : null}
             />
@@ -553,6 +566,9 @@ export default async function TensionsPage({
 
   return (
     <>
+      <div id="advice-requests" />
+      <AdviceRequestWindowNotice page={adviceWindow} path={`/workspaces/${workspaceId}/tensions`} search={resolvedSearch}
+        labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests") }} />
       <header className="nr-masthead" style={{ textAlign: "left", marginBottom: 32 }}>
         <h1>{t("pageTitle")}</h1>
         <div className="nr-masthead-meta">
@@ -569,7 +585,7 @@ export default async function TensionsPage({
                 href={tensionFilterHref(status)}
                 className={`nr-filter-item ${tensionFilterActive(status) ? "nr-filter-active" : ""}`}
               >
-                {t("filterWithCount", { label: statusLabel(status), count: groupedTensions[status].length })}
+                {statusFilterLabel(status)}
               </a>
             ))}
           </div>

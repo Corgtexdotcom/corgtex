@@ -1,16 +1,18 @@
 #!/usr/bin/env node
+import { selfserveBaselineBinding } from "./managed-azure-selfserve-baseline.mjs";
+import { isSelfserveReleaseHost, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 import { createManagedAzureExclusiveActivation } from "./managed-azure-exclusive-activation.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
+import { createManagedAzurePacedContainerAppTransport } from "./managed-azure-arm-pacing.mjs";
 import {
   ManagedAzureContainerAppError,
   assertManagedAzureTemplateDelta,
   buildManagedAzureReleaseTemplate,
-  createManagedAzureContainerAppTransport,
   managedAzureTemplateDigest,
   managedAzureRevisionSuffix,
 } from "./managed-azure-container-app-transport.mjs";
 import { ManagedAzureRecoveryIntentError, buildManagedAzureRecoveryIntent, managedAzureRecoveryIntents,
-  readManagedAzureRecoveryIntentPlan, runManagedAzureRecoveryIntent } from "./managed-azure-recovery-intent.mjs";
+  readManagedAzureRecoveryIntentPlan, runManagedAzureRecoveryIntent, supersedeInvalidRecoveryIntent, assertRecoveryIntentName } from "./managed-azure-recovery-intent.mjs";
 import { managedAzureHealthReady } from "./managed-azure-release-transaction.mjs";
 import { createHash } from "node:crypto";
 
@@ -125,6 +127,11 @@ function leaseArgs(handle, extra = {}) {
   return { deploymentId: handle.deploymentId, leaseId: handle.leaseId, capability: handle.capability, fence: handle.fence, ...extra };
 }
 
+function originalBaseline(status, rollback, role, release) {
+  if (rollback.schemaVersion !== 3 || !rollback.previous?.[role]) return undefined;
+  return selfserveBaselineBinding(status, release, rollback.compatibleRecovery.activationPolicy, role, rollback.previous[role]);
+}
+
 function verifyRole(role, state, rollback) {
   const expected = rollback.previous[role];
   if (!expected || typeof expected !== "object") fail("MANAGED_RELEASE_RECOVERY_BASELINE_INVALID");
@@ -134,14 +141,14 @@ function verifyRole(role, state, rollback) {
     || state.templateDigest !== expected.templateDigest) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
 }
 
-function verifyRollbackRole(role, state, rollback, baseline, expectedRevisionSuffix) {
+function verifyRollbackRole(role, state, status, rollback, baseline, expectedRevisionSuffix) {
   const expected = rollback.previous[role];
   if (!expected || typeof expected !== "object"
     || state.containerName !== expected.containerName
     || state.image !== expected.image
     || state.imageDigest !== digestFromImage(expected.image)
     || state.revisionSuffix !== expectedRevisionSuffix) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
-  const reconstructedBaseline = reconstructBaselineTemplate(role, state, rollback, baseline);
+  const reconstructedBaseline = reconstructBaselineTemplate(role, state, status, rollback, baseline);
   if (managedAzureTemplateDigest(reconstructedBaseline) !== expected.templateDigest) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
 }
 
@@ -154,7 +161,8 @@ function baselineRevisionSuffixes(role, state, rollback) {
   return derived === "" ? [""] : [derived, ""];
 }
 
-function reconstructBaselineTemplate(role, state, rollback, baseline) {
+export function reconstructBaselineTemplate(role, state, status, rollback, baseline) {
+  const original = originalBaseline(status, rollback, role, baseline);
   const candidates = [state];
   const startup = state.template.containers[0].env.find((entry) => entry.name === "CORGTEX_STARTUP_MODE");
   if (rollback.schemaVersion !== 1 && role === "web" && startup?.value === "migrate-and-web") {
@@ -166,6 +174,9 @@ function reconstructBaselineTemplate(role, state, rollback, baseline) {
     for (const revisionSuffix of baselineRevisionSuffixes(role, state, rollback)) {
       const template = buildManagedAzureReleaseTemplate({ baseline: candidate, role,
         image: rollback.previous[role].image, release: baseline, revisionSuffix });
+      // Reconstruct the original read-only comparison bytes. Every PATCH
+      // still goes through the digest-only release/recovery template builder.
+      if (original) template.containers[0].image = original.taggedImage;
       if (managedAzureTemplateDigest(template) === rollback.previous[role].templateDigest) return template;
     }
   }
@@ -180,7 +191,7 @@ function verifyForwardRole(role, state, status, rollback, baseline, incoming, ex
     || state.imageDigest !== digest
     || state.image !== `${status.target.acrServer}/corgtex/${role}@${digest}`
     || state.revisionSuffix !== revisionSuffix) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
-  const reconstructedBaseline = reconstructBaselineTemplate(role, state, rollback, baseline);
+  const reconstructedBaseline = reconstructBaselineTemplate(role, state, status, rollback, baseline);
   if (managedAzureTemplateDigest(reconstructedBaseline) !== rollback.previous[role].templateDigest) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
   const expected = {
     role,
@@ -202,13 +213,13 @@ function verifyForwardRole(role, state, status, rollback, baseline, incoming, ex
 
 async function classifyBaselineRole(deps, status, rollback, role, baseline, expectedRollbackRevisionSuffix) {
   try {
-    const state = await deps.readApp({ target: status.target, role, release: baseline, imageDigest: digestFromImage(rollback.previous[role].image), ambiguous: true });
+    const state = await deps.readApp({ target: status.target, role, release: baseline, originalBaseline: originalBaseline(status, rollback, role, baseline), imageDigest: digestFromImage(rollback.previous[role].image), ambiguous: true });
     try {
       verifyRole(role, state, rollback);
       return { kind: "BASELINE", state };
     } catch {
       if (expectedRollbackRevisionSuffix) {
-        verifyRollbackRole(role, state, rollback, baseline, expectedRollbackRevisionSuffix);
+        verifyRollbackRole(role, state, status, rollback, baseline, expectedRollbackRevisionSuffix);
         return { kind: "BASELINE", state };
       }
     }
@@ -229,7 +240,7 @@ async function classifyForwardRole(deps, status, rollback, role, baseline, incom
 function verifyCompatibleRecoveryRole(role, state, status, rollback, baseline, recovery, recoveryRelease, expectedRevisionSuffix, allowLegacyReadyWeb = false) {
   if (state.imageDigest !== recovery[role].digest || state.image !== recovery[role].image
     || state.revisionSuffix !== expectedRevisionSuffix) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
-  const reconstructedBaseline = reconstructBaselineTemplate(role, state, rollback, baseline);
+  const reconstructedBaseline = reconstructBaselineTemplate(role, state, status, rollback, baseline);
   if (managedAzureTemplateDigest(reconstructedBaseline) !== rollback.previous[role].templateDigest) fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
   assertManagedAzureTemplateDelta({ ...state, template: reconstructedBaseline }, state.template, {
     role, image: recovery[role].image, release: recoveryRelease, revisionSuffix: expectedRevisionSuffix,
@@ -258,7 +269,7 @@ async function classifyLegacyWebRecovery(deps, status, rollback, baseline, recov
   const recovery = rollback.compatibleRecovery;
   const latest = await deps.readAppTemplate({ target: status.target, role: "web", release: recoveryRelease, imageDigest: recovery.web.digest });
   if (![primarySuffix, alternateSuffix].includes(latest.state.revisionSuffix)) fail("MANAGED_RELEASE_RECOVERY_WEB_DRIFT");
-  const template = reconstructBaselineTemplate("web", latest.state, rollback, baseline);
+  const template = reconstructBaselineTemplate("web", latest.state, status, rollback, baseline);
   if (template.containers[0].env.find((entry) => entry.name === "CORGTEX_STARTUP_MODE")?.value !== "web") fail("MANAGED_RELEASE_RECOVERY_WEB_DRIFT");
   const old = { ...latest.state, template, templateDigest: managedAzureTemplateDigest(template),
     revisionName: rollback.previous.web.readyRevision, revisionSuffix: template.revisionSuffix,
@@ -353,12 +364,15 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
   let deps = dependencies;
   let exclusive = null;
   const status = await deps.lease("get_recovery", { deploymentId: input.deploymentId, acrName: input.acrName, acrServer: input.acrServer });
+  if (isSelfserveReleaseHost(input.deploymentId, status.origin) && status.protectedReleaseProfile !== SELFSERVE_RELEASE_PROFILE) {
+    return Object.freeze({ status: "RECOVERY_BLOCKED", deploymentId: input.deploymentId, code: "SELFSERVE_PROTECTED_RELEASE_PROTOCOL_REQUIRED" });
+  }
   const alreadyCompleted = compatibleRecoveryTerminal(status, input);
   if (alreadyCompleted) return compatibleRecoveryResult(input, alreadyCompleted, true);
   if (status.deploymentId !== input.deploymentId || (status.phase !== "MUTATING" && status.phase !== "RECOVERY_REQUIRED")
     || !UUID.test(status.leaseId) || !Number.isSafeInteger(status.fence) || status.fence < 1 || status.fence > MAX_INT
     || !recoveryTargetMatchesInput(status.target, input)) fail("MANAGED_RELEASE_RECOVERY_STATUS_INVALID");
-  if (![1, 2].includes(status.writeIntentProtocolVersion)) return Object.freeze({ status: "RECOVERY_BLOCKED",
+  if (![1, 2, 3].includes(status.writeIntentProtocolVersion)) return Object.freeze({ status: "RECOVERY_BLOCKED",
     deploymentId: input.deploymentId, code: "RECOVERY_INTENT_PROTOCOL_UNAVAILABLE" });
   const claimed = await deps.lease("claim_recovery", {
     deploymentId: input.deploymentId,
@@ -374,8 +388,12 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
       fail(code, detail);
     };
     const rollback = await deps.lease("get_rollback", leaseArgs(handle));
+    if (isSelfserveReleaseHost(input.deploymentId, status.origin) && (rollback.schemaVersion !== 3
+      || rollback.compatibleRecovery.activationPolicy !== "EXCLUSIVE")) fail("SELFSERVE_PROTECTED_RELEASE_PROTOCOL_REQUIRED");
     const baseline = releaseIdentity(status.release?.baselineImageTag, rollback?.previous?.releaseVersion);
     if (!same(rollback.target, status.target)) fail("MANAGED_RELEASE_RECOVERY_TARGET_DRIFT");
+    if (["web", "worker"].some(role => originalBaseline(status, rollback, role, baseline))
+      && !["web", "worker"].every(role => originalBaseline(status, rollback, role, baseline))) fail("MANAGED_RELEASE_LEGACY_BASELINE_PAIR_DRIFT");
     const originatingLease = originatingReleaseLease(status);
     const forwardSuffixes = {
       web: managedAzureRevisionSuffix({ ...originatingLease, role: "web", phase: "forward" }),
@@ -388,8 +406,24 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
     const alternateWebSuffix = managedAzureRevisionSuffix({ ...originatingLease, role: "web", phase: "rollback", generation: 2 });
     const intents = managedAzureRecoveryIntents(status);
     const recorded = Object.fromEntries(intents.map((intent) => [intent.role, intent]));
+    const replacementPlans = {};
+    // Reconcile invalid, unapplied history before entering the writer interval.
+    // A lost supersession acknowledgement cannot authorize a retrying PATCH.
+    for (const role of ["web", "worker"]) {
+      const intent = recorded[role];
+      if (!intent || `${intent.appName}--${intent.revisionSuffix}`.length <= 54) continue;
+      if (status.writeIntentProtocolVersion !== 3 || rollback.schemaVersion !== 3) fail("RECOVERY_INTENT_PROTOCOL_UNAVAILABLE");
+      const recovery = rollback.compatibleRecovery;
+      replacementPlans[role] = await supersedeInvalidRecoveryIntent(deps, { handle, reason: input.reason, intent, originatingLease,
+        target: status.target, release: releaseIdentity(recovery.imageTag, recovery.releaseVersion), image: recovery[role].image,
+        exclusiveActivation: rollback.exclusiveActivation,
+        releases: [{ release: baseline, originalBaseline: originalBaseline(status, rollback, role, baseline), imageDigest: digestFromImage(rollback.previous[role].image) },
+          { release: incomingReleaseIdentity(status), imageDigest: rollback.incoming[role === "web" ? "webDigest" : "workerDigest"] }] });
+      recorded[role] = replacementPlans[role].intent;
+    }
+
     if (rollback.schemaVersion === 3) {
-      if (status.writeIntentProtocolVersion !== 2) fail("EXCLUSIVE_ACTIVATION_PROTOCOL_UNAVAILABLE");
+      if (![2, 3].includes(status.writeIntentProtocolVersion)) fail("EXCLUSIVE_ACTIVATION_PROTOCOL_UNAVAILABLE");
       exclusive = createManagedAzureExclusiveActivation(deps, { target: status.target, ownership: rollback.exclusiveActivation,
         knownRevisions: Object.fromEntries(["web", "worker"].map((role) => [role, [rollback.previous[role].readyRevision,
           `${role === "web" ? status.target.webAppName : status.target.workerAppName}--${forwardSuffixes[role]}`,
@@ -415,7 +449,9 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
     }
     const exclusiveCompatibleRecovery = rollback.schemaVersion !== 1
       && rollback.compatibleRecovery.activationPolicy === "EXCLUSIVE";
-    if (exclusiveCompatibleRecovery && web.kind === "BASELINE" && worker.kind === "BASELINE") {
+    // V3 retains exclusive fencing across ambiguous migration startup. Only the
+    // historical V2 protocol may reactivate predecessors as containment.
+    if (rollback.schemaVersion === 2 && exclusiveCompatibleRecovery && web.kind === "BASELINE" && worker.kind === "BASELINE") {
       const heartbeat = () => deps.lease("heartbeat_recovery", leaseArgs(handle, { reason: input.reason }));
       for (const role of ["web", "worker"]) {
         const activated = await deps.setRevisionActive({ target: status.target, role, revisionName: rollback.previous[role].readyRevision,
@@ -434,15 +470,26 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
       const recoveryRelease = releaseIdentity(recovery.imageTag, recovery.releaseVersion);
       const current = { web, worker };
       const completedIntents = {};
+      const preparedPlans = { ...replacementPlans };
+      for (const role of ["web", "worker"]) {
+        if (recorded[role]) assertRecoveryIntentName(recorded[role]);
+        else if (current[role].state) {
+          preparedPlans[role] = buildManagedAzureRecoveryIntent({ originatingLease, target: status.target, role,
+            predecessor: current[role].state, release: recoveryRelease, image: recovery[role].image,
+            imageDigest: recovery[role].digest, protocolVersion: status.writeIntentProtocolVersion === 3 ? 2 : 1 });
+          assertRecoveryIntentName(preparedPlans[role].intent);
+        } else fail("MANAGED_RELEASE_RECOVERY_MIXED_STATE_UNSUPPORTED");
+      }
+
       if (exclusive) {
         const keep = {};
         let allReady = true;
         for (const role of ["web", "worker"]) {
-          if (!recorded[role]) { allReady = false; continue; }
+          if (!recorded[role] || replacementPlans[role]) { allReady = false; continue; }
           const plan = await readManagedAzureRecoveryIntentPlan(deps, { intent: recorded[role], originatingLease,
             target: status.target, release: recoveryRelease, image: recovery[role].image,
             releases: [{ release: recoveryRelease, imageDigest: recovery[role].digest },
-              { release: baseline, imageDigest: digestFromImage(rollback.previous[role].image) },
+              { release: baseline, originalBaseline: originalBaseline(status, rollback, role, baseline), imageDigest: digestFromImage(rollback.previous[role].image) },
               { release: incomingReleaseIdentity(status), imageDigest: rollback.incoming[role === "web" ? "webDigest" : "workerDigest"] }] });
           const revisionName = `${recorded[role].appName}--${recorded[role].revisionSuffix}`;
           const state = await deps.readRevisionState({ target: status.target, role, revisionName, expectedTemplate: plan.template });
@@ -450,20 +497,22 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
           keep[role] = revisionName;
           if (state.kind !== "READY") allReady = false;
         }
-        // A completed pair can have crashed during Single restoration. Resume
-        // that exact restoration without draining or creating another revision.
-        if (allReady) await exclusive.finish(keep);
-        else await exclusive.enter(keep);
+        // A completed pair needs no writer interval. Keep the exact intent
+        // readbacks above, then restore Single once after both role settlements.
+        // Restoring here as well repeats full historical replica censuses.
+        if (!allReady) await exclusive.enter(keep);
       }
       for (const role of ["web", "worker"]) {
         try {
           let plan;
-          if (recorded[role]) {
+          if (replacementPlans[role]) {
+            plan = replacementPlans[role];
+          } else if (recorded[role]) {
             plan = await readManagedAzureRecoveryIntentPlan(deps, {
               intent: recorded[role], originatingLease, target: status.target, release: recoveryRelease, image: recovery[role].image,
               releases: [
                 { release: recoveryRelease, imageDigest: recovery[role].digest },
-                { release: baseline, imageDigest: digestFromImage(rollback.previous[role].image) },
+                { release: baseline, originalBaseline: originalBaseline(status, rollback, role, baseline), imageDigest: digestFromImage(rollback.previous[role].image) },
                 { release: incomingReleaseIdentity(status), imageDigest: rollback.incoming[role === "web" ? "webDigest" : "workerDigest"] },
               ],
             });
@@ -488,12 +537,13 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
             }
             if (current[role].kind !== "COMPATIBLE_RECOVERY" || staleRuntime) {
               plan = buildManagedAzureRecoveryIntent({ originatingLease, target: status.target, role,
-                predecessor: current[role].state, release: recoveryRelease, image: recovery[role].image, imageDigest: recovery[role].digest });
+                predecessor: current[role].state, release: recoveryRelease, image: recovery[role].image, imageDigest: recovery[role].digest,
+                protocolVersion: status.writeIntentProtocolVersion === 3 ? 2 : 1 });
             }
           }
           if (plan) {
             const result = await runManagedAzureRecoveryIntent(deps, { handle, reason: input.reason, target: status.target,
-              release: recoveryRelease, ...plan, location: current[role].state?.location, existing: Boolean(recorded[role]) });
+              release: recoveryRelease, ...plan, location: plan.location ?? current[role].state?.location, existing: Boolean(recorded[role]) });
             current[role] = { kind: "COMPATIBLE_RECOVERY", state: result.state };
             completedIntents[role] = result.intent;
             rollbackSuffixes[role] = result.intent.revisionSuffix;
@@ -585,7 +635,7 @@ export async function runManagedAzureReleaseRecovery(rawInput, dependencies) {
           fail("MANAGED_RELEASE_RECOVERY_ROLLBACK_AMBIGUOUS");
         }
         await heartbeat();
-        await deps.waitForState({ target: status.target, role, release: baseline, imageDigest: digestFromImage(image), expectedTemplate: template, onProgress: heartbeat });
+        await deps.waitForState({ target: status.target, role, release: baseline, originalBaseline: originalBaseline(status, rollback, role, baseline), imageDigest: digestFromImage(image), expectedTemplate: template, onProgress: heartbeat });
       }
       await heartbeat();
       for (const role of ["web", "worker"]) {
@@ -738,9 +788,28 @@ async function callControlPlane(name, args, env, fetchImpl = fetch) {
   try { return JSON.parse(payload); } catch { fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_INVALID"); }
 }
 
-function runtimeDependencies(env = process.env) {
+// Keep the recovery adapter's public abort diagnostic while sharing the same
+// owned method-boundary pacing with ordinary forward releases.
+export function createManagedAzureRecoveryArmDependencies(dependencies = {}) {
+  return createManagedAzurePacedContainerAppTransport({ ...dependencies,
+    abortError: () => new ManagedAzureRecoveryError("MANAGED_RELEASE_RECOVERY_ARM_ABORTED") });
+}
+
+export function runtimeDependencies(env = process.env) {
   const spawn = createSpawn();
-  const apps = createManagedAzureContainerAppTransport({
+  let recoveryHandle, recoveryReason;
+  const lease = async (operation, args) => {
+    const result = await callControlPlane("managed_release_lease", { operation, ...args }, env);
+    if (operation === "claim_recovery") {
+      recoveryHandle = { deploymentId: args.deploymentId, leaseId: result.leaseId, capability: result.capability, fence: result.fence };
+      recoveryReason = args.reason;
+    }
+    return result;
+  };
+  const apps = createManagedAzureRecoveryArmDependencies({
+    onProgress: async () => {
+      if (recoveryHandle) await lease("heartbeat_recovery", leaseArgs(recoveryHandle, { reason: recoveryReason }));
+    },
     getAccessToken: async () => commandText(spawn, "az", ["account", "get-access-token", "--resource", "https://management.azure.com", "--query", "accessToken", "--output", "tsv"], 8_192),
   });
   const healthProbe = async ({ origin, release }) => {
@@ -754,7 +823,7 @@ function runtimeDependencies(env = process.env) {
   };
   return {
     owner: `github:${env.GITHUB_RUN_ID || "manual"}:${env.GITHUB_RUN_ATTEMPT || "1"}:recovery`,
-    lease: (operation, args) => callControlPlane("managed_release_lease", { operation, ...args }, env),
+    lease,
     readApp: apps.readApp,
     readExclusiveState: apps.readExclusiveState,
     setRevisionMode: apps.setRevisionMode,

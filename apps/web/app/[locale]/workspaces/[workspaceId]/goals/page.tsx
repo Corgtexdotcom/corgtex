@@ -1,14 +1,17 @@
+import { GoalWindowNotice } from "./GoalWindowNotice";
 import { useTranslations } from "next-intl";
 import { getTranslations } from "next-intl/server";
 import {
   getGoal,
+  DigestReadRelease,
+  ArchiveMetadataReadRelease,
   getWorkspaceArchiveRecord,
-  getGoalTree,
-  getMyGoalSlice,
+  buildGoalTree,
+  getMyGoalSlicePage,
   listCircles,
-  listGoals,
+  listGoalsPage,
   listHumanMembers,
-  listRecognitions,
+  listRecognitionsPage,
   requireWorkspaceMembership,
 } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
@@ -19,7 +22,7 @@ import { ArchivedItemBanner } from "@/lib/components/ArchivedItemBanner";
 import { SegmentedControl, WorkspaceEmptyState, WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
 import { MarkdownEditor } from "@/lib/components/MarkdownEditor";
 import { MarkdownRenderer } from "@/lib/components/MarkdownRenderer";
-import { WorkItemEditForm } from "@/lib/components/WorkItemEditForm";
+import { GoalEditor, GoalEditorChoicesProvider } from "./GoalEditor";
 import { ItemActions } from "@/lib/components/ui/ItemActions";
 import {
   addKeyResultFormAction,
@@ -27,7 +30,6 @@ import {
   deleteKeyResultFormAction,
   archiveGoalFormAction,
   createGoalFormAction,
-  editGoalFormAction,
   returnGoalToDraftFormAction,
   updateGoalFormAction,
 } from "./actions";
@@ -53,11 +55,11 @@ export default async function GoalsPage({
   searchParams,
 }: {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ view?: string; cadence?: string; goalId?: string; versionConflict?: string }>;
+  searchParams: Promise<{ view?: string; cadence?: string; goalId?: string; goalCursor?: string; myCursor?: string; recognitionCursor?: string; versionConflict?: string }>;
 }) {
   const { workspaceId } = await params;
   await requireWorkspaceFeature(workspaceId, "GOALS");
-  const { view = "tree", cadence = "QUARTERLY", goalId, versionConflict } = await searchParams;
+  const { view = "tree", cadence = "QUARTERLY", goalId, goalCursor, myCursor, recognitionCursor, versionConflict } = await searchParams;
   const actor = await requirePageActor();
   const t = await getTranslations("goals");
   const tWork = await getTranslations("workItems");
@@ -65,19 +67,23 @@ export default async function GoalsPage({
   const canManageAnyGoal = actor.kind === "agent" || membership?.role === "ADMIN";
   const currentUserId = actor.kind === "user" ? actor.user.id : null;
 
-  const [allGoals, circles, members] = await Promise.all([
-    listGoals(actor, { workspaceId }),
-    listCircles(workspaceId),
+  const goalReadRelease = new DigestReadRelease(actor, workspaceId);
+  const archiveReadRelease = new ArchiveMetadataReadRelease(actor, workspaceId);
+  const [goalWindow, circles, members] = await Promise.all([
+    view === "tree" || goalId ? listGoalsPage(actor, { workspaceId, cursor:goalCursor }, goalReadRelease) : Promise.resolve({items: [], complete: true, nextCursor: null}),
+    listCircles(actor, workspaceId),
     listHumanMembers(workspaceId),
   ]);
+  const allGoals = goalWindow.items;
   const focusedGoal = goalId
-    ? await getGoal(actor, { workspaceId, goalId, includeArchived: true, _membership: membership })
+    ? await getGoal(actor, { workspaceId, goalId, includeArchived: true, _membership: membership }, goalReadRelease)
     : null;
   const focusedArchiveRecord = focusedGoal?.archivedAt
-    ? await getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Goal", entityId: focusedGoal.id })
+    ? await getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Goal", entityId: focusedGoal.id }, archiveReadRelease)
     : null;
 
   if (focusedGoal?.archivedAt) {
+    await archiveReadRelease.finish(undefined, goalReadRelease);
     return (
       <div className="max-w-5xl mx-auto p-6 space-y-8">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-line pb-4">
@@ -102,9 +108,6 @@ export default async function GoalsPage({
           workspaceId={workspaceId}
           goal={focusedGoal}
           level={0}
-          allGoals={[]}
-          circles={[]}
-          members={[]}
           canManageAnyGoal={false}
           membershipId={null}
           currentUserId={null}
@@ -116,17 +119,34 @@ export default async function GoalsPage({
   let tree: any[] = [];
   let mySlice: any[] = [];
   let recognitions: any[] = [];
+  let myWindow: {complete: boolean; nextCursor: string | null} = {complete: true, nextCursor: null};
+  let recognitionWindow: {complete: boolean; nextCursor: string | null} = {complete: true, nextCursor: null};
+  function sectionHref(kind: "myCursor" | "recognitionCursor", cursor?: string) {
+    const search = new URLSearchParams({view: "slice", cadence});
+    if (myCursor) search.set("myCursor", myCursor);
+    if (recognitionCursor) search.set("recognitionCursor", recognitionCursor);
+    if (cursor) search.set(kind, cursor); else search.delete(kind);
+    return `/workspaces/${workspaceId}/goals?${search}`;
+  }
 
   if (view === "tree") {
-    tree = await getGoalTree(actor, workspaceId, { cadence: cadence as GoalCadence });
+    tree = buildGoalTree(allGoals.filter(goal => goal.cadence === cadence));
   } else if (actor.kind === "user") {
     if (membership) {
-      mySlice = await getMyGoalSlice(actor, membership.id, workspaceId);
-      recognitions = await listRecognitions(actor, { workspaceId, recipientMemberId: membership.id });
+      const own = await getMyGoalSlicePage(actor, membership.id, workspaceId, {cursor: myCursor}, goalReadRelease);
+      mySlice = own.items; myWindow = own;
+      const recognized = await listRecognitionsPage(actor, { workspaceId, recipientMemberId: membership.id, cursor: recognitionCursor }, goalReadRelease);
+      recognitions = recognized.items; recognitionWindow = recognized;
     }
   }
 
+  await goalReadRelease.finish(undefined);
   return (
+    <GoalEditorChoicesProvider choices={{
+      goals: allGoals.map(({ id, title }) => ({ id, title })),
+      circles: circles.map(({ id, name }) => ({ id, name })),
+      members: members.map(({ id, user }) => ({ id, label: user.displayName ?? user.email })),
+    }}>
     <div className="max-w-5xl mx-auto p-6 space-y-8">
       <WorkspacePageHeader
         className="nr-workspace-page-header-flush"
@@ -153,6 +173,11 @@ export default async function GoalsPage({
         }
       />
 
+      {view === "tree" && <GoalWindowNotice complete={goalWindow.complete}
+        nextHref={goalWindow.nextCursor ? `/workspaces/${workspaceId}/goals?view=${encodeURIComponent(view)}&cadence=${encodeURIComponent(cadence)}&goalCursor=${encodeURIComponent(goalWindow.nextCursor)}` : null}
+        startHref={goalCursor ? `/workspaces/${workspaceId}/goals?view=${encodeURIComponent(view)}&cadence=${encodeURIComponent(cadence)}` : undefined}
+        labels={{limited:t("windowLimited"),next:t("windowNext"),start:t("windowStart")}} />}
+
       {versionConflict && (
         <div className="form-message form-message-error" role="alert">
           <strong>{tWork("editConflictTitle")}</strong>
@@ -170,9 +195,6 @@ export default async function GoalsPage({
             workspaceId={workspaceId}
             goal={focusedGoal}
             level={0}
-            allGoals={allGoals}
-            circles={circles}
-            members={members}
             canManageAnyGoal={canManageAnyGoal}
             membershipId={membership?.id ?? null}
             currentUserId={currentUserId}
@@ -291,7 +313,7 @@ export default async function GoalsPage({
           <div className="space-y-4">
             {tree.length === 0 ? (
               <WorkspaceEmptyState
-                title={t("noGoalsFound", { cadence: cadence.toLowerCase().replace("_", "") })}
+                title={goalWindow.complete && !goalCursor ? t("noGoalsFound", { cadence: cadence.toLowerCase().replace("_", "") }) : t("windowEmpty")}
                 className="bg-surface-strong rounded-xl border border-dashed border-line"
               />
             ) : (
@@ -301,9 +323,6 @@ export default async function GoalsPage({
                   workspaceId={workspaceId}
                   goal={goal}
                   level={0}
-                  allGoals={allGoals}
-                  circles={circles}
-                  members={members}
                   canManageAnyGoal={canManageAnyGoal}
                   membershipId={membership?.id ?? null}
                   currentUserId={currentUserId}
@@ -318,10 +337,14 @@ export default async function GoalsPage({
         <div className="space-y-8">
           <div>
             <h3 className="text-xl font-semibold mb-4 text-text">{t("myActiveGoals")}</h3>
+            <GoalWindowNotice complete={myWindow.complete}
+              nextHref={myWindow.nextCursor ? sectionHref("myCursor", myWindow.nextCursor) : null}
+              startHref={myCursor ? sectionHref("myCursor") : undefined}
+              labels={{limited:t("myWindowLimited"),next:t("windowNext"),start:t("windowStart")}} />
             <div className="space-y-4">
               {mySlice.length === 0 ? (
                 <WorkspaceEmptyState
-                  title={t("noOwnedGoals")}
+                  title={myWindow.complete && !myCursor ? t("noOwnedGoals") : t("windowEmpty")}
                   className="bg-surface-strong rounded-xl border border-dashed border-line"
                 />
               ) : (
@@ -366,10 +389,14 @@ export default async function GoalsPage({
 
           <div>
             <h3 className="text-xl font-semibold mb-4 text-text">{t("recentRecognitions")}</h3>
+            <GoalWindowNotice complete={recognitionWindow.complete}
+              nextHref={recognitionWindow.nextCursor ? sectionHref("recognitionCursor", recognitionWindow.nextCursor) : null}
+              startHref={recognitionCursor ? sectionHref("recognitionCursor") : undefined}
+              labels={{limited:t("recognitionWindowLimited"),next:t("recognitionWindowNext"),start:t("recognitionWindowStart")}} />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {recognitions.length === 0 ? (
                 <WorkspaceEmptyState
-                  title={t("noRecognitions")}
+                  title={recognitionWindow.complete && !recognitionCursor ? t("noRecognitions") : t("recognitionWindowEmpty")}
                   className="col-span-full bg-surface-strong rounded-xl border border-dashed border-line"
                 />
               ) : (
@@ -382,6 +409,7 @@ export default async function GoalsPage({
         </div>
       )}
     </div>
+    </GoalEditorChoicesProvider>
   );
 }
 
@@ -389,9 +417,6 @@ function GoalNode({
   workspaceId,
   goal,
   level,
-  allGoals,
-  circles,
-  members,
   canManageAnyGoal,
   membershipId,
   currentUserId,
@@ -399,9 +424,6 @@ function GoalNode({
   workspaceId: string;
   goal: any;
   level: number;
-  allGoals: any[];
-  circles: any[];
-  members: any[];
   canManageAnyGoal: boolean;
   membershipId: string | null;
   currentUserId: string | null;
@@ -411,9 +433,6 @@ function GoalNode({
       workspaceId={workspaceId}
       goal={goal}
       level={level}
-      allGoals={allGoals}
-      circles={circles}
-      members={members}
       canManageAnyGoal={canManageAnyGoal}
       membershipId={membershipId}
       currentUserId={currentUserId}
@@ -425,9 +444,6 @@ function GoalNodeInner({
   workspaceId,
   goal,
   level,
-  allGoals,
-  circles,
-  members,
   canManageAnyGoal,
   membershipId,
   currentUserId,
@@ -435,9 +451,6 @@ function GoalNodeInner({
   workspaceId: string;
   goal: any;
   level: number;
-  allGoals: any[];
-  circles: any[];
-  members: any[];
   canManageAnyGoal: boolean;
   membershipId: string | null;
   currentUserId: string | null;
@@ -572,6 +585,7 @@ function GoalNodeInner({
         <div className="mt-4 pt-3 border-t border-line-subtle space-y-3">
           <ItemActions
             moreLabel={tCommon("moreActions")}
+            moreRole="dialog"
             primary={
               goal.status === "DRAFT" ? (
                 <form action={updateGoalFormAction}>
@@ -605,86 +619,23 @@ function GoalNodeInner({
                   </form>
                 )}
                 {canEditContent && (
-                  <details>
-                    <summary className="nr-hide-marker" style={{ cursor: "pointer", padding: "8px 10px", borderRadius: 8, fontSize: "0.88rem", fontWeight: 500 }}>
-                      {t("btnEdit")}
-                    </summary>
-                    <WorkItemEditForm
-                      action={editGoalFormAction}
-                      expectedVersion={goal.version}
-                      currentHref={`/workspaces/${workspaceId}/goals?goalId=${encodeURIComponent(goal.id)}`}
-                      submitLabel={goal.status === "DRAFT" ? t("btnSaveDraft") : tCommon("save")}
-                      className="action-menu-form"
-                    >
-                      <input type="hidden" name="workspaceId" value={workspaceId} />
-                      <input type="hidden" name="goalId" value={goal.id} />
-                      <label>
-                        {t("formTitle")}
-                        <input name="title" defaultValue={goal.title} required />
-                      </label>
-                      <label>
-                        {t("formDescription")}
-                        <MarkdownEditor name="descriptionMd" defaultValue={goal.descriptionMd ?? ""} rows={4} />
-                      </label>
-                      <div className="actions-inline">
-                        <label style={{ flex: 1 }}>
-                          {t("formCadence")}
-                          <select name="cadence" defaultValue={goal.cadence}>
-                            {CADENCES.map((item) => (
-                              <option key={item.id} value={item.id}>{item.label}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <label style={{ flex: 1 }}>
-                          {t("formLevel")}
-                          <select name="level" defaultValue={goal.level}>
-                            {LEVELS.map((item) => (
-                              <option key={item} value={item}>{item}</option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                      <div className="actions-inline">
-                        <label style={{ flex: 1 }}>
-                          {t("formStartDate")}
-                          <input name="startDate" type="date" defaultValue={goal.startDate ? new Date(goal.startDate).toISOString().slice(0, 10) : ""} />
-                        </label>
-                        <label style={{ flex: 1 }}>
-                          {t("formTargetDate")}
-                          <input name="targetDate" type="date" defaultValue={goal.targetDate ? new Date(goal.targetDate).toISOString().slice(0, 10) : ""} />
-                        </label>
-                      </div>
-                      <div className="actions-inline">
-                        <label style={{ flex: 1 }}>
-                          {t("formParentGoal")}
-                          <select name="parentGoalId" defaultValue={goal.parentGoalId ?? ""}>
-                            <option value="">{t("formNone")}</option>
-                            {allGoals.filter((item) => item.id !== goal.id).map((item) => (
-                              <option key={item.id} value={item.id}>{item.title}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <label style={{ flex: 1 }}>
-                          {t("formCircle")}
-                          <select name="circleId" defaultValue={goal.circleId ?? ""}>
-                            <option value="">{t("formNone")}</option>
-                            {circles.map((circle) => (
-                              <option key={circle.id} value={circle.id}>{circle.name}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <label style={{ flex: 1 }}>
-                          {t("formOwner")}
-                          <select name="ownerMemberId" defaultValue={goal.ownerMemberId ?? ""}>
-                            <option value="">{t("formNone")}</option>
-                            {members.map((member) => (
-                              <option key={member.id} value={member.id}>{member.user.displayName ?? member.user.email}</option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                    </WorkItemEditForm>
-                  </details>
+                  <GoalEditor
+                    workspaceId={workspaceId}
+                    goal={{
+                      id: goal.id,
+                      version: goal.version,
+                      title: goal.title,
+                      descriptionMd: goal.descriptionMd ?? null,
+                      cadence: goal.cadence,
+                      level: goal.level,
+                      status: goal.status,
+                      startDate: goal.startDate ? new Date(goal.startDate).toISOString().slice(0, 10) : "",
+                      targetDate: goal.targetDate ? new Date(goal.targetDate).toISOString().slice(0, 10) : "",
+                      parentGoalId: goal.parentGoalId ?? null,
+                      circleId: goal.circleId ?? null,
+                      ownerMemberId: goal.ownerMemberId ?? null,
+                    }}
+                  />
                 )}
                 {canEditContent && (
                   <details>
@@ -729,9 +680,6 @@ function GoalNodeInner({
               workspaceId={workspaceId}
               goal={child}
               level={level + 1}
-              allGoals={allGoals}
-              circles={circles}
-              members={members}
               canManageAnyGoal={canManageAnyGoal}
               membershipId={membershipId}
               currentUserId={currentUserId}

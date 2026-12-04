@@ -5,6 +5,10 @@ description: "Operator checklist for promoting a stable Corgtex release across t
 
 Fleet releases promote a canary-proven Corgtex release through GitHub Actions. Operators trigger and monitor the workflow; GitHub Actions and the Ops control plane own provider credentials, target discovery, release metadata, and health proof.
 
+The Fleet Release and Fleet Release Preflight forms, and `npm run release:fleet` without `--targets`, default to `selfserve`. Explicit workload groups and the broad `default`/`all` aliases retain their existing meaning.
+
+For a selfserve-only static inventory, `FLEET_RELEASE_TARGETS_JSON` can contain a nonempty array with the existing Azure selfserve target, its exact deployment ID, `group: "selfserve"`, `provider: "azure"`, runtime URL and Azure resource identifiers. A nonempty array disables control-plane discovery. The other target variables remain additive: the legacy-named `FLEET_RELEASE_AZURE_TARGET_JSON` must remain configured for selfserve validation and should contain the identical selfserve deployment (deduplicated by deployment ID), while Ops and backup-app variables must be cleared separately if they should leave the configured fleet entirely. Empty arrays are rejected by configuration validation; an unset general inventory permits discovery again. These are production environment settings requiring separate operator approval; changing workflow defaults does not edit them or retire customer records.
+
 The release workflow must use the GitHub environment `fleet-release-production`. Do not wire fleet releases to the generic `production` environment.
 
 Fleet promotion reuses immutable GHCR images for the release SHA. It does not build Docker images. If the canonical web or worker image for `sha-<gitSha>` is missing, publish it with the `Release Images` workflow before running a real fleet promotion.
@@ -115,12 +119,45 @@ Configure the protected GitHub environment `managed-azure-release-production` wi
 
 The inventory input is an opaque Build Artifact UUID from the private `Corgtexdotcom/corgtex-ops` repository, paired with the SHA-256 of its exact bytes. The asset must be private JSON, at most 96 KB, classified `INTERNAL` or `CLIENT_PRIVATE`, and typed `DOCUMENT` or `OTHER`. The server reloads and hashes the stored bytes, evaluates P0-05, requires exactly one `ACTIVE_CLIENT_PRIMARY` deployment, and verifies its opaque target identity against the requested deployment UUID. Do not put inventory bytes, target JSON, credentials, or customer-private facts in workflow inputs or logs.
 
+### Shared selfserve database
+
+The authoritative selfserve `REMOTE_MANAGED` host uses this managed workflow with
+`EXCLUSIVE` activation. Its `SHARED_WORKSPACE` tenant mappings are not release
+hosts. Legacy Fleet promotion and the standalone selfserve web-first script reject
+live promotion of this host; manually stopping a worker does not make either path
+safe.
+
+Configure the existing protected `MANAGED_RELEASE_TARGETS_JSON` entry on the
+control plane for the exact authoritative host and account, origin, subscription,
+resource group, web and worker apps, registry, provider evidence, approved candidate
+schema digest, and separately approved schema-compatible recovery pair. Keep its
+activation policy `EXCLUSIVE`. No deployment relabelling or eligibility migration
+is required. The authenticated preflight must return
+`protectedReleaseProfile=SELF_SERVE_IMPORTER_FENCE_V1` and the current target digest;
+write-intent protocol version 2 alone is insufficient. A server without this
+profile must be upgraded through its own protected release before host promotion.
+Freeze a new inventory after that upgrade and configuration, then use the same
+inventory reference/hash and host UUID in the existing `managed-azure-release.yml`
+dry run and approved execution. Missing or changed configuration fails closed,
+including recovery; never fall back to the historical remote protocol.
+
+Execution stores the V3 recovery envelope and its owner under the current lease
+before changing revision modes. It sets **both** apps to Multiple and verifies
+that all known old worker and web revisions have stopped before the migration-capable
+web revision starts. Unknown revisions, configuration drift, or an uncertain lease
+retain the fence. Only the approved compatible worker and web pair may complete
+recovery after migrations could have started. Both roles are verified before
+Single mode is restored. Keep other release tools and importers disabled throughout
+this single-writer window. The workflow does not delete failed source records or
+repair indexes; candidate and recovery images need separate migrated-database
+compatibility evidence for the intended release.
+
 Before any live run:
 
 1. Confirm the workflow is running from the current `main` head and both digest-pinned release images exist for the exact 40-character release SHA.
 2. Confirm the deployment is already the authoritative managed Azure production target; this workflow does not perform a provider cutover or data migration.
 3. Confirm both Container Apps use Single revision mode, each has one expected role container, and `latestRevisionName` equals `latestReadyRevisionName`.
-4. Confirm the current and incoming application versions are mixed-version compatible for the web-then-worker update order.
+4. For STANDARD activation, confirm mixed-version compatibility for the web-then-worker update order. For protected EXCLUSIVE activation, confirm the approved candidate and recovery pair are compatible with the migrated database and use the all-writer drain above.
 5. Name one operator who owns recovery and establish a one-writer window from baseline capture through verified success or completed compensation. Pause every other Azure writer for the two apps during that window.
 6. Dispatch the workflow with the exact inventory reference, inventory hash, deployment UUID, release SHA, release version, and audited reason. Leave `execute` false first.
 7. Review the bounded `DRY_RUN_READY` result. A dry-run reads inventory, control-plane state, source images, the destination registry, and both Container Apps, but does not acquire a lease, import images, or write Azure.
@@ -133,7 +170,7 @@ Execution acquires the database-clock lease, rechecks the target, stores complet
 - `ROLLED_BACK`: both apps are proven on fresh rollback revisions derived from the recorded baseline; the lease is cleared.
 - `RECOVERY_REQUIRED`: any drift, timeout, lost fence, crash, ambiguous ARM result, unknown partial state, or failed compensation retains the fenced lease, rollback record, and bounded recovery code. Keep the one-writer window in place, assign the named recovery owner, and do not retry the workflow as a new release. Use the fenced recovery claim only after the retained lease expires and after classifying both apps from fresh Azure reads.
 
-If a failure occurs before any Container App mutation and leaves `RECOVERY_REQUIRED`,
+For historical V1 remote releases only, if a failure occurs before any Container App mutation and leaves `RECOVERY_REQUIRED`,
 use the manual `Managed Azure Release Recovery` workflow before any new release run.
 It claims the expired fenced recovery lease through the control plane, reads the
 stored rollback baseline, verifies both Container Apps still match that baseline,
@@ -141,8 +178,75 @@ and then finalizes rollback to clear the lease. It does not import images, patch
 Container Apps, or mark the incoming release successful. Any baseline drift or
 ambiguous Azure read must stop as `RECOVERY_BLOCKED` for manual investigation.
 
+Protected EXCLUSIVE releases use the retained V3 envelope and approved compatible recovery pair, including when a failed mode or drain operation prevented forward startup. Do not apply the V1 baseline-only procedure to selfserve.
+
 Repository rollback is to disable the workflow or merge a normal protected revert. Live rollback is never inferred from an error response; it is complete only after terminal Azure operations and exact baseline readback for both apps.
 
 ## Gate For Next Work
+
+### Exact reviewed hotfix sources
+
+The closed admission profiles are `selfserve-switcher` for Azure selfserve and
+`ops-release-authority` for Railway Ops. Each requires its own complete reviewed
+record, exact source/parent/tree/diff/blob modes and unchanged Prisma tree. A
+missing record fails closed. Ops additionally binds one operational target ID,
+its origin and all four Railway resource IDs, with explicit `deploymentId:null`.
+Neither admission authorizes another target, provider or source branch.
+
+The current Ops record is source-only. Promotion stops with
+`HOTFIX_OPS_OPERATIONAL_APPROVAL_REQUIRED` even when source, CI and image
+evidence is valid. There is no environment override. A future protected change
+must enforce the supported operational approval and recovery compatibility
+receipts before removing this hold. The recorded baseline SHA identifies a
+source for qualification; it is not an approved recovery commitment. The frozen
+Ops health envelope also remains incompatible with the generic startup proof;
+source admission does not waive that check.
+
+Review the complete candidate and build inputs through the normal protected PR
+process. Required candidate CI runs without production secrets, uses disposable
+fixtures, and records successful fixture/static/test/build checks for the exact
+source. Selfserve also runs desktop/mobile switcher acceptance. Release evidence
+must reference a successful canonical main-push CI run and its bounded receipt;
+PR and merge-queue runs cannot stand in for that producing run.
+
+Use the existing Release Images workflow from protected main with the closed
+`candidate_admission` option. Its secret-free predecessor verifies the selected
+record before the protected publisher builds a separate candidate context. This
+mode publishes only immutable-source SHA tags and retains actual role digests.
+The producing run's tooling SHA and artifact's candidate SHA are distinct and
+both must match their authenticated evidence. The recorded recovery source can
+be built through the same closed record; building it does not grant recovery
+approval. No branch-policy or credential expansion is part of this path.
+
+Run startup proofs from protected main on the lane's exact unchanged base schema.
+Schema ancestry and complete migration-ledger checks remain mandatory. The
+`hotfix_evidence` input for proof contains a `build` reference with numeric
+`runId`, `runAttempt` and `artifactId`. Use only real successful run/artifact IDs.
+Both normal role entrypoints must pass identity, schema, worker and cleanup checks.
+Protected image/proof evidence requires attempt 1 because GitHub approval history
+does not bind approvals to individual attempts.
+
+Explicit selfserve Production Validation accepts the same build reference. Its
+existing single-workspace identity contract remains unchanged; authenticated
+multi-workspace switching is separate acceptance using an authorized session.
+Managed Azure release requires `ci`, `candidate` and `recovery` evidence entries;
+the latter two each contain `build` and `proof` references. Registry digest rechecks
+precede lease acquisition/import. Existing inventory, authority, schema approval,
+compatible recovery, EXCLUSIVE activation and observation gates remain mandatory.
+There is no legacy Fleet shortcut for shared selfserve.
+
+The exact Ops Fleet exception requires `targets=ops`, an empty request `target_id`,
+and exactly one raw configured target with explicit null deployment ID matching
+the reviewed tuple. Its `hotfix_evidence` contains `ci`, `build` and `proof`
+references. A protected-main gate authenticates those receipts before provider
+or image operations. Candidate fixture scripts are omitted in this privileged
+mode only because the exact secret-free CI receipt proves them; ordinary Fleet
+behavior remains unchanged. The produced OCI index must contain the verified
+linux/amd64 platform manifest actually used for Railway. Baseline drift and
+recovery gates remain separate: no schema-ledger repair or approval is inferred.
+
+Changing an admitted source, resource tuple or recovery commitment requires its
+normal protected review and applicable operational approval. Retire records
+through protected review when they are no longer needed.
 
 The immutable-image workflow is sufficient only if a canary promotion reuses existing images, skips Docker build work inside fleet promotion, and proves matching `gitSha`, `imageTag`, `database=up`, `schema=ready`, customer-read probes, and support-scope readiness. Move to the next release PR only when this gate is not met.
