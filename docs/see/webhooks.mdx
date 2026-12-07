@@ -39,7 +39,7 @@ When an event triggers, Corgtex sends a POST request with a standardized JSON pa
 }
 ```
 
-The `payload` shape depends on the event type. `action.created` and `action.updated` include `payload.eventVersion: 1`.
+The `payload` shape depends on the event type. The example shows a versioned `action.created` event. On releases that support versioned Action events, newly generated `action.created` and `action.updated` events include `payload.eventVersion: 1`. Deliveries from earlier releases and replays of unversioned events may omit the field.
 
 ## Security: Verifying Signatures
 
