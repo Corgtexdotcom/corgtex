@@ -100,11 +100,72 @@ Dry-runs use the lightweight preflight workflow by default. That path validates 
 
 `MISSING_SUPPORT_SCOPE` means the support connector credential needs an audited scope repair. It is not customer OAuth/sign-in reauthorization.
 
+## Release Selfserve
+
+Use **Actions → Release Selfserve → Run workflow** on protected `main` for an
+ordinary shared-host release. Enter a public-safe reason. The default
+`preview` may publish missing GHCR images and create private inventory evidence.
+It cannot change the serving apps. Choose `release` to prepare a fresh plan and
+pause once for owner approval. No manual SHA, registry or inventory copying is
+needed. Keep dedicated deployments, site and Ops on their own procedures.
+
+### One-time GitHub setup
+
+Restrict the following environments to the protected main branch. Keep existing
+fleet protections in place. A repository administrator provisions credentials
+through GitHub settings. Do not copy them through runners, logs or PRs.
+
+- `release-images-main` needs the existing `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`
+  for a missing web build. No Azure or customer credentials belong here.
+- `selfserve-release-validation` needs the dedicated `SELFSERVE_VALIDATION_EMAIL`,
+  `SELFSERVE_VALIDATION_PASSWORD` and read-only `SELFSERVE_SCHEMA_AUDITOR_URL`
+  secrets and `SELFSERVE_DATABASE_IDENTITY_SHA256` variable. Keep the pinned
+  `SELFSERVE_ISOLATED_BROWSER_IMAGE` and `SELFSERVE_ISOLATED_PG_IMAGE` variables
+  at repository level for the isolated job.
+- `selfserve-release-approval` has no secrets. Require the authorized release
+  owner as reviewer and allow the sole owner to approve their own dispatch.
+  Execution requires an actual approval on this run. Unprotected or missing
+  approval environments cannot authorize a rollout.
+- Reuse the existing `managed-azure-release-production` connection and registry
+  variables listed below. It needs read access to the configured Application
+  Insights source. Verify existing access without granting additional roles.
+  For one approval, keep the review decision on the prepared plan. Do not
+  weaken unrelated environment rules.
+
+### Before approving
+
+The owner starts a new dispatch. CI must cover the exact main commit. A missing
+full result starts the complete suite. The workflow reads Ops authority and
+proves both image pairs in isolation across the upgrade. If schema approval is
+missing, inspect the guided startup artifacts for that run. Ops must already
+bind the candidate SHA and distinct compatible recovery pair in its protected
+target configuration. The workflow cannot authorize its own schema or change
+Ops configuration. Stop if registration would require an unapproved service
+change.
+
+Check the summary for the intended target, incoming and recovery digests,
+migration evidence, inventory expiry and interruption window. Approve the
+matching plan once. The transaction checks the same inventory and recomputes
+the plan before acquiring its lease. Approval cannot carry over to a new run.
+On drift or expiry, review the cause and start a fresh dispatch. Never cancel
+an active writer. For ambiguous state follow the recovery instructions below.
+
+### After rollout
+
+Confirm both roles, schema, smoke and observation. Verify the reported customer
+workflow separately with authorized access. Keep missing acceptance visible.
+Only after acceptance, reconcile the repository variable
+`SELFSERVE_VALIDATION_ACCEPTED_SHA` to the verified serving SHA. Scheduled health
+compares public web identity to that variable without production credentials.
+For a mismatch, reconcile both roles and run explicit Production Validation
+with the exact serving SHA and its matching pinned web image before changing
+the accepted value. Do not approve a stale waiting run.
+
 ## Managed Azure Single-Target Release
 
 `managed-azure-release.yml` is a manual-only path for exactly one existing managed Azure production deployment. It is not a fleet selector, provider cutover, migration-completion claim, or authorization to retire Railway. Merging the workflow does not activate it against Azure.
 
-Configure the protected GitHub environment `managed-azure-release-production` with required reviewers and these values:
+Use the existing protected GitHub environment `managed-azure-release-production` with these values. For the manual fallback, the operator reviews the exact preview before separately dispatching execution.
 
 | Name | Kind | Purpose |
 |---|---|---|

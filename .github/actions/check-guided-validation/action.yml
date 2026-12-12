@@ -1,0 +1,40 @@
+name: Check guided validation settings
+description: Require the named acceptance account, matching read-only schema connection and pinned fixture images before release.
+inputs:
+  email:
+    required: true
+    description: Internal validation account email
+  password:
+    required: true
+    description: Internal validation account password
+  schema-auditor-url:
+    required: true
+    description: Read-only schema catalog connection
+runs:
+  using: composite
+  steps:
+    - name: Check isolated image references without production credentials
+      shell: bash
+      run: |
+        node --input-type=module <<'NODE'
+        import { checkIsolatedFixtures } from "./scripts/selfserve-validation-isolated.mjs";
+        checkIsolatedFixtures(process.env);
+        NODE
+    - name: Check acceptance settings without opening a connection
+      shell: bash
+      env:
+        SELFSERVE_VALIDATION_EMAIL: ${{ inputs.email }}
+        SELFSERVE_VALIDATION_PASSWORD: ${{ inputs.password }}
+        SELFSERVE_SCHEMA_AUDITOR_URL: ${{ inputs.schema-auditor-url }}
+      run: |
+        node --input-type=module <<'NODE'
+        import { schemaAuditConnection } from "./scripts/selfserve-validation-schema.mjs";
+        if (!process.env.SELFSERVE_VALIDATION_EMAIL?.trim() || !process.env.SELFSERVE_VALIDATION_PASSWORD?.trim()) {
+          throw new Error("VALIDATION_DEDICATED_CREDENTIALS_REQUIRED");
+        }
+        try {
+          schemaAuditConnection(process.env);
+        } catch {
+          throw new Error("Check the schema auditor URL, verified TLS and database identity in selfserve-release-validation.");
+        }
+        NODE

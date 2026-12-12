@@ -42,7 +42,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const receipt = JSON.parse(readFileSync(path, "utf8"));
   if (mode === "inventory") {
     const { ref, sha256 } = selectInventory(receipt, expected);
-    appendFileSync(env.GITHUB_OUTPUT, `ref=${ref}\nsha256=${sha256}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `ref=${ref}\nsha256=${sha256}\nvalid_until=${new Date(receipt.validUntil).toISOString()}\n`);
   } else if (mode === "preflight") {
     verifyPreflight(receipt, expected);
   } else {

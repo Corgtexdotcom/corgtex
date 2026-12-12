@@ -1,6 +1,6 @@
 name: Selfserve Validation Recovery
 
-# Attribute explicit failed releases before the existing protected fleet recovery.
+# Attribute explicit failed releases before the managed recovery review.
 # Source CI failures never authorize source reverts or production writes.
 
 on:
@@ -41,12 +41,11 @@ jobs:
           SELFSERVE_VALIDATION_ACCEPTED_SHA: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
         run: node scripts/selfserve-validation-recovery.mjs --attribute-only
 
-  selfserve-fleet-recovery:
-    name: Attributed Selfserve Fleet Recovery (Never Source Revert)
+  selfserve-recovery-review:
+    name: Review managed Selfserve recovery
     needs: selfserve-recovery-attribution
-    if: needs.selfserve-recovery-attribution.outputs.action == 'fleet-release'
+    if: needs.selfserve-recovery-attribution.outputs.action == 'review-managed-recovery'
     runs-on: ubuntu-latest
-    environment: fleet-release-production
     permissions:
       actions: read
       contents: read
@@ -66,18 +65,20 @@ jobs:
         env:
           SELFSERVE_VALIDATION_ACCEPTED_SHA: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
         run: node scripts/selfserve-validation-recovery.mjs
-      - name: Require operator handoff to existing fleet recovery (no source revert)
-        if: steps.attribution.outputs.action == 'fleet-release'
+      - name: Hand off to the managed release operator
+        if: steps.attribution.outputs.action == 'review-managed-recovery'
         env:
           ACCEPTED_SHA: ${{ steps.attribution.outputs.release }}
           FAILED_SHA: ${{ steps.attribution.outputs.failed_sha }}
           FAILED_RUN: ${{ github.event.workflow_run.id }}
         run: |
           {
-            echo "## Attributed selfserve recovery requires the existing protected fleet workflow"
-            echo "Failed run: $FAILED_RUN; failed serving SHA: $FAILED_SHA; accepted recovery SHA: $ACCEPTED_SHA"
-            echo "Automatic dispatch is blocked until Fleet Release can compare the failed serving SHA under its release lease."
-            echo 'After reviewing current fleet state, use the existing Fleet Release workflow, not a source revert:'
-            printf 'gh workflow run fleet-release.yml --ref main -f release=%s -f targets=selfserve -f dry_run=false -f concurrency=1 -f force_after_failure=false -f reason="Reviewed selfserve recovery from %s after validation run %s"\n' "$ACCEPTED_SHA" "$FAILED_SHA" "$FAILED_RUN"
+            echo "## Review managed Selfserve recovery"
+            echo "Failed run $FAILED_RUN on $FAILED_SHA. Last accepted version $ACCEPTED_SHA."
+            echo "Stop other writers and inspect the authoritative host and managed release lease."
+            echo "For RECOVERY_REQUIRED, follow the retained V3 recovery evidence. Never start a new release while fenced."
+            echo "Otherwise review a compatible recovery pair or forward fix through Managed Azure Single-Target Release."
+            echo "The accepted SHA alone does not establish compatibility with the serving schema."
+            echo "[Managed recovery procedure]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/deploy/fleet-release-ops.mdx#shared-selfserve-database)"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1

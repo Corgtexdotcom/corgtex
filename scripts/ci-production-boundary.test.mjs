@@ -30,7 +30,7 @@ describe("automatic production CI boundary", () => {
     expect(manifests).toEqual(["azure-selfserve", "ops"]);
     expect([...normalizeObservationTargets(observationTargets)]).toEqual(manifests);
     expect(observe).toContain('OBSERVATION_REQUIRE_SOURCE: "true"');
-    expect(observe).toContain("environment: fleet-release-production");
+    expect(observe).toContain("environment: ${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && 'managed-azure-release-production' || 'fleet-release-production' }}");
   });
 
   function workflowManifest(mode) {

@@ -1,0 +1,191 @@
+name: Prepare guided release images
+
+on:
+  workflow_call:
+    inputs:
+      release_sha:
+        required: true
+        type: string
+      recovery_sha:
+        required: true
+        type: string
+      baseline_sha:
+        required: true
+        type: string
+    outputs:
+      web_digest:
+        value: ${{ jobs.publish.outputs.web_digest || jobs.inspect.outputs.web_digest }}
+      worker_digest:
+        value: ${{ jobs.publish.outputs.worker_digest || jobs.inspect.outputs.worker_digest }}
+      recovery_web_digest:
+        value: ${{ jobs.inspect.outputs.recovery_web_digest }}
+      recovery_worker_digest:
+        value: ${{ jobs.inspect.outputs.recovery_worker_digest }}
+      baseline_web_digest:
+        value: ${{ jobs.inspect.outputs.baseline_web_digest }}
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: guided-images-${{ inputs.release_sha }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    name: Pin image sources and resolve existing immutable pairs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      web_digest: ${{ steps.images.outputs.web_digest }}
+      worker_digest: ${{ steps.images.outputs.worker_digest }}
+      recovery_web_digest: ${{ steps.images.outputs.recovery_web_digest }}
+      recovery_worker_digest: ${{ steps.images.outputs.recovery_worker_digest }}
+      baseline_web_digest: ${{ steps.images.outputs.baseline_web_digest }}
+    steps:
+      - name: Require the protected main release entry point
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_WORKFLOW_REF" = Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main
+          test "$GITHUB_REPOSITORY" = Corgtexdotcom/corgtex
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reject stale main, non-main history or identical recovery
+        env:
+          RECOVERY_SHA: ${{ inputs.recovery_sha }}
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          test "$RECOVERY_SHA" != "$GITHUB_SHA"
+          for sha in "$RECOVERY_SHA" "$BASELINE_SHA"; do
+            [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+            git merge-base --is-ancestor "$sha" HEAD
+          done
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: images
+        env:
+          RECOVERY_SHA: ${{ inputs.recovery_sha }}
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+        run: node scripts/release/guided-image-digests.mjs
+
+  publish:
+    name: Build only missing main images
+    needs: inspect
+    if: needs.inspect.outputs.web_digest == '' || needs.inspect.outputs.worker_digest == ''
+    runs-on: ubuntu-24.04
+    environment: release-images-main
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      web_digest: ${{ steps.web.outputs.digest }}
+      worker_digest: ${{ steps.worker.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the protected build key
+        if: needs.inspect.outputs.web_digest == ''
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
+        run: node scripts/verify-next-server-actions-key.mjs --required
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        id: web
+        if: needs.inspect.outputs.web_digest == ''
+        with:
+          context: .
+          file: deploy/Dockerfile.web
+          platforms: linux/amd64
+          build-args: |
+            CORGTEX_RELEASE_GIT_SHA=${{ github.sha }}
+            GITHUB_SHA=${{ github.sha }}
+            REQUIRE_NEXT_SERVER_ACTIONS_KEY=true
+          secrets: |
+            next_server_actions_encryption_key=${{ secrets.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
+          push: true
+          tags: ghcr.io/corgtexdotcom/corgtex/web:sha-${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        id: worker
+        if: needs.inspect.outputs.worker_digest == ''
+        with:
+          context: .
+          file: deploy/Dockerfile.worker
+          platforms: linux/amd64
+          build-args: |
+            CORGTEX_RELEASE_GIT_SHA=${{ github.sha }}
+            GITHUB_SHA=${{ github.sha }}
+          push: true
+          tags: ghcr.io/corgtexdotcom/corgtex/worker:sha-${{ github.sha }}
+
+  proof:
+    name: Prove ${{ matrix.pair }} startup on the upgraded database
+    needs: [inspect, publish]
+    if: >-
+      !cancelled() && needs.inspect.result == 'success' &&
+      (needs.publish.result == 'success' ||
+       (needs.publish.result == 'skipped' && needs.inspect.outputs.web_digest != '' && needs.inspect.outputs.worker_digest != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [candidate, recovery]
+    env:
+      IMAGE_PROOF_SOURCE_SHA: ${{ matrix.pair == 'candidate' && github.sha || inputs.recovery_sha }}
+      IMAGE_PROOF_SCHEMA_SHA: ${{ github.sha }}
+      IMAGE_PROOF_BASELINE_SHA: ${{ inputs.baseline_sha }}
+      IMAGE_PROOF_BASELINE_WEB_DIGEST: ${{ needs.inspect.outputs.baseline_web_digest }}
+      IMAGE_PROOF_MIGRATOR_WEB_DIGEST: ${{ needs.publish.outputs.web_digest || needs.inspect.outputs.web_digest }}
+      IMAGE_PROOF_WEB_DIGEST: ${{ matrix.pair == 'recovery' && needs.inspect.outputs.recovery_web_digest || needs.publish.outputs.web_digest || needs.inspect.outputs.web_digest }}
+      IMAGE_PROOF_WORKER_DIGEST: ${{ matrix.pair == 'recovery' && needs.inspect.outputs.recovery_worker_digest || needs.publish.outputs.worker_digest || needs.inspect.outputs.worker_digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+      - name: Export the three exact Prisma histories without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git archive --prefix=.candidate-schema/ "$IMAGE_PROOF_SCHEMA_SHA" prisma | tar -xf -
+          git archive --prefix=.baseline-schema/ "$IMAGE_PROOF_BASELINE_SHA" prisma | tar -xf -
+          git archive --prefix=.source-schema/ "$IMAGE_PROOF_SOURCE_SHA" prisma | tar -xf -
+      - name: Stage immutable images
+        env:
+          IMAGE_PROOF_READ_ACTOR: ${{ github.actor }}
+          IMAGE_PROOF_READ_TOKEN: ${{ github.token }}
+        run: node scripts/release/image-startup-proof.mjs --prepare
+      - name: Upgrade the baseline and verify both normal entrypoints in isolation
+        run: node scripts/release/image-startup-proof.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guided-startup-${{ matrix.pair }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/image-startup-proof
+          if-no-files-found: error
+          retention-days: 30

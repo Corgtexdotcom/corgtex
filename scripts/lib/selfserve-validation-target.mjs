@@ -106,6 +106,6 @@ export function selfserveRecoveryAttribution({ event, repository, receipt, accep
   fullReleaseSha(receipt.expectedSha);
   fullReleaseSha(acceptedSha);
   requireValidation(acceptedSha !== receipt.expectedSha, "RECOVERY_NO_DISTINCT_ACCEPTED_VERSION");
-  return { action: "fleet-release", target: SELFSERVE_VALIDATION_TARGET.fleetTarget,
+  return { action: "review-managed-recovery", target: SELFSERVE_VALIDATION_TARGET.fleetTarget,
     failedSha: receipt.expectedSha, release: acceptedSha, sourceRevert: false };
 }
