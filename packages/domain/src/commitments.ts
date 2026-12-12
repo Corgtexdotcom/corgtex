@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { CommitmentTurn, Prisma } from "@prisma/client";
-import { getMcpOrigin, prisma, type AppActor } from "@corgtex/shared";
+import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
 import { actionRequestSource, createAction } from "./actions";
 import { requireWorkspaceMembership } from "./auth";
 import { invariant } from "./errors";
+import { memberRoster } from "./member-roster";
 import { humanMemberIdentityWhere } from "./member-identity";
 
 const id = z.string().trim().min(1).max(191);
@@ -24,21 +25,44 @@ async function participant(tx: Prisma.TransactionClient, actor: AppActor, worksp
   invariant(actor.kind === "user" && !actor.user.isSupportAccount && !getMcpOrigin(),
     403, "FORBIDDEN", "Commitments require a direct member session.");
   const member = await requireWorkspaceMembership({ actor, workspaceId, tx });
-  invariant(member, 403, "FORBIDDEN", "Membership required.");
-  return member.id;
+  invariant(member && member.id !== "global-operator" && !getSupportAuthorizationContext()?.origin,
+    403, "FORBIDDEN", "Direct membership required.");
+  return { id: member.id, userId: actor.user.id };
+}
+
+// Full support grants can create an active HUMAN admin on a named account.
+// Technical access to a workspace never makes it a party to a private offer.
+function eligible(workspaceId: string): Prisma.MemberWhereInput {
+  return {
+    workspaceId, workspace: { slug: { not: "jnj-demo" } },
+    isActive: true, mergedIntoMemberId: null, ...humanMemberIdentityWhere(),
+    user: {
+      isSupportAccount: false, email: { not: "demo@jnj-demo.corgtex.app", mode: "insensitive" },
+      workspaceSupportGrants: { none: { workspaceId } },
+    },
+  };
+}
+
+function directory(tx: Prisma.TransactionClient, workspaceId: string) {
+  return tx.member.findMany({
+    where: eligible(workspaceId),
+    select: { id: true, user: { select: { displayName: true, email: true } } },
+    orderBy: [{ user: { displayName: "asc" } }, { user: { email: "asc" } }],
+  });
 }
 
 // Lock current identities as well as the agreement. Removal or a merge cannot
 // race an acceptance and assign work to an inactive or replacement account.
-async function checkParticipants(tx: Prisma.TransactionClient, workspaceId: string, ids: string[]) {
+async function checkParticipants(
+  tx: Prisma.TransactionClient, workspaceId: string, viewer: { id: string; userId: string }, ids = [viewer.id],
+) {
   const locked = await tx.$queryRaw<{ id: string }[]>`
     SELECT m.id FROM "Member" m JOIN "User" u ON u.id = m."userId"
     WHERE m."workspaceId" = ${workspaceId} AND m.id = ANY(${ids}::text[])
-      AND m."isActive" AND m."mergedIntoMemberId" IS NULL AND NOT u."isSupportAccount"
-      AND lower(u.email) <> 'demo@jnj-demo.corgtex.app'
+      AND (m.id <> ${viewer.id} OR m."userId" = ${viewer.userId})
     ORDER BY m.id FOR SHARE OF m, u`;
   invariant(locked.length === ids.length && await tx.member.count({
-    where: { workspaceId, id: { in: ids }, ...humanMemberIdentityWhere() },
+    where: { ...eligible(workspaceId), id: { in: ids } },
   }) === ids.length, 403, "FORBIDDEN", "Both participants must be active human members.");
 }
 
@@ -48,8 +72,9 @@ export async function listCommitments(actor: AppActor, workspaceId: string, page
   invariant(Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(page * pageSize),
     400, "INVALID_INPUT", "Invalid page.");
   return prisma.$transaction(async tx => {
-    const memberId = await participant(tx, actor, workspaceId);
-    await checkParticipants(tx, workspaceId, [memberId]);
+    const viewer = await participant(tx, actor, workspaceId);
+    await checkParticipants(tx, workspaceId, viewer);
+    const memberId = viewer.id;
     // Select latest within each thread before limiting, even for long negotiations.
     const rows = await tx.$queryRaw<CommitmentSummary[]>`
       SELECT * FROM (
@@ -64,16 +89,38 @@ export async function listCommitments(actor: AppActor, workspaceId: string, page
         CASE WHEN "actorMemberId" <> ${memberId} THEN 0 ELSE 1 END ELSE 2 END,
         "createdAt" DESC, "threadId" DESC
       LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
-    const members = await tx.member.findMany({
-      where: {
-        workspaceId, isActive: true, mergedIntoMemberId: null, ...humanMemberIdentityWhere(),
-        user: { isSupportAccount: false, email: { not: "demo@jnj-demo.corgtex.app", mode: "insensitive" } },
-      },
-      select: { id: true, user: { select: { displayName: true, email: true } } },
-      orderBy: [{ user: { displayName: "asc" } }, { user: { email: "asc" } }],
-    });
+    const members = await directory(tx, workspaceId);
     return { memberId, members, items: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
   });
+}
+
+// Resolve the stable link directly, independently of sorting and pagination in
+// the inbox. A missing thread and a thread belonging to other peers look alike.
+export async function getCommitmentThread(actor: AppActor, workspaceId: string, threadId: string) {
+  invariant(z.string().uuid().safeParse(threadId).success, 404, "NOT_FOUND", "Offer unavailable.");
+  return prisma.$transaction(async tx => {
+    const viewer = await participant(tx, actor, workspaceId);
+    await checkParticipants(tx, workspaceId, viewer);
+    const memberId = viewer.id;
+    const history = await tx.commitmentTurn.findMany({
+      where: { workspaceId, threadId, OR: [{ ownerMemberId: memberId }, { partnerMemberId: memberId }] },
+      select: {
+        threadId: true, version: true, kind: true, actorMemberId: true, ownerMemberId: true,
+        partnerMemberId: true, title: true, terms: true, actionId: true, createdAt: true,
+      },
+      orderBy: { version: "asc" },
+    });
+    const current = history.at(-1);
+    invariant(current, 404, "NOT_FOUND", "Offer unavailable.");
+    // Use workspace-wide labels even when only one of two namesakes is a
+    // participant. Return just the parties, without their directory emails.
+    const roster = await memberRoster(tx, eligible(workspaceId));
+    const members = [current.ownerMemberId, current.partnerMemberId].flatMap(id => {
+      const person = roster.get(id);
+      return person ? [{ id, user: { displayName: person.name, email: null } }] : [];
+    });
+    return { memberId, members, current, history };
+  }, { isolationLevel: "RepeatableRead" });
 }
 
 function matches(turn: CommitmentTurn, input: CommitmentCommand) {
@@ -117,19 +164,20 @@ export async function submitCommitment(actor: AppActor, input: CommitmentCommand
   const data = parsed.data;
   const { workspaceId, requestId, kind } = data;
   return prisma.$transaction(async tx => {
-    const actorMemberId = await participant(tx, actor, workspaceId);
+    const viewer = await participant(tx, actor, workspaceId);
+    const actorMemberId = viewer.id;
     // Serialize identical retries before allocating an offer ID or publishing.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${actorMemberId}), hashtext(${requestId}))`;
     const prior = await tx.commitmentTurn.findUnique({
       where: { workspaceId_actorMemberId_requestId: { workspaceId, actorMemberId, requestId } },
     });
     if (prior) {
-      await checkParticipants(tx, workspaceId, [actorMemberId]);
+      await checkParticipants(tx, workspaceId, viewer);
       invariant(matches(prior, data), 409, "IDEMPOTENCY_CONFLICT", "This request was already used for other terms.");
       return summary(prior);
     }
     const proposal = await proposedTerms(tx, actorMemberId, data);
-    await checkParticipants(tx, workspaceId, [proposal.ownerMemberId, proposal.partnerMemberId]);
+    await checkParticipants(tx, workspaceId, viewer, [proposal.ownerMemberId, proposal.partnerMemberId]);
     // Only the mutually confirmed text becomes workspace-visible. Existing
     // Actions stay untouched. Creation, its outbox events and acceptance commit together.
     const action = kind === "ACCEPT" ? await createAction(actor, {

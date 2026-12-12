@@ -17,13 +17,14 @@ async function submit(previous: FormState, data: FormData): Promise<FormState> {
 }
 
 export function CommitmentForm({
-  workspaceId, requestId, kind, threadId, version, children,
+  workspaceId, requestId, kind, threadId, version, focused, children,
 }: {
   workspaceId: string;
   requestId: string;
   kind: "OFFER" | "COUNTER" | "ACCEPT" | "DECLINE" | "WITHDRAW";
   threadId?: string;
   version?: number;
+  focused?: boolean;
   children?: ReactNode;
 }) {
   const t = useTranslations("commitments");
@@ -54,7 +55,9 @@ export function CommitmentForm({
       {state.status !== "idle" && state.status !== "saved" && (
         <div role="alert" className="form-message form-message-error">
           {t(state.status)}{" "}
-          {reload && <a href={`/workspaces/${encodeURIComponent(workspaceId)}/actions/commitments`}>{t("reload")}</a>}
+          {reload && <a href={focused && threadId ? `?thread=${encodeURIComponent(threadId)}` : `/workspaces/${encodeURIComponent(workspaceId)}/actions/commitments`}>
+            {focused ? t("reloadOffer") : t("reload")}
+          </a>}
         </div>
       )}
       <div>

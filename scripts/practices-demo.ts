@@ -8,6 +8,7 @@ import { completeUserWorkspaceOnboarding } from "../packages/domain/src/onboardi
 import { listPractices } from "../packages/domain/src/practices";
 import { seedPracticeDemo } from "../packages/domain/src/testing/practice-demo";
 import { exercisePractices } from "./practices-replay";
+import { exerciseMemberDay } from "./practices-member-day";
 
 const roles = ["owner", "partner", "observer", "admin"] as const;
 const duration = 30 * 60_000;
@@ -31,9 +32,12 @@ async function waitForExit(browser: Browser, expiresAt: Date) {
 
 async function main() {
   const replay = process.argv.includes("--replay");
-  const headless = process.argv.includes("--headless") || replay;
+  const memberDay = process.argv.includes("--member-day");
+  const headless = process.argv.includes("--headless") || replay || memberDay;
   const built = process.argv.includes("--built");
-  assert.ok(process.argv.slice(2).every(arg => ["--headless", "--replay", "--built", "--measure"].includes(arg)));
+  assert.ok(process.argv.slice(2).every(arg => ["--headless", "--replay", "--built", "--measure", "--member-day"].includes(arg)));
+  assert.ok(!(memberDay && replay), "Use a fresh studio for each replay.");
+  if (memberDay) assert.equal(process.env.CORGTEX_MEMBER_HOME, "1");
   assert.equal(process.env.NODE_ENV, "test");
   assert.equal(process.env.MODEL_PROVIDER, "fake");
   assert.equal(process.env.CORGTEX_COMMITMENTS, "1");
@@ -116,6 +120,9 @@ async function main() {
       await admin.locator(`article[data-case-id="${caseId}"]`).waitFor({ state: "attached" });
     }
     console.log("Verified four local accounts, a private counteroffer and four practices.");
+    if (memberDay) {
+      await exerciseMemberDay({ ownerPage, reader, reviewer, admin, team, cases, base }, process.argv.includes("--measure"));
+    }
     if (replay) {
       await exercisePractices({ ownerPage, reader, reviewer, admin, team, cases, base }, process.argv.includes("--measure"));
     }
@@ -124,7 +131,13 @@ async function main() {
       console.log(`Existing work    ${base}/actions?scope=workspace&status=OPEN`);
       console.log(`Counteroffer     ${base}/actions/commitments`);
       for (const [name, id] of Object.entries(cases)) console.log(`${name.padEnd(17)}${base}/practices?case=${id}`);
-      await visit(ownerPage, "/actions");
+      if (process.env.CORGTEX_MEMBER_HOME === "1") {
+        console.log(`My requests      ${base}/today`);
+        console.log(`Shared handoff   ${base}/team`);
+        await visit(ownerPage, "/today");
+      } else {
+        await visit(ownerPage, "/actions");
+      }
       await ownerPage.bringToFront();
       await waitForExit(browser, expiresAt);
     }

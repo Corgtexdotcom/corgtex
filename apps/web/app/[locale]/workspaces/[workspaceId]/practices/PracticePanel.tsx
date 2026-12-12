@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { CalendarClock, CheckCheck, MessagesSquare, Printer, Vote } from "lucide-react";
+import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } from "lucide-react";
 import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
 import type { PracticeBoard, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
 import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
@@ -16,6 +16,25 @@ import styles from "./practices.module.css";
 const icons = { SHIFT: CalendarClock, ADVICE: MessagesSquare, CONSENT: CheckCheck, BALLOT: Vote };
 type Panel = { workspaceId: string; board: PracticeBoard; focused: boolean };
 type Lookup = { person: (id: string) => string; date: (at: string) => string; cost: (amount?: number) => string };
+type Tool = "print" | "txt" | "json";
+
+async function saveFile(record: PracticeRecord, workspaceId: string, locale: string, format: "txt" | "json", signal: AbortSignal) {
+  const params = new URLSearchParams({ format, locale, version: String(record.version), phase: record.state.phase });
+  const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/practices/${encodeURIComponent(record.caseId)}/handoff`;
+  const response = await fetch(`${path}?${params}`, { cache: "no-store", redirect: "error", signal });
+  const expected = format === "json" ? "application/json" : "text/plain";
+  if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== expected) return false;
+  const blob = await response.blob();
+  if (signal.aborted || !blob.size) return false;
+  const anchor = document.createElement("a");
+  anchor.download = `practice-${record.caseId}-v${record.version}.${format}`;
+  anchor.href = URL.createObjectURL(blob);
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+  return true;
+}
 
 function VotePreview({ state }: { state: PracticeState }) {
   const t = useTranslations("practices");
@@ -110,8 +129,8 @@ function History({ record, focused, person, cost, date }: Lookup & { record: Pra
   );
 }
 
-function PracticeCard({ board, focused, workspaceId, record, printing, onPrint, ...lookup }: Panel & Lookup & {
-  record: PracticeRecord; printing: boolean; onPrint: () => void;
+function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...lookup }: Panel & Lookup & {
+  record: PracticeRecord; busy: Tool | null; onUse: (tool: Tool) => void;
 }) {
   const t = useTranslations("practices");
   const router = useRouter();
@@ -191,11 +210,21 @@ function PracticeCard({ board, focused, workspaceId, record, printing, onPrint, 
         {actions.length > 0 && <PracticeControls record={record} workspaceId={workspaceId} actions={actions} />}
         <History record={record} focused={focused} {...lookup} />
         <div className={styles.tools}>
-          {focused
-            ? <button type="button" className="secondary" onClick={onPrint} disabled={!ready || printing}>
-                <Printer size={16} aria-hidden="true" />{printing ? t("checking") : t("print")}
+          {focused ? (
+            <>
+              <p className={styles.meta}>{t("downloadHint")}</p>
+              {(["txt", "json"] as const).map(format => (
+                <button type="button" className="secondary" data-download={format} key={format}
+                  onClick={() => onUse(format)} disabled={!ready || Boolean(busy)}>
+                  <Download size={16} aria-hidden="true" />
+                  {busy === format ? t("checking") : t(format === "txt" ? "download" : "downloadJson")}
+                </button>
+              ))}
+              <button type="button" className="secondary" onClick={() => onUse("print")} disabled={!ready || Boolean(busy)}>
+                <Printer size={16} aria-hidden="true" />{busy === "print" ? t("checking") : t("print")}
               </button>
-            : <a href={link} className="nr-link">{t("open")}</a>}
+            </>
+          ) : <a href={link} className="nr-link">{t("open")}</a>}
         </div>
       </div>
     </article>
@@ -208,32 +237,39 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [checkedAt, setCheckedAt] = useState<string | null>(board.now);
-  const [printing, setPrinting] = useState(false);
+  const [busy, setBusy] = useState<Tool | null>(null);
+  const [downloadError, setDownloadError] = useState(false);
   const query = focused ? `?case=${encodeURIComponent(board.items[0].caseId)}` : pageQuery(board.page, board.through);
   const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/practices${query}`;
-  const verify = useCallback(async (print: boolean) => {
-    // Coalesce focus + visibility events. Print always starts its own check.
-    if (!container.current || (!print && pending.current)) return;
+  const verify = useCallback(async (tool?: Tool) => {
+    // Coalesce focus + visibility events. Each tool starts its own check.
+    if (!container.current || (!tool && pending.current)) return;
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    if (print) setPrinting(true);
+    if (tool) setBusy(tool);
     const timeout = setTimeout(() => request.abort(), 15_000);
     const at = await verifySnapshot(board, url, request.signal);
+    const file = tool === "txt" || tool === "json";
+    const saved = file && at && pending.current === request
+      ? await saveFile(board.items[0], workspaceId, locale, tool, request.signal).catch(() => false) : false;
     clearTimeout(timeout);
     if (pending.current !== request) return;
     pending.current = null;
-    if (print && at) {
+    if (tool === "print" && at) {
       flushSync(() => setCheckedAt(at));
       if (container.current) window.print();
+    } else if (file && !saved) {
+      setDownloadError(true);
+      setCheckedAt(null);
     } else {
       setCheckedAt(at);
     }
-    if (print) setPrinting(false);
-  }, [board, url]);
+    if (tool) setBusy(null);
+  }, [board, url, locale, workspaceId]);
 
   useEffect(() => {
-    const onFocus = () => { if (!document.hidden) void verify(false); };
+    const onFocus = () => { if (!document.hidden) void verify(); };
     const onRestore = (event: PageTransitionEvent) => { if (event.persisted) onFocus(); };
     window.addEventListener("focus", onFocus);
     window.addEventListener("pageshow", onRestore);
@@ -251,7 +287,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
 
   if (!checkedAt) return (
     <p className="form-message form-message-error" role="alert">
-      {t("stale")} <a className="nr-link" href={query}>{t("reload")}</a>
+      {t(downloadError ? "downloadError" : "stale")} <a className="nr-link" href={query}>{t("reload")}</a>
     </p>
   );
   const dates = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
@@ -276,7 +312,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
       {board.items.map(record => (
         <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
           record={record} board={board} focused={focused} workspaceId={workspaceId}
-          printing={printing} onPrint={() => void verify(true)} {...lookup} />
+          busy={busy} onUse={tool => void verify(tool)} {...lookup} />
       ))}
       {!focused && (board.page > 1 || board.hasMore) && (
         <nav aria-label={t("pages")} className={styles.row}>

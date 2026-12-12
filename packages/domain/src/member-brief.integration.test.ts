@@ -1,0 +1,173 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { prisma, runWithMcpOrigin } from "@corgtex/shared";
+import { submitCommitment } from "./commitments";
+import { getMemberBrief } from "./member-brief";
+import type { PracticeSetup, PracticeStep } from "./practice-types";
+import { listPractices, runWithPracticeClock, submitPractice } from "./practices";
+import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
+
+const start = "2027-02-04T09:00:00.000Z";
+const endsAt = "2027-02-06T14:00:00.000Z";
+const today = { view: "today", practices: true, commitments: true } as const;
+const team = { ...today, view: "team" } as const;
+type Person = Awaited<ReturnType<typeof seedCommitmentOrganizations>>[number]["owner"];
+
+async function setup() {
+  const [studio] = await seedCommitmentOrganizations(["startup"]);
+  const { workspaceId, partner, owner, admin } = studio;
+  const read = (person: Person, options: Parameters<typeof getMemberBrief>[2] = today) =>
+    getMemberBrief(person.actor, workspaceId, options);
+  const send = (person: Person, caseId: string, expectedVersion: number, step: PracticeStep) =>
+    submitPractice(person.actor, workspaceId, { caseId, expectedVersion, requestId: randomUUID(), step });
+  const open = (input: Partial<PracticeSetup> = {}) => send(admin, randomUUID(), 0, {
+    kind: "OPEN", method: "SHIFT", title: "Borrowing desk", terms: "Saturday morning", source: "Roster 3",
+    fallback: "Leave the desk closed", endsAt, leadId: owner.memberId, eligibleIds: [partner.memberId], ...input,
+  });
+  const offer = () => submitCommitment(owner.actor, {
+    workspaceId, requestId: randomUUID(), kind: "OFFER", title: "Peer-only proposal",
+    terms: "Private draft hours", partnerMemberId: partner.memberId,
+  });
+  return { ...studio, read, send, open, offer };
+}
+
+describe("member brief in a real workspace", () => {
+  it("keeps private negotiations out of Team and other members' inboxes, including counts", () =>
+    runWithPracticeClock(start, async () => {
+      const { workspaceId, owner, partner, observer, admin, read, open, offer } = await setup();
+      const { threadId } = await offer();
+      const shift = await open();
+      const inbox = await read(partner);
+      expect(inbox).toMatchObject({ now: start, memberId: partner.memberId, total: 2, hasMore: false });
+      expect(inbox.items).toMatchObject([
+        { id: threadId, signal: "REPLY", offer: "OFFER", isOwner: false },
+        { id: shift.caseId, signal: "CLAIM", phase: "OPEN" },
+      ]);
+      expect((await read(owner)).items).toMatchObject([{ id: threadId, signal: "WAITING", isOwner: true }]);
+      expect((await read(observer)).total).toBe(0);
+      expect((await read(admin)).total).toBe(0);
+      for (const person of [owner, partner, observer, admin]) {
+        const handoff = await read(person, team);
+        expect(handoff.total).toBe(1);
+        expect(handoff.items).toMatchObject([{ kind: "practice", id: shift.caseId, signal: "VACANT" }]);
+        expect(JSON.stringify(handoff)).not.toMatch(/Private draft|Peer-only|@example.test|requestId|eligibleIds|epochs|decisions/);
+      }
+      expect((await read(partner, { ...today, practices: false })).total).toBe(1);
+      expect((await read(partner, { ...today, commitments: false })).items).toMatchObject([{ id: shift.caseId }]);
+      expect((await read(partner, { ...team, practices: false })).total).toBe(0);
+      const reply = { workspaceId, threadId, expectedVersion: 1, requestId: randomUUID() };
+      await submitCommitment(partner.actor, { ...reply, kind: "COUNTER", terms: "Revised hours" });
+      const counter = await read(owner);
+      expect(counter.items).toMatchObject([{
+        signal: "REPLY", id: threadId, version: 2, isOwner: true, offer: "COUNTER", terms: "Revised hours",
+      }]);
+      expect(JSON.stringify(counter)).not.toContain("Private draft");
+      await submitCommitment(owner.actor, { ...reply, requestId: randomUUID(), expectedVersion: 2, kind: "DECLINE" });
+      expect((await read(owner)).total).toBe(0);
+      expect((await read(partner)).total).toBe(1);
+    }));
+
+  it("suppresses stale claims after a role change and excludes expired trials before a worker runs", () =>
+    runWithPracticeClock(start, async () => {
+      const { partner, owner, observer, read, send, open } = await setup();
+      const shift = await open({ eligibleIds: [partner.memberId, observer.memberId] });
+      const trial = await open({ method: "CONSENT", title: "Later collection" });
+      await send(partner, shift.caseId, 1, { kind: "CLAIM" });
+      await send(partner, trial.caseId, 1, { kind: "RESPOND", choice: "BLOCK", evidence: "Last bus at 17:45" });
+      expect((await read(partner)).items).toMatchObject([{ signal: "MINE", owner: partner.actor.user.displayName }]);
+      expect((await read(owner)).items).toMatchObject([{ signal: "REVISE" }]);
+      const board = await read(observer, team);
+      expect(board.items).toMatchObject([{ signal: "BLOCKED" }, { signal: "COVERED" }]);
+      expect(JSON.stringify(board)).not.toContain("Last bus");
+      const where = { id: partner.memberId };
+      await prisma.member.update({ where, data: { role: "FACILITATOR" } });
+      await prisma.member.update({ where, data: { role: "CONTRIBUTOR" } });
+      expect((await read(partner)).items).toMatchObject([{ id: trial.caseId, signal: "REVIEW" }]);
+      expect((await read(observer)).items).toMatchObject([{ id: shift.caseId, signal: "CLAIM" }]);
+      expect((await read(observer, team)).items).toMatchObject([
+        { id: trial.caseId, signal: "REVIEW" }, { id: shift.caseId, signal: "VACANT", owner: null },
+      ]);
+      await runWithPracticeClock(endsAt, async () => {
+        expect((await read(observer)).total).toBe(0);
+        expect((await read(owner, team)).total).toBe(0);
+      });
+    }));
+
+  it("denies other workspaces, agents, MCP sessions, disabled members and support identities", async () => {
+    const { owner, observer, workspaceId, read } = await setup();
+    const [outside] = await seedCommitmentOrganizations(["startup"]);
+    await expect(read(outside.owner)).rejects.toMatchObject({ status: 403 });
+    await expect(getMemberBrief({ kind: "agent", authProvider: "bootstrap", label: "test", workspaceIds: [workspaceId] },
+      workspaceId, team)).rejects.toMatchObject({ status: 403 });
+    await expect(runWithMcpOrigin({ kind: "agent", id: randomUUID(), workspaceId }, () => read(observer)))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(getMemberBrief({ kind: "user", user: { ...owner.actor.user, isSupportAccount: true } },
+      workspaceId, today)).rejects.toMatchObject({ status: 403 });
+    await prisma.user.update({ where: { id: owner.actor.user.id }, data: { isSupportAccount: true } });
+    await expect(read(owner, team)).rejects.toMatchObject({ status: 403 });
+    await prisma.member.update({ where: { id: observer.memberId }, data: { isActive: false } });
+    await expect(read(observer)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("excludes managed support even when the user has an active FULL grant and ordinary member credentials", () =>
+    runWithPracticeClock(start, async () => {
+      const { owner, partner, admin, workspaceId, read, open, offer, send } = await setup();
+      const shift = await open();
+      await offer();
+      await prisma.workspaceSupportGrant.create({ data: {
+        workspaceId, userId: partner.actor.user.id, grantedByUserId: admin.actor.user.id, role: "FULL",
+      } });
+      await expect(read(partner)).rejects.toMatchObject({ status: 403 });
+      await expect(read(partner, team)).rejects.toMatchObject({ status: 403 });
+      await expect(listPractices(partner.actor, workspaceId)).rejects.toMatchObject({ status: 403 });
+      await expect(send(partner, shift.caseId, 1, { kind: "CLAIM" })).rejects.toMatchObject({ status: 403 });
+      await expect(open()).rejects.toMatchObject({ status: 403 });
+      expect((await read(owner)).items).toMatchObject([{ signal: "REVIEW" }, { signal: "PAUSED", peer: null }]);
+    }));
+
+  it("distinguishes duplicate labels without ever adding directory emails to a handoff", () =>
+    runWithPracticeClock(start, async () => {
+      const { owner, partner, observer, admin, read, open, send } = await setup();
+      const names = [owner.actor.user.id, partner.actor.user.id];
+      await prisma.user.updateMany({ where: { id: { in: names } }, data: { displayName: "Alex" } });
+      const shift = await open();
+      await send(partner, shift.caseId, 1, { kind: "CLAIM" });
+      const [row] = (await read(observer, team)).items;
+      expect(row).toMatchObject({ kind: "practice", lead: expect.stringMatching(/^Alex #/), owner: expect.stringMatching(/^Alex #/) });
+      if (row.kind !== "practice") throw new Error("Expected a shift");
+      expect(row.owner).not.toBe(row.lead);
+      await prisma.member.update({ where: { id: admin.memberId }, data: { isActive: false } });
+      expect((await read(observer, team)).items).toEqual([row]);
+      await prisma.user.update({ where: { id: owner.actor.user.id }, data: { displayName: owner.actor.user.email } });
+      expect(JSON.stringify(await read(observer, team))).not.toContain("@");
+    }));
+
+  it("counts and ranks across source windows before slicing pages, including an older incoming reply", () =>
+    runWithPracticeClock(start, async () => {
+      const { owner, partner, workspaceId, read, offer, open } = await setup();
+      const oldest = await offer();
+      const outgoing = Array.from({ length: 101 }, (_, i) => ({
+        workspaceId, actorMemberId: partner.memberId, ownerMemberId: partner.memberId, partnerMemberId: owner.memberId,
+        kind: "OFFER" as const, title: "Request " + i, terms: "Pending", threadId: randomUUID(), version: 1,
+        createdAt: new Date("2099-02-05T09:00:00Z"), requestId: randomUUID(),
+      }));
+      await prisma.commitmentTurn.createMany({ data: outgoing });
+      for (let i = 0; i < 26; i++) await open({ title: "Shift " + i });
+      const next = await open({ method: "CONSENT", title: "Location", endsAt: "2027-02-07T09:00:00.000Z" });
+      const first = await read(partner);
+      expect(first).toMatchObject({ page: 1, hasMore: true, total: 129 });
+      expect(first.items).toHaveLength(20);
+      expect(first.items.slice(0, 2)).toMatchObject([{ id: oldest.threadId, signal: "REPLY" }, { id: next.caseId, signal: "RESPOND" }]);
+      const ids = first.items.map(item => item.id);
+      for (let page = 2; page <= 7; page++) {
+        const result = await read(partner, { ...today, page });
+        expect(result.hasMore).toBe(page < 7);
+        ids.push(...result.items.map(row => row.id));
+      }
+      expect(new Set(ids).size).toBe(129);
+      expect(ids.slice(28).sort()).toEqual(outgoing.map(row => row.threadId).sort());
+      const second = await read(partner, { ...team, page: 2 });
+      expect(second).toMatchObject({ total: 27, hasMore: false });
+      expect(second.items).toHaveLength(7);
+    }));
+});

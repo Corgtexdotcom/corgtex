@@ -38,6 +38,7 @@ export const dynamic = "force-dynamic";
 type Workspace = Awaited<ReturnType<typeof listActorWorkspaces>>[number];
 
 import { WORKSPACE_NAV_GROUPS as navGroups } from "@/lib/nav-config";
+import { withMemberViews } from "./member-navigation";
 
 function localizedPath(path: string, locale: string) {
   return `/${locale}${path}`;
@@ -132,7 +133,7 @@ export default async function WorkspaceLayout({
     memberId: membership?.id ?? null,
     role: membership?.role ?? null,
   }).catch(() => undefined);
-  const visibleNavGroups = filterNavGroupsByWorkspaceAccess(navGroups, featureFlags, capabilities, moduleAccess);
+  const allowedNavGroups = filterNavGroupsByWorkspaceAccess(navGroups, featureFlags, capabilities, moduleAccess);
   const tNav = await getTranslations("nav");
   const tCommon = await getTranslations("common");
   const headersList = await headers();
@@ -142,6 +143,15 @@ export default async function WorkspaceLayout({
   const connectorUrl = getWorkspaceMcpInstallUrl(workspaceId);
   const controlPlaneHref = getControlPlaneHref("/control-plane", locale);
   const isDemo = current?.slug === "jnj-demo";
+  const memberHome = process.env.CORGTEX_MEMBER_HOME === "1" && !isDemo
+    && actor.kind === "user" && !actor.user.isSupportAccount && membership?.id && membership.id !== "global-operator"
+    && moduleAccess?.actions && moduleAccess.actions !== "none"
+    && !await prisma.workspaceSupportGrant.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId: actor.user.id } }, select: { role: true },
+    });
+  const visibleNavGroups = memberHome
+    ? withMemberViews(allowedNavGroups, process.env.CORGTEX_PRACTICES === "1")
+    : allowedNavGroups;
   const showPlatformAdmin = isGlobalOperator(actor);
   const showSelfServeOnboarding = !isDemo && workspaceRuntime?.plan !== "ENTERPRISE_MANAGED" && Boolean(onboardingState);
   const intercomConfigured = Boolean(process.env.NEXT_PUBLIC_INTERCOM_APP_ID);

@@ -129,7 +129,7 @@ export async function exercisePractices(studio: Studio, measure: boolean) {
   await lead.getByText("Wednesday handoff", { exact: true }).first().waitFor();
   await lead.getByText("Review the library proposal", { exact: true }).first().waitFor();
   await capture(lead, "02-work");
-  await lead.getByRole("link", { name: "How we work", exact: true }).click();
+  await lead.locator(".ws-main-content").getByRole("link", { name: "How we work", exact: true }).click();
   await lead.locator('article[data-method="BALLOT"]').waitFor();
 
   // A second account cannot commit a volunteer or create a mandate on behalf of the admin.

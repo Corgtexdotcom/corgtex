@@ -64,12 +64,21 @@ async function requireParticipant(tx: Tx, actor: AppActor, workspaceId: string) 
   return { memberId: membership.id, userId: actor.user.id };
 }
 
+export function practiceMemberWhere(workspaceId: string): Prisma.MemberWhereInput {
+  return {
+    workspaceId, isActive: true, mergedIntoMemberId: null, ...humanMemberIdentityWhere(),
+    user: {
+      isSupportAccount: false, workspaceSupportGrants: { none: { workspaceId } },
+      email: { not: "demo@jnj-demo.corgtex.app", mode: "insensitive" },
+    },
+  };
+}
+
 async function participants(tx: Tx, workspaceId: string, ids?: string[]) {
   return tx.member.findMany({
     where: {
-      workspaceId, isActive: true, mergedIntoMemberId: null, ...humanMemberIdentityWhere(),
+      ...practiceMemberWhere(workspaceId),
       ...(ids && { id: { in: ids } }),
-      user: { isSupportAccount: false, email: { not: "demo@jnj-demo.corgtex.app", mode: "insensitive" } },
     },
     select: { id: true, role: true, userId: true, practiceEpoch: true, user: { select: { displayName: true, email: true } } },
     orderBy: [{ user: { displayName: "asc" } }, { id: "asc" }],
@@ -85,9 +94,13 @@ function viewer(people: People, identity: { memberId: string; userId: string }) 
 
 // Losing a seat cannot silently lower the threshold. Epochs also distinguish a
 // restored account from a person with continuous authority under this mandate.
-function activeIds(people: People, epochs: Record<string, number>) {
+function activeIds(people: Pick<People[number], "id" | "practiceEpoch">[], epochs: Record<string, number>) {
   return people.filter(p => !Object.hasOwn(epochs, p.id) || epochs[p.id] === p.practiceEpoch).map(p => p.id);
 }
+
+// Internal shared read policy. The member brief must use the same clock, identity
+// checks and mandate epochs as a single practice, including in frozen replays.
+export { now as practiceNow, requireParticipant as requirePracticeParticipant, activeIds as practiceActiveIds };
 
 function displayNames(people: People) {
   const counts = new Map<string, number>();

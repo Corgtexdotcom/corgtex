@@ -2,6 +2,8 @@
 
 Launch a fictional team of 20 people and four signed-in Chromium windows. Each run gives you a fresh team, a pending counteroffer, a volunteer shift, a spending decision, an expired trial and a blocked vote. The walkthrough works without any customer data, meeting recordings, paid model calls or messages to other people.
 
+For a short exercise without a database, see [Try Corgtex offline](try-corgtex/README.md). The local studio below checks real permissions, persistence and handoffs.
+
 ## Set up once
 
 Use Node 22.22, Docker and a clean checkout without service credentials. Run from the repository root. Keep the worker stopped. The following example starts a dedicated local database on port 5437. Keep this terminal for the rest of the walkthrough.
@@ -12,7 +14,7 @@ node_modules/.bin/playwright install chromium
 export POSTGRES_PASSWORD="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
 export DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@127.0.0.1:5437/corgtex_test?schema=public"
 export ENCRYPTION_KEY="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
-export CORGTEX_COMMITMENTS=1 CORGTEX_PRACTICES=1 NEXT_TELEMETRY_DISABLED=1
+export CORGTEX_COMMITMENTS=1 CORGTEX_PRACTICES=1 CORGTEX_MEMBER_HOME=1 NEXT_TELEMETRY_DISABLED=1
 export APP_URL=http://127.0.0.1:3174 MODEL_PROVIDER=fake
 DEMO_DB="$(docker run --detach --publish 127.0.0.1:5437:5432 --env POSTGRES_PASSWORD --env POSTGRES_DB=corgtex_test pgvector/pgvector:pg16)"
 docker exec "$DEMO_DB" pg_isready -h 127.0.0.1 -U postgres -d corgtex_test
@@ -26,6 +28,16 @@ npm run prisma:migrate:deploy
 (cd apps/web && exec node ../../node_modules/.bin/next dev --hostname 127.0.0.1 --port 3174) &
 WEB_PID=$!
 ```
+
+## Check six organizations
+
+With the test database migrated and all three feature flags enabled, run the following command. It does not require a web server, browser or worker.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-organizations.ts
+```
+
+Each run adds six fictional workspaces with 785 total member records in 31 circles. The checks use the actual Today and Team read paths. The studio declines a counteroffer. The startup needs advice on a one-time purchase. A trained volunteer leaves the factory roster. A cooperative revises a trial after an objection and reaches its deadline. A club volunteer passes and another releases a shift. In a federation, the sixth delegate blocks a decision after five yes votes. The script prints each profile, member count, circle count and outcome. A failed assertion exits unsuccessfully. The members are seeded records. This is a correctness exercise with sequential reads.
 
 ## Start or reset
 
@@ -75,6 +87,18 @@ The headless replay uses real pages and API handlers. It checks authorization, s
 
 The ignored directory `.artifacts/practices` holds the latest screenshots, an A4 handoff, the replay identifiers and form request counts. The optional measurement runs one warm-up and 100 sequential browser navigations per page. The handoff waits for the hydrated record containing the objection. Actions waits for the two expected titles to be visible. Both include an animation frame. Browser routing blocks other origins and disables the normal HTTP cache. Timing is for a local, single-reader fixture. The script reports failures separately and exits unsuccessfully if a navigation failed.
 
+## Verify Today, Team and downloads
+
+Run a separate walkthrough against the optimized server. Each command seeds its own fictional workspace. Do not combine `--replay` and `--member-day`.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-demo.ts --built --member-day --measure
+```
+
+Drop `--measure` to skip timings. Omit `--built` on a development server. This walkthrough opens a private proposal by keyboard, checks access as two outsiders to the conversation and accepts the counteroffer. It verifies that an older Team page refuses to print until refreshed. On a phone, a volunteer passes and then reconsiders. Another member verifies coverage. Finally the script checks that the application rejects a stale download and exports a single authorized record in English JSON and Spanish text. Screen captures, two PDFs, both exports and optional timings go to `.artifacts/member-day`. Timing waits for both open Actions and the blocked ballot on a hydrated page plus one animation frame.
+
+The server flag `CORGTEX_MEMBER_HOME=1` enables Today and Team for eligible members who can read Actions. Restart with it unset to restore the original navigation. The existing Actions page, work records and direct links to enabled practices and commitments remain available. Team is specific to the viewer's permissions. Print only for an appropriate audience. A printout shows the current page and can go stale. Private negotiations are excluded from Team. Downloaded records may contain sensitive free text and no longer have live access controls.
+
 ## Verify a restored copy
 
 Run immediately after a successful replay. Keep the IDs from that replay and perform the comparison before any live deadline in the fixture passes. Use only the dedicated fictional database from this guide. The copy must be empty. The following commands need Bash with pipefail support.
@@ -97,7 +121,7 @@ DATABASE_URL="$RESTORE_URL" NODE_ENV=test node_modules/.bin/tsx scripts/practice
 
 The two SHA-256 values should match. This covers the five shared histories, member directory, private negotiation and two open Actions as visible to the intended actors. The script also checks that test sessions ended and re-running expiry produces zero receipts. It does not hash the entire database.
 
-To test original links, stop the web process and restart the optimized server with `DATABASE_URL="$RESTORE_URL"`. Use the same URL for the verification script with `--web`. Restart with both `CORGTEX_COMMITMENTS=0` and `CORGTEX_PRACTICES=0` and run the verification with `--disabled`. The new links should disappear, the practices API should close, and accepted work should remain. Disable the practice flag on workers too. No table needs to be dropped. The flags control the two new workflows. Existing list and notification fixes remain enabled.
+To test original links, stop the web process and restart the optimized server with `DATABASE_URL="$RESTORE_URL"`. Use the same URL for the verification script with `--web`. Restart with `CORGTEX_MEMBER_HOME=0`, `CORGTEX_COMMITMENTS=0` and `CORGTEX_PRACTICES=0` and run the verification with `--disabled`. The new links should disappear, the practices API should close, and accepted work should remain. Disable the practice flag on workers too. No table needs to be dropped. Existing list and notification fixes remain enabled.
 
 Stop the copy when finished with `docker stop "$COPY_DB"`.
 

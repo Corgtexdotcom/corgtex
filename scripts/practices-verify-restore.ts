@@ -91,6 +91,23 @@ async function verify() {
       const links = ["/practices", "/actions/commitments"].map(suffix =>
         [base, "/workspaces/" + workspaceId].some(prefix => work.includes('href="' + prefix + suffix + '"')));
       assert.deepEqual(links, [!disabled, !disabled]);
+      const api = "/api/workspaces/" + workspaceId;
+      const showDay = !disabled && process.env.CORGTEX_MEMBER_HOME === "1";
+      for (const view of ["today", "team"]) {
+        const linked = [base, "/workspaces/" + workspaceId].some(prefix => work.includes('href="' + prefix + "/" + view + '"'));
+        assert.equal(linked, showDay, "Check the navigation flag for " + view);
+        const summary = await read(api + "/member-day?view=" + view, showDay ? 200 : 404);
+        if (showDay) {
+          assert.deepEqual(Object.keys(JSON.parse(summary)).sort(), ["now", "revision"]);
+          const page = await read(base + "/" + view, 200);
+          assert.ok(page.includes('data-member-day="' + view + '"'));
+          assert.ok(!page.includes(commitments[0].threadId));
+        }
+      }
+      const handoff = api + "/practices/" + cases.consent + "/handoff?format=json&locale=en&version="
+        + load(cases.consent).version + "&phase=EXPIRED";
+      const portable = await read(handoff, disabled ? 404 : 200);
+      if (!disabled) assert.equal(JSON.parse(portable).applies, "FALLBACK");
       if (!disabled) {
         assert.deepEqual(JSON.parse(data).items, [load(cases.consent)]);
         const restored = await read(base + "/practices?case=" + newId, 200);

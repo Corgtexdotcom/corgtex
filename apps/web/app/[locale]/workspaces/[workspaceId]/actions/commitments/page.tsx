@@ -1,38 +1,44 @@
 import { randomUUID } from "node:crypto";
 import { notFound } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
-import { AppError, listCommitments, requireWorkspaceMembership } from "@corgtex/domain";
-import { prisma } from "@corgtex/shared";
+import { AppError, getCommitmentThread, listCommitments } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { WorkspaceEmptyState, WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
 import { CommitmentForm } from "./CommitmentForm";
+import styles from "./thread.module.css";
 
 export const dynamic = "force-dynamic";
 
 export default async function CommitmentsPage({ params, searchParams }: {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; thread?: string }>;
 }) {
   if (process.env.CORGTEX_COMMITMENTS !== "1") notFound();
   const { workspaceId } = await params;
   const actor = await requirePageActor();
-  const membership = await requireWorkspaceMembership({ actor, workspaceId });
-  if (actor.kind !== "user" || !membership || membership.id === "global-operator") notFound();
-  const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } });
-  if (!workspace || workspace.slug === "jnj-demo") notFound();
+  if (actor.kind !== "user" || actor.user.isSupportAccount) notFound();
+  const { thread: threadId, page: requestedPage } = await searchParams;
+  if (threadId !== undefined && (!threadId || typeof threadId !== "string" || requestedPage !== undefined)) notFound();
+  const page = Number(requestedPage ?? 1);
+  if (Array.isArray(requestedPage) || !Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(page * 50)) notFound();
 
   const t = await getTranslations("commitments");
-  const actionsHref = `/workspaces/${encodeURIComponent(workspaceId)}/actions`;
+  const locale = await getLocale();
+  const actionsHref = `/${locale}/workspaces/${encodeURIComponent(workspaceId)}/actions`;
+  const home = `${actionsHref}/commitments`;
+  const focused = Boolean(threadId);
   const header = (
     <WorkspacePageHeader
-      title={t("title")}
-      description={t("description")}
-      actions={<a className="nr-link" href={`${actionsHref}?status=OPEN&scope=workspace`}>{t("back")}</a>}
+      title={focused ? t("offerDetails") : t("title")}
+      description={focused ? t("privateHistory") : t("description")}
+      actions={focused
+        ? <a className="nr-link" href={home}>{t("allOffers")}</a>
+        : <a className="nr-link" href={`${actionsHref}?status=OPEN&scope=workspace`}>{t("back")}</a>}
     />
   );
-  const page = Number((await searchParams).page || "1");
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(page * 50)) notFound();
-  const loaded = await listCommitments(actor, workspaceId, page)
+  const loaded = await (threadId
+    ? getCommitmentThread(actor, workspaceId, threadId).then(data => ({ ...data, view: "thread" as const, items: [data.current], hasMore: false }))
+    : listCommitments(actor, workspaceId, page).then(data => ({ ...data, view: "list" as const })))
     .catch((error: unknown) => {
       if (error instanceof AppError && (error.status === 403 || error.status === 404)) notFound();
       return null;
@@ -42,14 +48,13 @@ export default async function CommitmentsPage({ params, searchParams }: {
       <>
         {header}
         <div className="form-message form-message-error" role="alert">
-          {t("loadFailed")} <a href={`${actionsHref}/commitments`}>{t("reload")}</a>
+          {t("loadFailed")} <a href={threadId ? `?thread=${encodeURIComponent(threadId)}` : `?page=${page}`}>{focused ? t("reloadOffer") : t("reload")}</a>
         </div>
       </>
     );
   }
 
   const { items, memberId, hasMore, members } = loaded;
-  const locale = await getLocale();
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
   const counts = new Map<string, number>();
   for (const { user } of members) {
@@ -59,7 +64,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
   const names = new Map(members.map(({ id, user }) => {
     const label = user.displayName?.trim();
     const duplicate = label && (counts.get(label.toLowerCase()) ?? 0) > 1;
-    return [id, duplicate ? `${label} (${user.email})` : label || user.email];
+    return [id, duplicate && user.email ? `${label} (${user.email})` : label || user.email];
   }));
   const name = (id: string) => id === memberId ? t("you") : names.get(id) ?? t("inactive");
   const partners = members.filter(({ id }) => id !== memberId);
@@ -74,13 +79,26 @@ export default async function CommitmentsPage({ params, searchParams }: {
     { title: t("closed"), rows: items.filter(item => !open(item)) },
   ];
 
+  function label(item: Item) {
+    return item.kind === "ACCEPT" ? t("acceptedTerms") : open(item) ? t("currentTerms") : t("closedTerms");
+  }
+
+  function nextStep(item: Item) {
+    if (paused(item)) return t("pausedHint");
+    if (item.kind === "ACCEPT") return t("checkAction");
+    if (!open(item)) return t("noNewWork");
+    if (item.actorMemberId !== memberId) return t("yourReply");
+    return t("awaitReply", { name: name(item.ownerMemberId === memberId ? item.partnerMemberId : item.ownerMemberId) });
+  }
+
   function thread(item: Item) {
-    const target = { workspaceId, threadId: item.threadId, version: item.version };
+    const target = { workspaceId, threadId: item.threadId, version: item.version, focused };
     const owner = name(item.ownerMemberId);
     const participant = name(item.partnerMemberId);
     const canReply = ready(item) && item.actorMemberId !== memberId;
     return (
-      <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}>
+      <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
+        data-commitment-thread={item.threadId} data-version={item.version} data-kind={item.kind}>
         <div className="nr-work-item-card">
           <div className="actions-inline">
             <span className="tag">{t(`status.${item.kind}`)}</span>
@@ -89,10 +107,13 @@ export default async function CommitmentsPage({ params, searchParams }: {
               <time dateTime={item.createdAt.toISOString()}>{date.format(item.createdAt)} UTC</time>
             </span>
           </div>
-          <h3 className="nr-work-item-card-title font-semibold">{item.title}</h3>
+          {focused ? <h2 className="ws-section-title">{item.title}</h2>
+            : <h3 className="nr-work-item-card-title font-semibold">{item.title}</h3>}
           <div className="nr-item-meta">{t("parties", { owner, partner: participant })}</div>
-          <p className="whitespace-pre-wrap">{item.terms}</p>
-          {paused(item) && <p className="nr-item-meta">{t("pausedHint")}</p>}
+          {focused && <strong className={styles.label}>{label(item)}</strong>}
+          <p data-commitment-terms="" className="whitespace-pre-wrap">{item.terms}</p>
+          {focused ? <p data-commitment-step="" className={styles.step}>{nextStep(item)}</p>
+            : paused(item) && <p className="nr-item-meta">{t("pausedHint")}</p>}
           {item.actionId && (
             <>
               <p className="nr-item-meta">{t("snapshot")}</p>
@@ -122,8 +143,42 @@ export default async function CommitmentsPage({ params, searchParams }: {
           {ready(item) && !canReply && (
             <CommitmentForm {...target} kind="WITHDRAW" requestId={randomUUID()} />
           )}
+          {!focused && <a data-commitment-history="" className="nr-link" href={`?thread=${encodeURIComponent(item.threadId)}`}>{t("viewHistory")}</a>}
         </div>
       </article>
+    );
+  }
+
+  if (loaded.view === "thread") {
+    const { current, history } = loaded;
+    const lastProposal = open(current) ? current.version : current.version - 1;
+    return (
+      <>
+        {header}
+        <div className={styles.thread}>
+          {thread(current)}
+          <section className="item">
+            <h2 className="ws-section-title">{t("historyTitle")}</h2>
+            <ol className={styles.history} data-commitment-history="">
+              {history.map(turn => (
+                <li key={turn.version} data-version={turn.version} aria-current={turn.version === current.version ? "step" : undefined}>
+                  <div className={styles.meta}>
+                    <strong>{t("revision", { version: turn.version, author: name(turn.actorMemberId) })}</strong>
+                    <time dateTime={turn.createdAt.toISOString()}>{date.format(turn.createdAt)} UTC</time>
+                  </div>
+                  {open(turn) ? (
+                    <>
+                      <p className="nr-item-meta">{t(`status.${turn.kind}`)} · {turn.version === lastProposal ? label(current) : t("earlierTerms")}</p>
+                      <p className="whitespace-pre-wrap">{turn.terms}</p>
+                    </>
+                  ) : <p>{t(turn.kind === "ACCEPT" ? "acceptedVersion" : turn.kind === "DECLINE" ? "declinedVersion" : "withdrawnVersion",
+                    { version: turn.version - 1 })}</p>}
+                </li>
+              ))}
+            </ol>
+          </section>
+        </div>
+      </>
     );
   }
 
