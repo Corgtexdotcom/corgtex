@@ -161,6 +161,12 @@ For a mismatch, reconcile both roles and run explicit Production Validation
 with the exact serving SHA and its matching pinned web image before changing
 the accepted value. Do not approve a stale waiting run.
 
+Use **Managed Azure Record Verified Baseline** on protected `main` with the
+default `verify` operation to compare both ready revisions with the expected
+live tag, version and registry digests. It leaves the Ops baseline unchanged.
+Check worker activity, schema and application behavior separately. The
+`record` operation writes to Ops and requires separate authorization.
+
 ## Managed Azure Single-Target Release
 
 `managed-azure-release.yml` is a manual-only path for exactly one existing managed Azure production deployment. It is not a fleet selector, provider cutover, migration-completion claim, or authorization to retire Railway. Merging the workflow does not activate it against Azure.
