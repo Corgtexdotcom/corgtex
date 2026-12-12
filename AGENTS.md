@@ -83,12 +83,18 @@ accept manageable, reversible risk and ordinary follow-up fixes.
 - Only `beepto-codex`, `puncar-dev`, and `Corgtex-builder` may merge to
   `main`. Verify the selected identity before GitHub writes. Public contributions
   through pull requests are welcome.
-- Merge after required CI passes and conversations are resolved. No separate
-  approval, handoff, or merge queue is required. Use normal protected merges.
+- Review the current diff during CI. For trusted, owner-controlled routine PRs,
+  opt into GitHub squash auto-merge once acceptance is verified and holds are
+  clear. Merge critical changes and external contributions manually after
+  review. Always require green protected checks and resolved conversations.
+- Disable auto-merge before new pushes or holds. Return held work to draft
+  and respect `halt-agents` and `needs-replan`. An unchecked acceptance item
+  is an advisory. Only the delivery owner can confirm the outcome.
 - Puncar grants standing authorization to deploy Corgtex to Azure, including
-  production. Choose when to deploy based on the change and its verification.
-  Use the exact candidate, follow the release and recovery workflow, and verify
-  the serving build and affected behavior before reporting success.
+  production, subject to current user restrictions. Keep the operator decision
+  on the exact release plan and honor all protected environment gates. Track
+  the merged SHA and target until the serving web and worker builds and affected
+  behavior are verified. Follow the target's recovery workflow on failure.
 - Risk tiers (`low`, `standard`, `high`, `critical`) guide QA depth, not PR size.
   Auth, migrations, deploy, and agent/CI policy are `critical`; state the reason in
   Scope. The executable protected-path list lives in `scripts/check-plan.mjs`.
