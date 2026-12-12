@@ -1,7 +1,30 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 describe("managed Azure record baseline workflow", () => {
+  it("defaults to verification and only records after both role checks on an explicit request", () => {
+    const workflow = parse(readFileSync(new URL("../../.github/workflows/managed-azure-record-baseline.yml", import.meta.url), "utf8"));
+    expect(workflow.on.workflow_dispatch.inputs.operation).toMatchObject({
+      type: "choice", required: true, default: "verify", options: ["verify", "record"],
+    });
+    const steps = workflow.jobs.record.steps;
+    const verify = steps.find(step => step.id === "verify");
+    expect(verify.run).toContain('verify_role web "$WEB_APP_NAME"');
+    expect(verify.run).toContain('verify_role worker "$WORKER_APP_NAME"');
+    expect(verify["continue-on-error"]).toBeUndefined();
+    const writes = steps.filter(step => step.run?.includes("record-release"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].if).toBe("inputs.operation == 'record'");
+    expect(steps.indexOf(writes[0])).toBeGreaterThan(steps.indexOf(verify));
+    const summary = steps.find(step => step.if === "inputs.operation == 'verify'");
+    expect(summary.env).toMatchObject({
+      WEB_DIGEST: "${{ steps.verify.outputs.web_digest }}",
+      WORKER_DIGEST: "${{ steps.verify.outputs.worker_digest }}",
+    });
+    expect(summary.run).toContain("No baseline was recorded");
+  });
+
   it("records only a verified control-plane baseline behind the protected environment", () => {
     const workflow = readFileSync(new URL("../../.github/workflows/managed-azure-record-baseline.yml", import.meta.url), "utf8");
     expect(workflow).toContain("if: github.ref == 'refs/heads/main'");

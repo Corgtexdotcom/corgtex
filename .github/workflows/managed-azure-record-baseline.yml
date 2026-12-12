@@ -1,18 +1,25 @@
 name: Managed Azure Record Verified Baseline
+run-name: Managed Azure baseline • ${{ inputs.operation }}
 
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Verify both serving images. Only record updates the Ops baseline.
+        required: true
+        type: choice
+        options: [verify, record]
+        default: verify
       deployment_id:
         description: Exact managed Azure deployment UUID
         required: true
         type: string
       release_image_tag:
-        description: Already-live release image tag to record
+        description: Expected live release image tag
         required: true
         type: string
       release_version:
-        description: Already-live release version label to record
+        description: Expected live release version
         required: true
         type: string
       workload_class:
@@ -28,7 +35,7 @@ on:
         required: true
         type: string
       reason:
-        description: Audited reason for recording this verified baseline
+        description: Public-safe reason for checking or recording this baseline
         required: true
         type: string
 
@@ -82,6 +89,7 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Verify already-live Azure release metadata
+        id: verify
         env:
           RELEASE_IMAGE_TAG: ${{ inputs.release_image_tag }}
           RELEASE_VERSION: ${{ inputs.release_version }}
@@ -187,6 +195,7 @@ jobs:
             }
           }
           NODE
+            printf '%s_digest=%s\n' "$role" "$tag_digest" >> "$GITHUB_OUTPUT"
           }
 
           WEB_APP_NAME="$(node --input-type=module - "$RUNNER_TEMP/managed-azure-record-baseline-target.json" <<'NODE'
@@ -204,7 +213,20 @@ jobs:
 
           verify_role web "$WEB_APP_NAME"
           verify_role worker "$WORKER_APP_NAME"
+      - name: Report verified images without changing the baseline
+        if: inputs.operation == 'verify'
+        env:
+          IMAGE_TAG: ${{ inputs.release_image_tag }}
+          WEB_DIGEST: ${{ steps.verify.outputs.web_digest }}
+          WORKER_DIGEST: ${{ steps.verify.outputs.worker_digest }}
+        run: |
+          {
+            echo '### Verified ready revisions against registry digests'
+            printf -- '- Release `%s`\n- Web `%s`\n- Worker `%s`\n' "$IMAGE_TAG" "$WEB_DIGEST" "$WORKER_DIGEST"
+            echo 'No baseline was recorded. Check worker activity and application acceptance separately.'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Record verified release baseline
+        if: inputs.operation == 'record'
         env:
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
