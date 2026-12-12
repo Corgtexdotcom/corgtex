@@ -9,7 +9,7 @@
  * Exit code 0 = clean, exit code 1 = leak detected.
  */
 
-import { execSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 
 // ─── Client identifiers that MUST NOT appear in source code ───
 // Add new client names here as they are onboarded.
@@ -28,58 +28,23 @@ const ALLOWLISTED_PATHS = [
   "AGENTS.md",
 ];
 
-function main() {
-  const violations = [];
+// Historical fixed hotfix images predate MDX checks. Check their original
+// file types when verifying those snapshots, and include MDX in ordinary CI.
+const paths = ["*.ts", "*.tsx", "*.mjs", "*.js", "*.json", "*.yml", "*.yaml", "*.css", "*.sh", "*.md"];
+if (process.argv.includes("--include-mdx")) paths.push("*.mdx");
 
-  for (const pattern of BLOCKED_PATTERNS) {
-    try {
-      const result = execSync(
-        `git grep -inl "${pattern}" -- '*.ts' '*.tsx' '*.mjs' '*.js' '*.json' '*.yml' '*.yaml' '*.css' '*.sh' '*.md'`,
-        { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] },
-      );
-      const files = result.trim().split("\n").filter(Boolean);
-      for (const file of files) {
-        if (ALLOWLISTED_PATHS.some((a) => file.startsWith(a))) continue;
-        // Get the matching lines for context
-        try {
-          const lines = execSync(
-            `git grep -in "${pattern}" -- "${file}"`,
-            { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] },
-          ).trim();
-          violations.push({ file, pattern, lines });
-        } catch {
-          violations.push({ file, pattern, lines: "(match found)" });
-        }
-      }
-    } catch {
-      // git grep returns exit code 1 when no matches — that's the happy path
-    }
-  }
-
-  if (violations.length === 0) {
-    console.log("✅ Client data leak check passed — no blocked patterns found.");
-    process.exit(0);
-  }
-
-  console.error("❌ CLIENT DATA LEAK DETECTED");
-  console.error("═".repeat(60));
-  console.error("The following files contain blocked client identifiers.");
-  console.error("Client-specific data MUST NOT be committed to this repo.");
-  console.error("Use environment variables (CLIENT_SEED_CONFIG_JSON) instead.");
-  console.error("═".repeat(60));
-  console.error("");
-
-  for (const v of violations) {
-    console.error(`  📁 ${v.file}  [pattern: "${v.pattern}"]`);
-    for (const line of v.lines.split("\n").slice(0, 3)) {
-      console.error(`     ${line}`);
-    }
-    console.error("");
-  }
-
-  const uniqueFiles = new Set(violations.map((v) => v.file));
-  console.error(`Total: ${violations.length} violation(s) in ${uniqueFiles.size} file(s).`);
-  process.exit(1);
+const scan = spawnSync("git", [
+  "grep", "-ilzF", ...BLOCKED_PATTERNS.flatMap(pattern => ["-e", pattern]), "--", ...paths,
+], { encoding: "utf8" });
+if (scan.error || ![0, 1].includes(scan.status)) {
+  throw scan.error ?? new Error("Client data scan could not read the repository.");
 }
 
-main();
+const violations = scan.stdout.split("\0").filter(file => file && !ALLOWLISTED_PATHS.includes(file));
+if (violations.length) {
+  console.error("Client data check failed. Remove private identifiers from these files:");
+  for (const file of violations) console.error(JSON.stringify(file));
+  process.exitCode = 1;
+} else {
+  console.log("Client data check passed.");
+}

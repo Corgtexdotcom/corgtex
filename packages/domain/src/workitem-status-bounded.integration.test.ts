@@ -1,6 +1,6 @@
 import { AsyncResource } from "node:async_hooks";
 import type { Action } from "@prisma/client";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { prisma, getPrismaClient, type AppActor } from "@corgtex/shared";
@@ -171,6 +171,7 @@ it("measures a genuine 100-original release and rejects revocation across the fi
   expect(value).toBe(size);
   expect(new Set(proof.map(root=>`${root.kind}:${root.id}`)).size).toBe(size);
   expect(proof.every(root=>root.permissionEpochs)).toBe(true);
+  mkdirSync(".artifacts", { recursive: true });
   writeFileSync(`.artifacts/workitem-original-release-${size}-metrics.json`,JSON.stringify({metric:"actual-original-release",rows:size,roots:proof.length,createMs:created-start,captureMs:captured-created,releaseMs:released-captured,finalTxMs:released-txStart[0]}));
   await expect(withArtifactCountReleaseSnapshot(f.actor,f.workspaceId,proof,async()=>{
     await prisma.action.update({where:{id:rows[0].id},data:{archivedAt:new Date()}});
