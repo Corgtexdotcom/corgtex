@@ -6,12 +6,64 @@ on:
   pull_request:
     branches: [main]
   merge_group:
+  # An explicit run always exercises the complete application suite.
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Select application checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      route: ${{ steps.select.outputs.route }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          docs_only() {
+            local base header path
+            case "$GITHUB_EVENT_NAME" in
+              pull_request)
+                # Use the actual first parent even if the event's base ref is stale.
+                [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$(git rev-parse --verify HEAD^2)" == "$PR_HEAD" ]] || return 1
+                base="$(git rev-parse --verify HEAD^1)" || return 1 ;;
+              push)
+                # A single push may contain multiple commits.
+                [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" HEAD || return 1
+                base="$BEFORE" ;;
+              *) return 1 ;;
+            esac
+            # Disabling rename detection exposes both paths. Only ordinary files qualify.
+            git diff --raw -z --no-renames "$base" HEAD -- > "$RUNNER_TEMP/ci-diff" || return 1
+            [[ -s "$RUNNER_TEMP/ci-diff" ]] || return 1
+            while IFS= read -r -d '' header; do
+              IFS= read -r -d '' path || return 1
+              [[ "$header" =~ ^:(000000|100644)[[:space:]](000000|100644)[[:space:]] ]] || return 1
+              [[ "$path" =~ ^docs/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.mdx$ ]] || return 1
+            done < "$RUNNER_TEMP/ci-diff"
+          }
+          route=full
+          if docs_only; then route=docs; fi
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+
   synthetic-scope:
     name: Synthetic Preparation Scope
     if: github.event_name == 'pull_request'
@@ -115,35 +167,48 @@ jobs:
   # independent checks. This preserves the existing required check names while
   # letting test, migration, and build failures surface in parallel.
   hotfix-candidate:
+    needs: scope
+    if: needs.scope.outputs.route == 'full'
     uses: ./.github/workflows/selfserve-hotfix-check.yml
     permissions:
       contents: read
 
   check:
     name: Lint, Typecheck & Test
-    needs: [check-native, test, hotfix-candidate]
+    needs: [scope, check-native, test, hotfix-candidate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require native checks and every test shard
         env:
+          SCOPE: ${{ needs.scope.result }}
+          ROUTE: ${{ needs.scope.outputs.route }}
           NATIVE_RESULT: ${{ needs.check-native.result }}
           TEST_RESULT: ${{ needs.test.result }}
           HOTFIX_RESULT: ${{ needs.hotfix-candidate.result }}
         run: |
           set -euo pipefail
+          test "$SCOPE" = success
+          if [[ "$ROUTE" == docs ]]; then
+            test "$NATIVE_RESULT:$TEST_RESULT:$HOTFIX_RESULT" = skipped:skipped:skipped
+            echo "Only MDX pages changed. No application tests needed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test "$ROUTE" = full
           test "$NATIVE_RESULT" = success
           test "$TEST_RESULT" = success
           test "$HOTFIX_RESULT" = success
 
   test:
-    name: Unit & Integration Tests (${{ matrix.shard }}/3)
+    name: Unit & Integration Tests (${{ matrix.shard }}/5)
+    needs: scope
+    if: needs.scope.outputs.route == 'full'
     # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/corgtex_test?schema=public
     steps:
@@ -160,13 +225,15 @@ jobs:
       - run: npm ci
       - run: npx prisma generate
       - run: npx prisma migrate deploy
-      - run: npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/3
+      - run: npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/5
       - name: Remove isolated PostgreSQL fixture
         if: always()
         run: docker rm --force --volumes corgtex-ci-postgres || true
 
   check-native:
     name: Lint, Typecheck & Native Checks
+    needs: scope
+    if: needs.scope.outputs.route == 'full'
     # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
     runs-on: ubuntu-24.04
     permissions:
@@ -253,8 +320,7 @@ jobs:
           BICEP_CLI_PATH="$bicep_dir/bicep" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$bicep_dir/.net" \
             node --test infra/azure/hosting/monitor.node-test.mjs infra/azure/ops-core/infra.node-test.mjs
 
-      # Unconditional on PRs and merge groups: billing sources, fixtures,
-      # templates, and this workflow cannot be excluded by a path filter.
+      # Billing sources, fixtures, templates and workflows always use full CI.
       - name: Test offline Azure billing ledger and runtime
         timeout-minutes: 3
         run: python3 -B -m unittest discover -s scripts/ops -p 'test_azure_billing_*.py' -v
@@ -296,7 +362,9 @@ jobs:
         run: docker rm --force --volumes corgtex-ci-postgres || true
 
   db-sync:
-    name: Database Sync
+    name: Verify database fixtures and schema
+    needs: scope
+    if: needs.scope.outputs.route == 'full'
     # Keep verified image imports on the supported runner; ubuntu-latest rolls forward.
     runs-on: ubuntu-24.04
     env:
@@ -336,7 +404,9 @@ jobs:
         run: docker rm --force --volumes corgtex-ci-postgres || true
 
   build:
-    name: Build
+    name: Build application and site
+    needs: scope
+    if: needs.scope.outputs.route == 'full'
     runs-on: ubuntu-latest
 
     steps:
@@ -355,10 +425,55 @@ jobs:
 
       - run: npm run build:site
 
+  # Report the protected names even when the underlying work is unnecessary.
+  # Missing scope, failures and cancellations must never look like a docs pass.
+  database-required:
+    name: Database Sync
+    needs: [scope, db-sync]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      RESULT: ${{ needs.db-sync.result }}
+    steps:
+      - name: Check route and result
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          ROUTE: ${{ needs.scope.outputs.route }}
+        run: |
+          set -euo pipefail
+          case "$SCOPE:$ROUTE:$RESULT" in
+            success:full:success) ;;
+            success:docs:skipped) echo "Only MDX pages changed. No application work needed." >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::Application check incomplete ($SCOPE/$ROUTE/$RESULT)"; exit 1 ;;
+          esac
+
+  build-required:
+    name: Build
+    needs: [scope, build]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      RESULT: ${{ needs.build.result }}
+    steps:
+      - name: Check route and result
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          ROUTE: ${{ needs.scope.outputs.route }}
+        run: |
+          set -euo pipefail
+          case "$SCOPE:$ROUTE:$RESULT" in
+            success:full:success) ;;
+            success:docs:skipped) echo "Only MDX pages changed. No application work needed." >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::Application check incomplete ($SCOPE/$ROUTE/$RESULT)"; exit 1 ;;
+          esac
+
   docs:
     name: Docs Validation
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    needs: scope
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || needs.scope.outputs.route == 'docs'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -491,7 +606,7 @@ jobs:
         run: git fetch origin ${{ github.base_ref }} --depth=1
       - name: Scan for client data leaks
         if: github.event_name == 'pull_request'
-        run: node scripts/check-client-data-leak.mjs
+        run: node scripts/check-client-data-leak.mjs --include-mdx
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
       - name: Merge queue client-data gate
@@ -500,7 +615,7 @@ jobs:
 
   required:
     name: CI Required
-    needs: [check, db-sync, build, docs, gitleaks, client-data-scan]
+    needs: [check, database-required, build-required, docs, gitleaks, client-data-scan]
     if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     permissions: {}

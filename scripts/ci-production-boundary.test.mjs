@@ -147,22 +147,23 @@ describe("automatic production CI boundary", () => {
   });
 
 
-  it("runs all original Vitest projects on three isolated runners without weakening failures", () => {
+  it("runs unit and integration tests on five isolated runners with matching shard counts", () => {
     const jobs = parse(workflow).jobs;
     const tests = jobs.test;
-    expect(tests.strategy).toEqual({"fail-fast": false, matrix: {shard: [1, 2, 3]}});
+    expect(tests.strategy).toEqual({"fail-fast": false, matrix: {shard: [1, 2, 3, 4, 5]}});
     const fixtureJobs = Object.entries(jobs).filter(([, value]) =>
       value.steps?.some(step => step.uses === "./.github/actions/ci-pgvector"));
     expect(fixtureJobs.map(([name]) => name).sort()).toEqual(["check-native", "db-sync", "test"]);
     for (const [, fixtureJob] of fixtureJobs) expect(fixtureJob["runs-on"]).toBe("ubuntu-24.04");
-    expect(tests.if).toBeUndefined();
-    expect(tests["continue-on-error"]).toBeUndefined();
+    for (const name of ["test", "check-native", "db-sync", "build", "hotfix-candidate"]) {
+      expect(jobs[name].needs).toBe("scope");
+      expect(jobs[name].if).toBe("needs.scope.outputs.route == 'full'");
+      expect(jobs[name]["continue-on-error"]).toBeUndefined();
+    }
     expect(tests.steps.some(step => step["continue-on-error"])).toBe(false);
     expect(tests.env.DATABASE_URL).toBe(jobs["check-native"].env.DATABASE_URL);
     expect(tests.steps.filter(step => step.run?.includes("vitest run")).map(step => step.run))
-      .toEqual(["npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/3"]);
-    // A supplemental bounded regression check must not replace or duplicate the
-    // full projects above, and cannot opt out of normal failure propagation.
+      .toEqual(["npx vitest run --project unit --project integration --shard ${{ matrix.shard }}/5"]);
     expect(jobs["check-native"].steps.filter(step => step.run?.includes("vitest run"))).toEqual([{
       name: "Test bounded Ops GitHub synchronization",
       "timeout-minutes": 5,
@@ -171,21 +172,48 @@ describe("automatic production CI boundary", () => {
     expect(tests.steps.at(-1)).toMatchObject({if: "always()", run: "docker rm --force --volumes corgtex-ci-postgres || true"});
   });
 
-  it("keeps the required check fail closed for unsuccessful, cancelled, skipped or missing dependencies", () => {
-    const gate = parse(workflow).jobs.check;
-    expect(gate.name).toBe("Lint, Typecheck & Test");
-    expect(gate.needs).toEqual(["check-native", "test", "hotfix-candidate"]);
-    expect(gate.if).toBe("${{ always() }}");
-    expect(gate["continue-on-error"]).toBeUndefined();
-    expect(gate.steps).toHaveLength(1);
-    const step = gate.steps[0];
-    expect(step.env).toEqual({NATIVE_RESULT: "${{ needs.check-native.result }}", TEST_RESULT: "${{ needs.test.result }}", HOTFIX_RESULT: "${{ needs.hotfix-candidate.result }}"});
-    for (const native of ["success", "failure", "cancelled", "skipped", ""]) {
-      for (const tests of ["success", "failure", "cancelled", "skipped", ""]) {
-        for (const hotfix of ["success", "failure", "cancelled", "skipped", ""]) {
-          const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", step.run],
-            {env: {...process.env, NATIVE_RESULT: native, TEST_RESULT: tests, HOTFIX_RESULT: hotfix}});
-          expect(result.status === 0).toBe(native === "success" && tests === "success" && hotfix === "success");
+  it("retains all six protected names and checks every expected result", () => {
+    const { jobs, on, permissions } = parse(workflow);
+    expect(on).toHaveProperty("workflow_dispatch");
+    expect(on).toHaveProperty("workflow_call");
+    expect(permissions).toEqual({ contents: "read" });
+    expect(jobs.required.needs.map(id => jobs[id].name)).toEqual([
+      "Lint, Typecheck & Test", "Database Sync", "Build", "Docs Validation", "Secret Scan", "Client Data Scan",
+    ]);
+    for (const name of ["gitleaks", "client-data-scan", "docs"]) {
+      expect(jobs[name].if).toContain("github.event_name == 'pull_request'");
+    }
+    expect(jobs["client-data-scan"].steps.some(step => step.run?.includes("check-client-data-leak.mjs --include-mdx"))).toBe(true);
+
+    const verify = (id, env) => {
+      const gate = jobs[id];
+      expect(gate.if).toMatch(/always\(\)/);
+      expect(gate["continue-on-error"]).toBeUndefined();
+      expect(gate.steps).toHaveLength(1);
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", gate.steps[0].run],
+        {env: {...process.env, GITHUB_STEP_SUMMARY: "/dev/null", ...env}});
+      return result.status === 0;
+    };
+    const gate = jobs.check;
+    expect(gate.needs).toEqual(["scope", "check-native", "test", "hotfix-candidate"]);
+    expect(gate.steps[0].env).toEqual({
+      SCOPE: "${{ needs.scope.result }}", ROUTE: "${{ needs.scope.outputs.route }}",
+      NATIVE_RESULT: "${{ needs.check-native.result }}", TEST_RESULT: "${{ needs.test.result }}", HOTFIX_RESULT: "${{ needs.hotfix-candidate.result }}",
+    });
+    for (const [id, work] of [["database-required", "db-sync"], ["build-required", "build"]]) {
+      expect(jobs[id].needs).toEqual(["scope", work]);
+      expect(jobs[id].env.RESULT).toBe("${{ needs." + work + ".result }}");
+      expect(jobs[id].steps[0].env).toEqual({SCOPE: "${{ needs.scope.result }}", ROUTE: "${{ needs.scope.outputs.route }}"});
+    }
+    for (const [route, required] of [["full", "success"], ["docs", "skipped"]]) {
+      const env = { SCOPE: "success", ROUTE: route, RESULT: required, NATIVE_RESULT: required, TEST_RESULT: required, HOTFIX_RESULT: required };
+      for (const id of ["check", "database-required", "build-required"]) {
+        expect(verify(id, env)).toBe(true);
+        expect(verify(id, { ...env, ROUTE: "" })).toBe(false);
+        for (const key of ["SCOPE", ...(id === "check" ? ["NATIVE_RESULT", "TEST_RESULT", "HOTFIX_RESULT"] : ["RESULT"])]) {
+          for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
+            expect(verify(id, { ...env, [key]: result })).toBe(result === env[key]);
+          }
         }
       }
     }
