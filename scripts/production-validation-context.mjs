@@ -55,6 +55,7 @@ const NON_APP_RELEASE_FILES = new Set([
   // policy QA and live smoke, but no unrelated backup-app image deployment.
   "scripts/production-validation-context.mjs",
   "scripts/production-validation-context.test.mjs",
+  "scripts/production-scheduled-health.mjs",
   "scripts/release/workspace-mcp-config.mjs",
   "scripts/release/workspace-mcp-config-azure.mjs",
   "scripts/release/workspace-mcp-config.test.mjs",

@@ -313,6 +313,9 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
       acceptancePolicy: "AUTHENTICATED_WEB_AND_WORKER_IDENTITY_SCHEMA_V1", activationPolicy: configured.target.activationPolicy },
   } : { schemaVersion: 1, target: preflight.target, previous,
     incoming: { webDigest: releasePlan.roles.web.digest, workerDigest: releasePlan.roles.worker.digest } };
+  // The guided path binds the exact previewed snapshot before any effect,
+  // including the authenticated diagnostic for an already-serving release.
+  await deps.verifyPlan?.({ rollback, baselineRelease, targetDigest: configured.targetDigest });
   const baselineHealth = await deps.healthProbe({ origin: preflight.origin, release: baselineRelease });
   if (!baselineHealth.ok) fail("MANAGED_RELEASE_BASELINE_HEALTH_FAILED");
   if (protectedRelease) await deps.authPreflight({ deploymentId: input.deploymentId, reason: input.reason, release: baselineRelease });

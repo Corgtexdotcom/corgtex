@@ -193,8 +193,8 @@ describe("release recovery attribution", () => {
     runId: "123", runAttempt: "2", validationKind: "explicit-release", status: "failed", liveFailure: true,
     identityVerified: true, servingSha: MAIN, expectedSha: MAIN });
   const input = () => ({ event: event(), receipt: receipt(), acceptedSha: SHA, repository: "Corgtexdotcom/corgtex" });
-  it("routes only the attributed failed target to existing fleet recovery", () => {
-    expect(selfserveRecoveryAttribution(input())).toEqual({ action: "fleet-release", target: "azure-selfserve", failedSha: MAIN, release: SHA, sourceRevert: false });
+  it("routes only the attributed failed target to managed recovery review", () => {
+    expect(selfserveRecoveryAttribution(input())).toEqual({ action: "review-managed-recovery", target: "azure-selfserve", failedSha: MAIN, release: SHA, sourceRevert: false });
   });
   it("never source-reverts or deploys for undeployed CI failure", () => {
     const value = input(); value.event.workflow_run.name = "CI"; value.receipt = null;
@@ -252,7 +252,7 @@ describe("outcome attribution binding", () => {
       expectedSha: MAIN, runId: "123", runAttempt: "2", validationKind: "explicit-release" });
     expect(selfserveRecoveryAttribution({ repository: "Corgtexdotcom/corgtex", acceptedSha: SHA, receipt: report,
       event: { workflow_run: { id: 123, run_attempt: 2, name: "Production Validation", event: "workflow_dispatch",
-        conclusion: "failure", head_branch: "main", head_repository: { full_name: "Corgtexdotcom/corgtex" } } } }).action).toBe("fleet-release");
+        conclusion: "failure", head_branch: "main", head_repository: { full_name: "Corgtexdotcom/corgtex" } } } }).action).toBe("review-managed-recovery");
   });
   it.each([undefined, "infrastructure-unattributed", "timeout", "tooling"])("never attributes harness failure %s to the live release", async (failureKind) => {
     expect(await outcome([{ ...live(), failureKind }])).toMatchObject({ liveFailure: false, failureKind: "infrastructure-unattributed" });
@@ -267,7 +267,7 @@ describe("workflow and fixture secret isolation", () => {
     expect(ci.jobs["smoke-target"]).toBeUndefined();
     expect(ci.jobs["smoke-selfserve"]).toBeUndefined();
     expect(recovery.jobs.revert).toBeUndefined();
-    expect(Object.keys(validation.jobs)).toEqual(["validation-context", "selfserve-live", "selfserve-isolated", "selfserve-parity", "selfserve-outcome", "observe-prod"]);
+    expect(Object.keys(validation.jobs)).toEqual(["scheduled-health", "validation-context", "selfserve-live", "selfserve-isolated", "selfserve-parity", "selfserve-outcome", "observe-prod"]);
   });
   it("exposes only dedicated secrets to live Selfserve validation", () => {
     const live = JSON.stringify(validation.jobs["selfserve-live"]);
@@ -336,10 +336,10 @@ describe("workflow and fixture secret isolation", () => {
     expect(observation).toContain("observation_targets=azure-selfserve,ops");
     expect(observation).not.toContain("backup-app");
   });
-  it("uses existing protected fleet workflow, not a source revert or direct provider update", () => {
-    const job = JSON.stringify(recovery.jobs["selfserve-fleet-recovery"]);
-    expect(job).toContain("fleet-release.yml");
-    expect(job).toContain("-f targets=selfserve");
+  it("hands off the managed recovery protocol with no direct provider update", () => {
+    const job = JSON.stringify(recovery.jobs["selfserve-recovery-review"]);
+    expect(job).toContain("retained V3 recovery evidence");
+    expect(job).not.toMatch(/fleet-release.yml|gh workflow run|environment/);
     expect(job).not.toMatch(/git revert|az containerapp|RAILWAY_API_TOKEN/);
   });
   it("requires exact cached images and refuses a leaked production credential", () => {

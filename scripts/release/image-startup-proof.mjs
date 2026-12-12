@@ -18,9 +18,24 @@ export function proofInputs(env) {
   requireProof(DIGEST.test(env.IMAGE_PROOF_WEB_DIGEST || "") && DIGEST.test(env.IMAGE_PROOF_WORKER_DIGEST || ""), "IMAGE_PROOF_DIGEST_REQUIRED");
   requireProof(!env.DATABASE_URL && !env.PRODUCTION_DATABASE_URL && !env.SELFSERVE_SCHEMA_AUDITOR_URL
     && !env.CONTROL_PLANE_AGENT_API_KEY && !env.SELFSERVE_VALIDATION_PASSWORD, "IMAGE_PROOF_PRODUCTION_CREDENTIALS_FORBIDDEN");
+  const upgrade = [env.IMAGE_PROOF_BASELINE_SHA, env.IMAGE_PROOF_BASELINE_WEB_DIGEST, env.IMAGE_PROOF_MIGRATOR_WEB_DIGEST]
+    .some((value) => value !== undefined);
+  if (upgrade) {
+    requireProof(SHA.test(env.IMAGE_PROOF_BASELINE_SHA || "")
+      && DIGEST.test(env.IMAGE_PROOF_BASELINE_WEB_DIGEST || "") && DIGEST.test(env.IMAGE_PROOF_MIGRATOR_WEB_DIGEST || ""),
+      "IMAGE_PROOF_UPGRADE_INPUT_INVALID");
+    if (env.IMAGE_PROOF_SOURCE_SHA === env.IMAGE_PROOF_SCHEMA_SHA) {
+      requireProof(env.IMAGE_PROOF_MIGRATOR_WEB_DIGEST === env.IMAGE_PROOF_WEB_DIGEST, "IMAGE_PROOF_WRONG_MIGRATOR");
+    }
+  }
   return { sourceSha: env.IMAGE_PROOF_SOURCE_SHA, schemaSha: env.IMAGE_PROOF_SCHEMA_SHA,
+    ...(upgrade ? { baselineSha: env.IMAGE_PROOF_BASELINE_SHA } : {}),
     images: { web: `ghcr.io/corgtexdotcom/corgtex/web@${env.IMAGE_PROOF_WEB_DIGEST}`,
       worker: `ghcr.io/corgtexdotcom/corgtex/worker@${env.IMAGE_PROOF_WORKER_DIGEST}`,
+      ...(upgrade ? {
+        baseline: `ghcr.io/corgtexdotcom/corgtex/web@${env.IMAGE_PROOF_BASELINE_WEB_DIGEST}`,
+        migrator: `ghcr.io/corgtexdotcom/corgtex/web@${env.IMAGE_PROOF_MIGRATOR_WEB_DIGEST}`,
+      } : {}),
       db: `pgvector/pgvector@${PG16_INDEX}` } };
 }
 
@@ -73,7 +88,7 @@ export async function prepareImages(env = process.env) {
     await chmod(auth, 0o700);
     run(["login", "ghcr.io", "--username", env.IMAGE_PROOF_READ_ACTOR, "--password-stdin"],
       { input: `${env.IMAGE_PROOF_READ_TOKEN}\n`, timeout: 30_000 });
-    for (const image of Object.values(input.images)) run(["pull", image]);
+    for (const image of new Set(Object.values(input.images))) run(["pull", image]);
   } finally { await rm(auth, { recursive: true, force: true }); }
   return { ...input, status: "staged", authCleanup: "completed", runtimeStarted: false };
 }
@@ -88,6 +103,10 @@ export async function runProof(env = process.env) {
   requireProof(!env.IMAGE_PROOF_READ_TOKEN && !env.GITHUB_TOKEN && !env.GH_TOKEN, "IMAGE_PROOF_RUNTIME_TOKEN_FORBIDDEN");
   const expectedSchema = await schemaManifest(resolve(".candidate-schema/prisma"));
   requireProof(expectedSchema.migrations.length > 0, "IMAGE_PROOF_SCHEMA_EMPTY");
+  // A recovery pair can predate an additive migration. Check its bundled
+  // files against its own commit, but boot it against the *incoming* ledger.
+  const sourceSchema = input.baselineSha ? await schemaManifest(resolve(".source-schema/prisma")) : expectedSchema;
+  const baselineSchema = input.baselineSha ? await schemaManifest(resolve(".baseline-schema/prisma")) : null;
   const owner = randomBytes(10).toString("hex"), prefix = `corgtex-image-proof-${owner}`;
   const network = `${prefix}-net`, containers = [];
   dockerEnvironment(env);
@@ -101,18 +120,27 @@ export async function runProof(env = process.env) {
     schemaSha256: expectedSchema.schemaSha256, migrationCount: expectedSchema.migrations.length,
     isolation: "internal-network;synthetic-only;normal-entrypoints;no-published-ports-or-host-mounts", roles: {} };
   try {
-    for (const role of ["web", "worker"]) {
-      const config = JSON.parse(run(["image", "inspect", input.images[role]]))[0];
+    const identities = [
+      ["web", "web", input.sourceSha, sourceSchema],
+      ["worker", "worker", input.sourceSha, sourceSchema],
+    ];
+    if (input.baselineSha) {
+      identities.push(["baseline", "web", input.baselineSha, baselineSchema], ["migrator", "web", input.schemaSha, expectedSchema]);
+    }
+    for (const [key, role, sha, schema] of identities) {
+      const image = input.images[key];
+      const config = JSON.parse(run(["image", "inspect", image]))[0];
+      if (input.baselineSha) requireProof(config.Os === "linux" && config.Architecture === "amd64", "IMAGE_PROOF_PLATFORM_MISMATCH");
       const expectedCmd = role === "web" ? ["sh", "/app/deploy/entrypoint.sh"] : ["node", "/app/scripts/start-worker.mjs"];
-      requireProof(config.RepoDigests?.includes(input.images[role])
+      requireProof(config.RepoDigests?.includes(image)
         && (!config.Config.Entrypoint?.length || JSON.stringify(config.Config.Entrypoint) === '["docker-entrypoint.sh"]')
         && JSON.stringify(config.Config.Cmd) === JSON.stringify(expectedCmd), "IMAGE_PROOF_NORMAL_COMMAND_MISMATCH");
-      const probe = `${prefix}-${role}-identity`;
+      const probe = `${prefix}-${key}-identity`;
       containers.push(probe);
       const evidence = JSON.parse(run(["run", "--rm", "--name", probe, "--label", `corgtex.image-proof=${owner}`,
-        "--pull=never", "--network", "none", "--entrypoint", "node", input.images[role], "-e", imageEvidence]));
-      verifyIdentity(evidence, role, input.sourceSha, expectedSchema);
-      receipt.roles[role] = { image: input.images[role], configId: config.Id, bakedSha: input.sourceSha,
+        "--pull=never", "--network", "none", "--entrypoint", "node", image, "-e", imageEvidence]));
+      verifyIdentity(evidence, role, sha, schema);
+      receipt.roles[key] = { image, configId: config.Id, bakedSha: sha,
         normalEntrypoint: config.Config.Entrypoint, normalCommand: expectedCmd };
     }
     stage = "DATABASE";
@@ -138,15 +166,19 @@ export async function runProof(env = process.env) {
       CORGTEX_RELEASE_VERSION: `main-${input.sourceSha.slice(0, 12)}` };
     const environment = Object.entries(runtime).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
     stage = "MIGRATIONS";
-    const migration = `${prefix}-migrations`;
-    containers.push(migration);
-    run(["run", "--rm", "--name", migration, "--label", `corgtex.image-proof=${owner}`,
-      "--pull=never", "--network", network, ...environment, "--entrypoint", "node", input.images.web,
-      "/app/node_modules/prisma/build/index.js", "migrate", "deploy"], { timeout: 180_000 });
-    const ledger = JSON.parse(run(["exec", db, "psql", "-U", "postgres", "-d", "corgtex_image_proof", "-tAc",
-      "SELECT coalesce(json_agg(t ORDER BY name),'[]') FROM (SELECT migration_name AS name,checksum FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) t"]));
-    requireProof(JSON.stringify(ledger) === JSON.stringify(expectedSchema.migrations), "IMAGE_PROOF_MIGRATION_LEDGER_MISMATCH");
-    receipt.migrationLedgerSha256 = hash(JSON.stringify(ledger));
+    function migrate(image, schema, step) {
+      const migration = `${prefix}-${step}-migrations`;
+      containers.push(migration);
+      run(["run", "--rm", "--name", migration, "--label", `corgtex.image-proof=${owner}`,
+        "--pull=never", "--network", network, ...environment, "--entrypoint", "node", image,
+        "/app/node_modules/prisma/build/index.js", "migrate", "deploy"], { timeout: 180_000 });
+      const ledger = JSON.parse(run(["exec", db, "psql", "-U", "postgres", "-d", "corgtex_image_proof", "-tAc",
+        "SELECT coalesce(json_agg(t ORDER BY name),'[]') FROM (SELECT migration_name AS name,checksum FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) t"]));
+      requireProof(JSON.stringify(ledger) === JSON.stringify(schema.migrations), "IMAGE_PROOF_MIGRATION_LEDGER_MISMATCH");
+      return hash(JSON.stringify(ledger));
+    }
+    if (baselineSchema) receipt.baselineLedgerSha256 = migrate(input.images.baseline, baselineSchema, "baseline");
+    receipt.migrationLedgerSha256 = migrate(input.images.migrator ?? input.images.web, expectedSchema, "candidate");
     stage = "STARTUP";
     for (const role of ["web", "worker"]) {
       const name = `${prefix}-${role}`;
@@ -211,8 +243,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else await runProof();
   } catch (error) {
     await mkdir(OUTPUT, { recursive: true });
-    await writeFile(join(OUTPUT, "failure.json"), JSON.stringify({ status: "blocked",
-      error: /^IMAGE_PROOF_[A-Z_]+$/.test(error.message) ? error.message : "IMAGE_PROOF_STAGE_FAILED" }) + "\n");
+    const code = /^IMAGE_PROOF_[A-Z_]+$/.test(error.message) ? error.message : "IMAGE_PROOF_STAGE_FAILED";
+    const stage = error.receipt?.stage ?? (process.argv.includes("--prepare") ? "PREPARATION" : "INPUTS");
+    await writeFile(join(OUTPUT, "failure.json"), JSON.stringify({ status: "blocked", error: code, stage }) + "\n");
+    console.error(`::error::${code} during ${stage}. Inspect the startup proof before any rollout.`);
     process.exitCode = 1;
   }
 }
