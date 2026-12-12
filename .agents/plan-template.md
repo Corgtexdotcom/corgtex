@@ -1,6 +1,6 @@
 ## Outcome
 
-[The substantive feature or workflow delivered.]
+[What works now?]
 
 ## Risk tier
 
@@ -8,17 +8,16 @@
 
 ## Scope
 
-[Related behavior included; explain protected changes when applicable. No file allowlist needed.]
+[Describe the behavior. For protected changes choose critical and explain why.]
 
 ## Acceptance criteria
 
-- [ ] [The complete result users or operators can use.]
+- [ ] [Observable result. Keep the PR in draft until ready.]
 
 ## Test plan
 
-[Relevant checks and results, including existing coverage and separate-agent QA.
-Link running proof for visible UI changes. Reuse CI evidence where sufficient.]
+[Checks, results and relevant CI evidence. Link running proof for visible UI changes.]
 
 ## Risk and rollback
 
-[Material risks and how to revert/recover; keep brief for ordinary changes.]
+[What could break and how would you recover?]
