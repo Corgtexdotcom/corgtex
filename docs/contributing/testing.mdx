@@ -274,28 +274,18 @@ tables or empty states, mobile layout when relevant, and keyboard focus
 visibility. The proof should demonstrate that reuse improved or preserved task
 clarity and density, not merely that screens look more alike.
 
-## Production UI smoke
+## Production checks
 
-Local seeded E2E credentials and production-safe smoke credentials are separate.
-If a local browser smoke against `https://app.corgtex.com` returns a login 401,
-do not treat that alone as a failed production gate. Check the GitHub `Production
-Smoke Test` on `main`; it uses repo-managed production secrets and is the
-credential-backed production gate.
+The scheduled check reads public Selfserve and Ops health and compares
+Selfserve’s baked web version with the accepted release. A mismatch requires
+reconciling the expected build against release evidence. Never change the
+accepted version based on public health alone.
 
-If a post-deploy health check fails during a deploy window, verify
-`https://app.corgtex.com/api/health` against the expected release and rerun the
-GitHub production smoke. When production has recovered on the failed SHA, use a
-fix-forward window of up to one hour for smoke-script, deploy timing, or
-configuration recovery. If production is still red, or the gate is not green or
-clearly explained within that window, roll back through the auto-revert path.
+For a specific release, use Production Validation from trusted `main` with
+the exact expected release SHA. Use only the designated internal validation
+workspace and protected credentials. Check the worker and affected user
+workflow too. Report unavailable customer acceptance as unverified.
 
-For CRM / Relationships UI proof, use a focused readiness smoke instead of the
-full route sweep:
-
-```bash
-CLIENT_READINESS_ROUTE_NAMES=leads node scripts/client-readiness-smoke.mjs https://app.corgtex.com .artifacts/client-readiness/<slug>
-```
-
-If the focused smoke fails at login, verify the GitHub production smoke before
-requesting a Chrome-session fallback. Chrome can be used for visual proof only
-when the credential-backed smoke path is unavailable or explicitly approved.
+If a check fails, record the target, serving version and failed step before
+attempting recovery. Follow [the managed release procedure](/deploy/fleet-release-ops)
+for shared Selfserve. A source revert alone cannot roll back a live deployment.
