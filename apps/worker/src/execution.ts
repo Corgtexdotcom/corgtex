@@ -1,6 +1,6 @@
 import type { ReleaseMetadata } from "@corgtex/shared";
 
-export type WorkerExecutionMode = "continuous" | "queue-only" | "scheduler-once";
+type WorkerExecutionMode = "continuous" | "queue-only" | "scheduler-once";
 
 export function parseWorkerExecutionMode(value = process.env.WORKER_EXECUTION_MODE): WorkerExecutionMode {
   if (value === undefined) return "continuous";

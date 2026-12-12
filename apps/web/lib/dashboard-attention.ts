@@ -1,16 +1,16 @@
-export type DashboardAttentionCounts = {
+type DashboardAttentionCounts = {
   unreadNotificationsCount: number;
   proposalReviewRequestsCount?: number;
 };
 
-export type DashboardAttentionAction = {
+type DashboardAttentionAction = {
   status: string;
   archivedAt?: Date | null;
   isPrivate?: boolean | null;
   assigneeMemberId?: string | null;
 };
 
-export type DashboardAttentionProposal = {
+type DashboardAttentionProposal = {
   id: string;
   status: string;
   archivedAt?: Date | null;
@@ -18,14 +18,14 @@ export type DashboardAttentionProposal = {
   ownerMemberId?: string | null;
 };
 
-export type DashboardAttentionTension = {
+type DashboardAttentionTension = {
   status: string;
   archivedAt?: Date | null;
   isPrivate?: boolean | null;
   assigneeMemberId?: string | null;
 };
 
-export type DashboardWorkAttentionCounts = {
+type DashboardWorkAttentionCounts = {
   currentMemberId?: string | null;
   actions: DashboardAttentionAction[];
   proposals: DashboardAttentionProposal[];
@@ -33,7 +33,7 @@ export type DashboardWorkAttentionCounts = {
   tensions: DashboardAttentionTension[];
 };
 
-export type DashboardWorkAttentionMetrics = {
+type DashboardWorkAttentionMetrics = {
   currentMemberId?: string | null;
   actionPersonalCount?: number;
   actionTotalCount: number;
@@ -43,7 +43,7 @@ export type DashboardWorkAttentionMetrics = {
   tensionTotalCount: number;
 };
 
-export type DashboardWorkAttentionResult = {
+type DashboardWorkAttentionResult = {
   actions: {
     personalCount: number | null;
     totalCount: number;

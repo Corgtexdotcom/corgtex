@@ -3,7 +3,7 @@ import { prisma } from "@corgtex/shared";
 import { humanMemberIdentityWhere } from "@corgtex/domain";
 import type { DeliberationMentionTarget } from "./deliberation-mentions";
 
-export type DeliberationTargetOption = DeliberationMentionTarget;
+type DeliberationTargetOption = DeliberationMentionTarget;
 
 export async function getDeliberationTargets(params: {
   actor: AppActor;

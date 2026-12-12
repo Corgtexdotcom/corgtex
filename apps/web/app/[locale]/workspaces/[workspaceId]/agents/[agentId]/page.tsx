@@ -24,10 +24,8 @@ export default async function AgentProfilePage({
     return notFound();
   }
 
-  // Get last 10 runs
   const recentRuns = await listAgentRuns(actor, workspaceId, { agentKey: agent.agentKey, take: 10 });
 
-  // Calculate 30-day spend
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
   const usageStats = await prisma.modelUsage.aggregate({
