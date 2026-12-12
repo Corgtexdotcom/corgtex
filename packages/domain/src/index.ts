@@ -1,6 +1,7 @@
 export * from "./agent-operation-capabilities";
 export * from "./agent-operation-authorization";
 export * from "./actions";
+export * from "./commitments";
 export * from "./action-duplicates";
 export * from "./agent-auth";
 export * from "./ai-workspaces";

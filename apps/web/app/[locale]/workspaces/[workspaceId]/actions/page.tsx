@@ -936,7 +936,13 @@ export default async function ActionsPage({
 
   return (
     <ActionsViewPreferences userId={preferenceUserId} workspaceId={workspaceId} href={listReturnHref}>
-      <WorkspacePageHeader title={t("pageTitle")} description={t("pageDescription")} />
+      <WorkspacePageHeader
+        title={t("pageTitle")}
+        description={t("pageDescription")}
+        meta={process.env.CORGTEX_COMMITMENTS === "1" && !isDemo && currentMemberId && activeHumanMemberIds.has(currentMemberId) ? (
+          <a className="nr-link" href={`/workspaces/${workspaceId}/actions/commitments`}>{t("commitments")}</a>
+        ) : undefined}
+      />
 
       {resolvedSearch.versionConflict && (
         <div className="form-message form-message-error" role="alert">

@@ -754,6 +754,7 @@ model Workspace {
   circles                        Circle[]
   actions                        Action[]
   actionCreationSources          ActionCreationSource[]
+  commitmentTurns                CommitmentTurn[]
   actionChecklistItems            ActionChecklistItem[]
   tensions                       Tension[]
   proposals                      Proposal[]
@@ -2496,6 +2497,38 @@ model Action {
   @@index([workspaceId, priority])
   @@index([workspaceId, duplicateOfActionId])
   @@unique([id, workspaceId])
+}
+
+enum CommitmentKind {
+  OFFER
+  COUNTER
+  ACCEPT
+  DECLINE
+  WITHDRAW
+}
+
+// An immutable exchange between two members. Only the agreed revision becomes an Action.
+model CommitmentTurn {
+  workspaceId     String
+  threadId        String         @default(uuid())
+  version         Int
+  requestId       String
+  actorMemberId   String
+  ownerMemberId   String
+  partnerMemberId String
+  kind            CommitmentKind
+  title           String         @db.VarChar(160)
+  terms           String         @db.VarChar(2000)
+  actionId        String?
+  createdAt       DateTime       @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, threadId, version])
+  @@unique([workspaceId, actorMemberId, requestId])
+  @@unique([workspaceId, actionId])
+  @@index([workspaceId, ownerMemberId, createdAt])
+  @@index([workspaceId, partnerMemberId, createdAt])
 }
 
 model ActionCreationSource {
