@@ -39,3 +39,7 @@ The browser replay creates its own studio, marks onboarding complete and uses th
 The person offering help owns the work. A counteroffer revises the terms and returns the choice to the other person. Only acceptance publishes an Action. A decline or withdrawal creates no work. A member cannot accept their own latest revision. Existing Actions stay in force.
 
 The agreed version is a snapshot. The linked Action follows normal collaborative editing and lifecycle rules. Its detail page flags material changes or a missing owner without showing private negotiations. Textual dates and times are not scheduling constraints. The workflow sends no new offer notifications. Participants need to visit Commitments to see updates.
+
+## Additional organization practices
+
+The [four-account walkthrough](../../../../scripts/practices-demo.md) uses the same fixture factory. It adds eligible volunteers, delegated spending decisions, time-limited consent and multi-rule ballots. It includes the browser replay and a local backup and restore exercise.

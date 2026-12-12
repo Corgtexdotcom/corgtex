@@ -108,6 +108,10 @@ function notificationDedupeKey(baseDedupeKey: string | null | undefined, userId:
   return trimmed ? `${trimmed}:${userId}` : null;
 }
 
+export function adviceReminderDedupeKey(requestId: string, reminderAt: string) {
+  return `advice.reminder_due:${requestId}:${reminderAt}`;
+}
+
 function notificationRetryTime(attempt: number) {
   const normalizedAttempt = Math.max(1, attempt);
   const delayMs = Math.min(RETRY_BASE_DELAY_MS * 2 ** (normalizedAttempt - 1), RETRY_MAX_DELAY_MS);
@@ -412,6 +416,46 @@ async function refreshReadableDelivery(delivery: NotificationDeliveryWithRecipie
 
 type DeliveryProof = Exclude<Awaited<ReturnType<typeof refreshReadableDelivery>>, false>;
 
+class DeliveryNoLongerWanted extends Error {}
+
+async function channelStillEnabled(tx: Prisma.TransactionClient, delivery: NotificationDeliveryWithRecipient, channel = delivery.channel) {
+  const { type } = delivery.notification;
+  if (!OUTBOUND_ELIGIBLE_NOTIFICATION_TYPES.has(type)) return false;
+  const preferences = await tx.notificationPreference.findMany({
+    where: { userId: delivery.userId, notifType: { in: [type, "*"] } },
+    select: { userId: true, notifType: true, channel: true },
+  });
+  const active = effectiveChannels(preferences, delivery.userId, type);
+  return channel === NOTIFICATION_DELIVERY_EMAIL_CHANNEL ? channelEnablesEmail(active)
+    : channel === NOTIFICATION_DELIVERY_SLACK_CHANNEL && channelEnablesSlack(active);
+}
+
+async function checkDeliveryStillWanted(tx: Prisma.TransactionClient, delivery: NotificationDeliveryWithRecipient, original: DeliveryProof) {
+  if (!await channelStillEnabled(tx, delivery)) throw new DeliveryNoLongerWanted();
+  if (delivery.notification.type !== "advice.reminder_due") return;
+
+  // The notification links to the subject. Only the proved request identifies
+  // which advice round the recipient may have answered since it was queued.
+  const requestIds = original.roots.filter(root => root.kind === "AdviceRequest").map(root => root.id);
+  const now = new Date();
+  const requests = await tx.adviceRequest.findMany({
+    where: {
+      workspaceId: delivery.workspaceId, id: { in: requestIds }, status: "ACTIVE",
+      reminderAt: { lte: now }, OR: [{ deadlineAt: null }, { deadlineAt: { gte: now } }],
+      deliberationEntries: { none: { authorUserId: delivery.userId } },
+    },
+    select: { id: true, reminderAt: true },
+  });
+  const pending = requests.some(request => {
+    if (!request.reminderAt) return false;
+    // Older reminders were queued without a schedule key.
+    if (!delivery.notification.dedupeKey) return requestIds.length === 1;
+    const key = adviceReminderDedupeKey(request.id, request.reminderAt.toISOString());
+    return notificationDedupeKey(key, delivery.userId) === delivery.notification.dedupeKey;
+  });
+  if (!pending) throw new DeliveryNoLongerWanted();
+}
+
 function notificationAttempt(delivery: NotificationDeliveryWithRecipient, original: DeliveryProof,
   validateDestination?: (tx: Prisma.TransactionClient) => Promise<void>) {
   const controller = new AbortController();
@@ -428,6 +472,7 @@ function notificationAttempt(delivery: NotificationDeliveryWithRecipient, origin
             memberships: { some: { workspaceId: delivery.workspaceId, isActive: true } } }, select: { email: true } });
           invariant(user?.email === originalEmail, 403, "SOURCE_RESTRICTED", "Notification recipient identity is unavailable.");
           await validateDestination?.(tx);
+          await checkDeliveryStillWanted(tx, delivery, original);
         }, original.heads);
         signal.throwIfAborted();
         controller.signal.throwIfAborted();
@@ -468,7 +513,7 @@ async function captureSlackDeliveryBinding(delivery: NotificationDeliveryWithRec
 }
 
 async function createEmailFallbackDelivery(delivery: NotificationDeliveryWithRecipient) {
-  if (!delivery.user.email) return;
+  if (!delivery.user.email || !await channelStillEnabled(prisma, delivery, NOTIFICATION_DELIVERY_EMAIL_CHANNEL)) return;
   await createEmailDeliveryIntent(prisma, {
     id: delivery.notificationId,
     workspaceId: delivery.workspaceId,
@@ -500,6 +545,7 @@ async function deliverEmailNotificationDelivery(delivery: NotificationDeliveryWi
 
   try {
     const result = await sendEmail({
+      idempotencyKey: deliveryJobDedupeKey(delivery.id),
       to: delivery.user.email,
       subject: delivery.notification.title,
       html: email.html,
@@ -652,9 +698,9 @@ async function deliverSlackNotificationDelivery(delivery: NotificationDeliveryWi
   }
 }
 
-export async function deliverNotificationDelivery(deliveryId: string) {
+export async function deliverNotificationDelivery(deliveryId: string, workspaceId?: string) {
   const delivery = await prisma.notificationDelivery.findUnique({
-    where: { id: deliveryId },
+    where: { id: deliveryId, workspaceId },
     include: {
       notification: true,
       user: { select: { email: true } },
@@ -666,19 +712,20 @@ export async function deliverNotificationDelivery(deliveryId: string) {
   const original = await refreshReadableDelivery(delivery, delivery.channel === NOTIFICATION_DELIVERY_SLACK_CHANNEL
     || delivery.channel === NOTIFICATION_DELIVERY_EMAIL_CHANNEL);
   if (!original) return { status: "SKIPPED" as const };
-  if (delivery.channel === NOTIFICATION_DELIVERY_EMAIL_CHANNEL) {
-    return deliverEmailNotificationDelivery(delivery, original);
-  }
-  if (delivery.channel === NOTIFICATION_DELIVERY_SLACK_CHANNEL) {
-    return deliverSlackNotificationDelivery(delivery, original);
-  }
-  {
+  try {
+    await checkDeliveryStillWanted(prisma, delivery, original);
+    if (delivery.channel === NOTIFICATION_DELIVERY_EMAIL_CHANNEL) {
+      return await deliverEmailNotificationDelivery(delivery, original);
+    }
+    return await deliverSlackNotificationDelivery(delivery, original);
+  } catch (error) {
+    if (!(error instanceof DeliveryNoLongerWanted)) throw error;
     await prisma.notificationDelivery.update({
       where: { id: delivery.id },
       data: {
         status: "SKIPPED",
         failedAt: new Date(),
-        error: `Unsupported notification delivery channel: ${delivery.channel}`,
+        error: "Notification channel is disabled or the reminder is no longer due.",
       },
     });
     return { status: "SKIPPED" as const };

@@ -7,9 +7,10 @@ export function notificationProducerActor(workspaceId: string): AppActor {
 }
 
 export async function captureNotificationEventRoots(tx: Prisma.TransactionClient, workspaceId: string,
-  inputs: Array<LineageInput & { snapshot: Record<string, unknown> }>): Promise<LineageRoot[] | null> {
+  inputs: Array<LineageInput & { snapshot: Record<string, unknown> }>,
+  actor: AppActor = notificationProducerActor(workspaceId)): Promise<LineageRoot[] | null> {
   try {
-    return await captureArtifactInputProof(notificationProducerActor(workspaceId), workspaceId, inputs, tx);
+    return await captureArtifactInputProof(actor, workspaceId, inputs, tx);
   } catch (error) {
     if (error instanceof Error && "code" in error && ["UNKNOWN_LINEAGE", "SOURCE_CHANGED", "SOURCE_RESTRICTED", "NOT_FOUND"].includes(String(error.code))) return null;
     throw error;
@@ -25,6 +26,7 @@ export type AdviceNotificationCapture = {
   subjectTitle: string;
   messageMd: string;
   deadlineAt: string | null;
+  reminderAt: string | null;
   lineageActor: AppActor;
   lineageRoots: LineageRoot[];
 };
@@ -45,6 +47,12 @@ export async function captureCurrentAdviceNotification(tx: Prisma.TransactionCli
   await tx.$queryRaw`SELECT id FROM "AdviceRequest" WHERE id = ${requestId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
   const request = await tx.adviceRequest.findFirst({ where: { id: requestId, workspaceId } });
   if (!request || (event.type !== "advice.reply_posted" && request.status !== "ACTIVE") || request.status === "CANCELED") return null;
+  const reminderAt = request.reminderAt?.toISOString() ?? null;
+  if (event.type === "advice.reminder_due") {
+    const now = Date.now();
+    if (!request.reminderAt || request.reminderAt.getTime() > now || payload.reminderAt !== reminderAt
+      || (request.deadlineAt && request.deadlineAt.getTime() < now)) return null;
+  }
   await tx.$queryRaw`SELECT id FROM "AdviceProcess" WHERE id = ${request.processId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
   const process = await tx.adviceProcess.findFirst({ where: { id: request.processId, workspaceId } });
   if (!process) return null;
@@ -82,10 +90,22 @@ export async function captureCurrentAdviceNotification(tx: Prisma.TransactionCli
     authorUserId = entry.authorUserId;
     inputs.push({ kind: "DeliberationEntry", id: entry.id, snapshot: entry });
   }
-  const lineageRoots = await captureNotificationEventRoots(tx, workspaceId, inputs);
+  // A workspace-scoped producer is outside a members-only or circle audience.
+  // Prove the request from its current requester, never an event-supplied user.
+  // Notification reads and deliveries independently prove the recipient's access.
+  let lineageActor = notificationProducerActor(workspaceId);
+  if (request.audienceType === "MEMBERS" || request.audienceType === "CIRCLE") {
+    const user = await tx.user.findFirst({
+      where: { id: request.requestedByUserId, memberships: { some: { workspaceId, isActive: true } } },
+      select: { id: true, email: true, displayName: true, globalRole: true },
+    });
+    if (!user) return null;
+    lineageActor = { kind: "user", user };
+  }
+  const lineageRoots = await captureNotificationEventRoots(tx, workspaceId, inputs, lineageActor);
   if (!lineageRoots) return null;
   return { adviceRequestId: request.id, requestedByUserId: request.requestedByUserId, authorUserId,
-    subjectType, subjectId: subject.id,
+    subjectType, subjectId: subject.id, reminderAt,
     subjectTitle: subject.title, messageMd: request.messageMd, deadlineAt: request.deadlineAt?.toISOString() ?? null,
-    lineageActor: notificationProducerActor(workspaceId), lineageRoots };
+    lineageActor, lineageRoots };
 }

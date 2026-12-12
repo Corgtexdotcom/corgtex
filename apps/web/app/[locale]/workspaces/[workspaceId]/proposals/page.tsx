@@ -1,4 +1,5 @@
 import { ProposalRelationNotice } from "./ProposalRelationNotice";
+import { ActionPagination as ProposalPagination } from "../actions/ActionPagination";
 import { AdviceRequestWindowNotice } from "@/lib/components/AdviceRequestWindowNotice";
 import { listAdviceRequestWindow, listCircles, listDeliberationEntriesForParents, listHumanMembers, listProposalDecisionStates, listProposals, requireWorkspaceMembership } from "@corgtex/domain";
 import type { ProposalDecisionState } from "@corgtex/domain";
@@ -45,6 +46,7 @@ import {
   type ProposalColumnStatus,
   type ProposalStatusFilter,
   type ProposalStatusQuery,
+  proposalWindow,
   resolveProposalStatusSearch,
 } from "./view-model";
 
@@ -62,6 +64,7 @@ export default async function ProposalsPage({
   const t = await getTranslations("proposals");
   const tCommon = await getTranslations("common");
   const tWork = await getTranslations("workItems");
+  const tPaging = await getTranslations("actions");
   const resolvedSearch = searchParams ? await searchParams : {};
   const view = normalizeWorkItemView(resolvedSearch.view);
   const { statusFilters, statusQuery } = resolveProposalStatusSearch(
@@ -70,14 +73,23 @@ export default async function ProposalsPage({
   );
   const { circleIds, memberIds, sort } = resolveWorkItemFilters(resolvedSearch);
   const membership = await requireWorkspaceMembership({ actor, workspaceId });
-
-  const [{ items: proposals }, currentWorkspace, circles, members, adviceWindow] = await Promise.all([
-    listProposals(actor, workspaceId, { take: 200, circleIds, memberIds, sort }),
+  const options = { ...proposalWindow(view, statusFilters, resolvedSearch.page), circleIds, memberIds, sort };
+  const [requested, currentWorkspace, circles, members, adviceWindow] = await Promise.all([
+    listProposals(actor, workspaceId, options),
     prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } }),
     listCircles(actor, workspaceId),
     listHumanMembers(workspaceId),
     listAdviceRequestWindow(actor, { workspaceId, subjectType: "PROPOSAL", status: "ACTIVE", take: 100, cursor: typeof resolvedSearch.adviceCursor === "string" ? resolvedSearch.adviceCursor : undefined }),
   ]);
+  // When a saved page no longer exists, show the first page instead of claiming there is no work.
+  const result = options.skip && !requested.items.length
+    ? await listProposals(actor, workspaceId, { ...options, skip: 0 })
+    : requested;
+  const { items: proposals, statusCounts } = result;
+  const page = 1 + result.skip / options.take;
+  const pageCount = Math.max(1, Math.ceil(result.total / options.take));
+  const pageQuery = (n: number) => reviewListQuery({ ...resolvedSearch, page: n > 1 ? String(n) : undefined }, "proposals");
+  const pageHref = (n: number) => `?${pageQuery(n)}`;
   const activeAdviceRequests = adviceWindow.items;
   const decisionStates = await listProposalDecisionStates(actor, {
     workspaceId,
@@ -88,7 +100,7 @@ export default async function ProposalsPage({
     parentType: "PROPOSAL",
     parentIds: proposals.map((proposal) => proposal.id),
   });
-  const contextQuery = reviewListQuery(resolvedSearch, "proposals");
+  const contextQuery = pageQuery(page);
   const isDemo = currentWorkspace?.slug === "jnj-demo";
   const memberName = (member: { user: { displayName: string | null; email: string } }) => member.user.displayName || member.user.email;
   const memberOptions = members.map((member) => ({ id: member.id, label: memberName(member) }));
@@ -123,9 +135,7 @@ export default async function ProposalsPage({
     ALL: proposals,
   };
 
-  const displayProposals = statusFilters.length === 0
-    ? proposals
-    : statusFilters.flatMap((filter) => groupedProposals[filter]);
+  const count = (status: ProposalStatusFilter) => statusCounts?.[status] ?? groupedProposals[status].length;
   const activeAdviceRequestCounts = activeAdviceRequests.reduce((counts, request) => {
     const proposalId = request.process.subjectId;
     counts.set(proposalId, (counts.get(proposalId) ?? 0) + 1);
@@ -273,6 +283,7 @@ export default async function ProposalsPage({
   }
 
   function proposalControls(proposal: ProposalListItem) {
+    if (proposal.archivedAt) return { hiddenTransitions: [], moreItems: [], primaryAction: null };
     const canManage = canManageProposal(proposal);
     const canEditContent = (proposal.status === "DRAFT" || proposal.status === "OPEN") && canManage;
     const moreItems: ReactNode[] = [];
@@ -533,9 +544,18 @@ export default async function ProposalsPage({
   const proposalColumns: WorkItemKanbanColumn[] = PROPOSAL_COLUMN_STATUSES.map((status) => ({
     id: status,
     label: proposalStatusLabel(status),
-    count: groupedProposals[status].length,
+    count: count(status),
     empty: <p className="muted">{t("whatIsProposalDesc")}</p>,
-    addCard: status === "DRAFT" ? proposalAddCard() : null,
+    addCard: (
+      <>
+        {count(status) > groupedProposals[status].length && (
+          <a className="link-button small" href={buildWorkItemQuery({ view: "list", sort, circleIds, memberIds, status })}>
+            {tWork("listView")} · {proposalStatusLabel(status)} ({groupedProposals[status].length}/{count(status)})
+          </a>
+        )}
+        {status === "DRAFT" && proposalAddCard()}
+      </>
+    ),
     items: groupedProposals[status].map((proposal) => ({
       id: proposal.id,
       status,
@@ -569,7 +589,7 @@ export default async function ProposalsPage({
                 href={proposalFilterHref(status)}
                 className={`nr-filter-item ${proposalFilterActive(status) ? "nr-filter-active" : ""}`}
               >
-                {proposalStatusLabel(status)} ({groupedProposals[status].length})
+                {proposalStatusLabel(status)} ({count(status)})
               </a>
             ))}
           </div>
@@ -646,16 +666,26 @@ export default async function ProposalsPage({
         ) : view === "table" ? (
           <WorkItemTable
             columns={proposalTableColumns}
-            rows={displayProposals.map((proposal) => proposalTableRow(proposal))}
+            rows={proposals.map((proposal) => proposalTableRow(proposal))}
             empty={renderEmptyProposalState()}
           />
         ) : (
           <div>
-            {(!displayProposals || displayProposals.length === 0) && (
+            {proposals.length === 0 && (
               renderEmptyProposalState()
             )}
-            {displayProposals.map((proposal) => renderProposalCard(proposal))}
+            {proposals.map((proposal) => renderProposalCard(proposal))}
           </div>
+        )}
+        {view !== "kanban" && pageCount > 1 && (
+          <ProposalPagination
+            page={page}
+            pageCount={pageCount}
+            summary={tPaging("paginationSummary", { page, pageCount, count: proposals.length, total: result.total })}
+            previousHref={pageHref(page - 1)}
+            nextHref={pageHref(page + 1)}
+            labels={{ pagination: t("pageTitle"), previous: tPaging("paginationPrevious"), next: tPaging("paginationNext") }}
+          />
         )}
       </section>
     </>

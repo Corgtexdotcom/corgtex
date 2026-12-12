@@ -1,0 +1,154 @@
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { NextIntlClientProvider } from "next-intl";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PracticeBoard, PracticeState } from "@corgtex/domain";
+import en from "@/messages/en.json";
+import es from "@/messages/es.json";
+import { PracticePanel } from "./PracticePanel";
+import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+beforeEach(() => vi.stubGlobal("React", React));
+afterEach(() => vi.unstubAllGlobals());
+
+function exampleBoard(state: Partial<PracticeState>, memberId = "lead"): PracticeBoard {
+  const now = "2026-01-15T11:00:00.000Z";
+  const members = [{ id: "lead", name: "Nia" }, { id: "A", name: "Jo" }];
+  return {
+    now, isAdmin: false, memberId, members, page: 1, hasMore: false,
+    items: [{
+      caseId: "a", version: 2, activeIds: members.map(member => member.id), events: [],
+      state: {
+        method: "CONSENT", title: "Staggered pickup", phase: "OPEN", revision: 1, terms: "Keep both pickup slots",
+        issuerId: "lead", leadId: "lead", eligibleIds: ["A"], openedAt: now, endsAt: "2026-01-29T12:00:00.000Z",
+        source: "Member agreement", fallback: "Use the original slot", passed: [], decisions: {}, advice: {}, ...state,
+      },
+    }],
+  };
+}
+
+function render(state: Partial<PracticeState>, locale: "en" | "es" = "en", memberId = "lead", focused = true, page?: Partial<PracticeBoard>) {
+  const board = { ...exampleBoard(state, memberId), ...page };
+  const provider = {
+    locale, messages: locale === "en" ? en : es, timeZone: "UTC",
+    children: createElement(PracticePanel, { workspaceId: "sample", board, focused }),
+  };
+  return renderToStaticMarkup(createElement(NextIntlClientProvider, provider));
+}
+
+describe("practice handoff", () => {
+  it("shows fallback and source after expiry in both languages without decision controls", () => {
+    for (const locale of ["en", "es"] as const) {
+      const html = render({ phase: "EXPIRED", endsAt: "2026-01-15T11:00:00.000Z" }, locale);
+      expect(html).toContain("Use the original slot");
+      expect(html).toContain("Member agreement");
+      expect(html).toContain(locale === "en" ? "Expired" : "Vencida");
+      expect(html).not.toContain("data-step=");
+    }
+  });
+
+  it.each([true, false])("preserves blocked and missing seats on the ballot with focused=%s", focused => {
+    const html = render({
+      method: "BALLOT", rule: "MAJORITY", eligibleIds: ["A", "lead"], decisions: { A: "BLOCK" },
+    }, "en", "lead", focused);
+    expect(html).toContain('data-outcome="REVIEW"');
+    expect(html).toContain("Majority of all seats");
+    expect(html).toContain("Block <b>1</b>");
+    expect(html).toContain("No response <b>1</b>");
+    expect(html).not.toContain('data-step="DECIDE"');
+  });
+
+  it("shows the amount and limit together and requires advice before deciding", () => {
+    const quote = { method: "ADVICE", amountCents: 27000, ceilingCents: 30000 } as const;
+    const html = render(quote);
+    expect(html).toContain("€270.00 / €300.00");
+    expect(html).not.toContain('data-step="DECIDE"');
+    expect(render({ ...quote, advice: { A: "Trial only" } })).toContain('data-step="DECIDE"');
+  });
+
+  it("offers a one-step claim only to named volunteers", () => {
+    expect(render({ method: "SHIFT" })).not.toContain('data-step="CLAIM"');
+    const html = render({ method: "SHIFT" }, "en", "A");
+    expect(html).toContain('data-step="CLAIM"');
+    expect(html).toContain('data-step="PASS"');
+    expect(html).not.toContain('data-step="RELEASE"');
+    expect(html).toMatch(/<article[^>]+data-ready="false"/);
+    expect(html).toMatch(/<button[^>]+data-step="CLAIM"[^>]+disabled=""/);
+  });
+
+  it("carries the same opening through both page links while latest and detail links clear it", () => {
+    const through = "ec9c7f5a-184f-47c1-acd3-61b21e860d5f";
+    const html = render({}, "en", "lead", false, { page: 2, hasMore: true, through });
+    expect(html).toContain(`href="?page=1&amp;through=${through}"`);
+    expect(html).toContain(`href="?page=3&amp;through=${through}"`);
+    expect(html).toContain('href="?page=1"');
+    expect(html).toContain('href="?case=a"');
+    expect(pageQuery(2, through)).toBe(`?page=2&through=${through}`);
+  });
+
+  it("labels both disclosure sections and the UTC snapshot, including on native print", () => {
+    const ids = ["A", "B", "C", "D", "E", "F", "G"];
+    for (const locale of ["en", "es"] as const) {
+      const html = render({ eligibleIds: ids }, locale, "lead", false);
+      expect(html).toContain('data-handoff="participants"');
+      expect(html).toContain('data-handoff="history"');
+      expect(html).toContain('dateTime="2026-01-15T11:00:00.000Z"');
+      expect(html).toContain((locale === "en" ? en : es).practices.printNote);
+    }
+  });
+
+  it("expands large groups and collapsed history for every print, then restores the reader's view", () => {
+    const events = new EventTarget();
+    vi.stubGlobal("window", events);
+    const sections = [{ open: false }, { open: false }, { open: true }];
+    const cleanup = expandForPrint(() => sections);
+    events.dispatchEvent(new Event("beforeprint"));
+    expect(sections.map(s => s.open)).toEqual([true, true, true]);
+    events.dispatchEvent(new Event("afterprint"));
+    expect(sections.map(s => s.open)).toEqual([false, false, true]);
+    sections[0].open = true;
+    events.dispatchEvent(new Event("beforeprint"));
+    events.dispatchEvent(new Event("afterprint"));
+    expect(sections.map(s => s.open)).toEqual([true, false, true]);
+    cleanup();
+    events.dispatchEvent(new Event("beforeprint"));
+    expect(sections[1].open).toBe(false);
+  });
+});
+
+describe("practice snapshot verification", () => {
+  const url = "/api/workspaces/sample/practices?case=a";
+  const board = exampleBoard({ method: "SHIFT", phase: "ACTIVE", ownerId: "A" });
+  const now = "2026-01-15T11:00:24.000Z";
+  const signal = new AbortController().signal;
+
+  it("uses an uncached read and the new server time only for an unchanged handoff", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ ...board, now }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await verifySnapshot(board, url, signal)).toBe(now);
+    expect(fetch).toHaveBeenCalledWith(url, { cache: "no-store", signal });
+  });
+
+  it("requires a new view after a stop, expiry, lost eligibility, changed viewer, or missing record", async () => {
+    const record = board.items[0];
+    for (const change of [
+      { items: [{ ...record, version: 3, state: { ...record.state, phase: "STOPPED" } }] },
+      { items: [{ ...record, state: { ...record.state, phase: "EXPIRED" } }] },
+      { items: [{ ...record, activeIds: ["lead"] }] },
+      { memberId: "A" }, { isAdmin: true }, { members: [] }, { items: [] }, { now: "invalid" },
+    ]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...board, now, ...change })));
+      expect(await verifySnapshot(board, url, signal)).toBeNull();
+    }
+  });
+
+  it("cannot certify a snapshot after loss of access, unreadable data or a network failure", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(board, { status: 403 }))
+      .mockResolvedValueOnce(new Response("bad data"))
+      .mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetch);
+    for (let i = 0; i < 3; i++) expect(await verifySnapshot(board, url, signal)).toBeNull();
+  });
+});

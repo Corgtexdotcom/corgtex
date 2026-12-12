@@ -141,6 +141,7 @@ export default async function ActionsPage({
   const actor = await requirePageActor();
   const preferenceUserId = actor.kind === "user" ? actor.user.id : null;
   const t = await getTranslations("actions");
+  const practices = process.env.CORGTEX_PRACTICES === "1" ? await getTranslations("practices") : null;
   const tCommon = await getTranslations("common");
   const tWork = await getTranslations("workItems");
   const membership = await requireWorkspaceMembership({ actor, workspaceId });
@@ -939,8 +940,13 @@ export default async function ActionsPage({
       <WorkspacePageHeader
         title={t("pageTitle")}
         description={t("pageDescription")}
-        meta={process.env.CORGTEX_COMMITMENTS === "1" && !isDemo && currentMemberId && activeHumanMemberIds.has(currentMemberId) ? (
-          <a className="nr-link" href={`/workspaces/${workspaceId}/actions/commitments`}>{t("commitments")}</a>
+        meta={(process.env.CORGTEX_COMMITMENTS === "1" || practices) && !isDemo && currentMemberId && activeHumanMemberIds.has(currentMemberId) ? (
+          <div className="actions-inline">
+            {process.env.CORGTEX_COMMITMENTS === "1" && (
+              <a className="nr-link" href={`/workspaces/${workspaceId}/actions/commitments`}>{t("commitments")}</a>
+            )}
+            {practices && <a className="nr-link" href={`/workspaces/${workspaceId}/practices`}>{practices("title")}</a>}
+          </div>
         ) : undefined}
       />
 

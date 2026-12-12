@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { closeRedisClient, env, prisma, logger } from "@corgtex/shared";
 import { captureErrorTelemetry } from "@corgtex/shared/telemetry-node";
 import { resolveNodeReleaseMetadata } from "@corgtex/shared/release-metadata-node";
-import { finalizeExpiredApprovalFlows } from "@corgtex/domain";
+import { finalizeExpiredApprovalFlows, finalizeExpiredPractices } from "@corgtex/domain";
 import { dispatchPendingEvents, renderWorkflowJobMetrics, runPendingJobs, scheduleDailyJobs, schedulePeriodicJobs, scheduleDripCampaigns } from "@corgtex/workflows";
 import * as Sentry from "@sentry/node";
 import { getNextPollIntervalMs, getWorkerPollOutcome, type WorkerPollOutcome } from "./polling";
@@ -76,7 +76,8 @@ function log(level: "info" | "warn" | "error", data: Record<string, unknown>) {
 
 const operations: WorkerOperations = {
   finalize: async () => {
-    if (executionMode !== "scheduler-once" || schedulerCadenceMinutes === 1) return finalizeExpiredApprovalFlows();
+    const expired = process.env.CORGTEX_PRACTICES === "1" ? await finalizeExpiredPractices() : 0;
+    if (executionMode !== "scheduler-once" || schedulerCadenceMinutes === 1) return expired + await finalizeExpiredApprovalFlows();
     const deadline = Date.now() + 30_000;
     let total = 0;
     for (let batch = 0; batch < 5; batch += 1) {
@@ -88,7 +89,7 @@ const operations: WorkerOperations = {
         break;
       }
     }
-    return total;
+    return total + expired;
   },
   dispatch: () => dispatchPendingEvents(workerId, EVENT_BATCH_SIZE),
   process: () => runPendingJobs(workerId, JOB_BATCH_SIZE, JOB_CONCURRENCY),

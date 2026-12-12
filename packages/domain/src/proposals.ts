@@ -403,6 +403,8 @@ export type ListProposalsOptions = {
   memberId?: string | null;
   memberIds?: string[] | null;
   status?: ProposalStatus;
+  /** Count the readable inventory after circle/member filters, then page the selected statuses. */
+  board?: { statuses?: readonly (ProposalStatus | "ARCHIVED")[]; columnLimit?: number };
   archiveFilter?: ArchiveFilter;
   sort?: WorkItemSort;
 };
@@ -493,6 +495,12 @@ export async function listProposals(actor: AppActor, workspaceId: string, opts?:
     const skip = opts?.skip ?? 0;
     invariant(Number.isInteger(take) && take >= 0 && take <= 5000 && Number.isInteger(skip) && skip >= 0,
       400, "INVALID_INPUT", "Proposal pagination is invalid.");
+    const board = opts?.board;
+    const columnLimit = board?.columnLimit;
+    invariant(columnLimit === undefined || (Number.isInteger(columnLimit) && columnLimit > 0
+      && take >= 4 * columnLimit && skip === 0 && !board?.statuses?.length),
+    400, "INVALID_INPUT", "Each proposal column needs an independent window.");
+    const statusCounts = { DRAFT: 0, OPEN: 0, RESOLVED: 0, ARCHIVED: 0, ALL: 0 };
     const membership = await requireWorkspaceMembership({ actor, workspaceId, tx: db });
     const where: Prisma.ProposalWhereInput = {
       workspaceId,
@@ -519,6 +527,14 @@ export async function listProposals(actor: AppActor, workspaceId: string, opts?:
     const actionMemberFilter:Prisma.ActionWhereInput={OR:[{assigneeMemberId:{in:[...memberSet]}},{authorUserId:{in:[...authorUsers]}}]};
     const tensionMemberFilter:Prisma.TensionWhereInput={OR:[{assigneeMemberId:{in:[...memberSet]}},{raisedByMemberId:{in:[...memberSet]}},{authorUserId:{in:[...authorUsers]}}]};
     const page=await readableWorkItemPage<import("@prisma/client").Proposal>({actor,workspaceId,release,kind:"Proposal",take,skip,
+      includeInResult: board ? row => {
+        // Count only admitted rows, including off-page records in the same release proof.
+        const status = row.archivedAt ? "ARCHIVED" : row.status;
+        statusCounts[status]++;
+        statusCounts.ALL++;
+        if (columnLimit !== undefined) return statusCounts[status] <= columnLimit;
+        return !board.statuses?.length || board.statuses.includes(status);
+      } : undefined,
       load:after=>db.proposal.findMany({where:after?{AND:[where,workItemAfter(after,opts?.sort)]}:where,
         orderBy:workItemOrderBy(opts?.sort),take:100}),
       admit:async candidate=>{
@@ -576,7 +592,8 @@ export async function listProposals(actor: AppActor, workspaceId: string, opts?:
     const window = await loadProposalRelationWindow(actor, workspaceId, selected.map(row => row.id), membership, release);
     const items=await Promise.all(selected.map(proposal=>readableProposalRelations(actor,workspaceId,proposal,membership,release,window)));
     invariant(items.length === page.items.length,409,"SOURCE_CHANGED","Selected proposals changed within collection.");
-    return {items,total:page.total,take,skip};
+    return { items, total: columnLimit === undefined ? page.total : statusCounts.ALL, take, skip,
+      ...(board && { statusCounts }) };
   }, "Proposal");
 }
 

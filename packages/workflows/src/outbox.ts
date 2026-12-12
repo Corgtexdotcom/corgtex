@@ -49,6 +49,7 @@ import {
   createRoleOnboardingIntro,
   runEnterpriseAppHealthCheckJob,
   createNotificationIntent,
+  adviceReminderDedupeKey,
   deliverNotificationDelivery,
   NOTIFICATION_DELIVERY_JOB_TYPE,
   resolveAdviceRequestRecipientUsers,
@@ -406,6 +407,17 @@ async function createAdviceNotificationsForEvent(tx: Prisma.TransactionClient, e
     if (captured.authorUserId) excludeUserIds.add(captured.authorUserId);
   } else excludeUserIds.add(captured.requestedByUserId);
 
+  let dedupeKey: string | undefined;
+  if (event.type === "advice.reminder_due" && captured.reminderAt) {
+    // The same scheduled job can be reclaimed and emit more than one event.
+    dedupeKey = adviceReminderDedupeKey(adviceRequestId, captured.reminderAt);
+    const replies = await tx.deliberationEntry.findMany({
+      where: { workspaceId: event.workspaceId, adviceRequestId },
+      select: { authorUserId: true }, distinct: ["authorUserId"],
+    });
+    for (const reply of replies) excludeUserIds.add(reply.authorUserId);
+  }
+
   const targets = event.type === "advice.reply_posted"
     ? await resolveAdviceRequestRequesterUsers(tx, {
       workspaceId: event.workspaceId,
@@ -425,6 +437,7 @@ async function createAdviceNotificationsForEvent(tx: Prisma.TransactionClient, e
   const notification = deriveAdviceNotificationContent({ type: event.type, payload: captured });
   await createNotificationIntent(tx, {
     workspaceId: event.workspaceId,
+    dedupeKey,
     lineageActor: captured.lineageActor, lineageRoots: captured.lineageRoots,
     type: event.type,
     recipientUserIds: targets.map((target) => target.userId),
@@ -817,7 +830,7 @@ async function handleJob(job: ClaimedJob, workerId: string, sqlLease?: ReturnTyp
     if (!deliveryId) {
       throw new Error("Notification delivery job is missing deliveryId.");
     }
-    await deliverNotificationDelivery(deliveryId);
+    await deliverNotificationDelivery(deliveryId, job.workspaceId);
     return;
   }
 

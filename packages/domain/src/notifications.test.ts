@@ -158,7 +158,10 @@ describe("notifications domain", () => {
       externalUserId: "U1",
     });
     sendSlackMessageMock.mockReset().mockResolvedValue({ ts: "1714320000.000100" });
-    prismaMock.notificationPreference.findMany.mockResolvedValue([]);
+    // Delivery fixtures have opted into both channels. Producer fixtures
+    // start without preferences unless the test supplies them explicitly.
+    prismaMock.notificationPreference.findMany.mockReset().mockImplementation(async ({ where }) =>
+      where.userId === "user-1" ? [{ userId: "user-1", notifType: "*", channel: "ALL" }] : []);
     prismaMock.member.findMany.mockResolvedValue([
       { userId: "user-1", user: { email: "user-1@example.com" } },
       { userId: "user-2", user: { email: "user-2@example.com" } },
@@ -597,11 +600,85 @@ describe("notifications domain", () => {
     await expect(countUnreadNotifications(actor, "workspace-1")).resolves.toBe(2);
   });
 
+  function queueDelivery(channel: string) {
+    prismaMock.notificationDelivery.findUnique.mockResolvedValue({
+      id: "delivery-1", notificationId: "notification-1", workspaceId: "workspace-1", userId: "user-1",
+      channel, status: "PENDING", attempts: 0, user: { email: "user-1@example.com" },
+      notification: { id: "notification-1", type: "deliberation.mention", title: "Check in", bodyMd: null },
+    });
+  }
+
+  it.each(["EMAIL", "SLACK"])("honors an exact mute over a global opt-in before queued %s delivery", async channel => {
+    queueDelivery(channel);
+    prismaMock.notificationPreference.findMany.mockResolvedValue([
+      { userId: "user-1", notifType: "*", channel: "ALL" },
+      { userId: "user-1", notifType: "deliberation.mention", channel: "OFF" },
+    ]);
+    const { deliverNotificationDelivery } = await import("./notifications");
+    await expect(deliverNotificationDelivery("delivery-1")).resolves.toEqual({ status: "SKIPPED" });
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(resolveSlackNotificationRecipientMock).not.toHaveBeenCalled();
+    expect(prismaMock.notificationDelivery.upsert).not.toHaveBeenCalled();
+  });
+
+  it.each(["EMAIL", "SLACK"])("stops a %s provider retry after preferences revert to in-app only", async channel => {
+    queueDelivery(channel);
+    let attempts = 0;
+    const retry = async (controls: import("./communication").SlackAttemptControls) => {
+      await controls.authorizeAttempt({ signal: controls.signal });
+      attempts++;
+      prismaMock.notificationPreference.findMany.mockResolvedValue([]);
+      await controls.authorizeAttempt({ signal: controls.signal });
+      attempts++;
+    };
+    sendEmailMock.mockImplementation(async (_email, controls) => retry(controls));
+    sendSlackMessageMock.mockImplementation(async (_id, _target, _blocks, _token, controls) => retry(controls));
+    const { deliverNotificationDelivery } = await import("./notifications");
+    await expect(deliverNotificationDelivery("delivery-1")).resolves.toEqual({ status: "SKIPPED" });
+    expect(attempts).toBe(1);
+    expect(prismaMock.notificationDelivery.upsert).not.toHaveBeenCalled();
+    expect(prismaMock.notificationDelivery.update).toHaveBeenCalledWith({
+      where: { id: "delivery-1" }, data: expect.objectContaining({ status: "SKIPPED" }),
+    });
+  });
+
+  it("does not turn a missing Slack identity into unsolicited email", async () => {
+    queueDelivery("SLACK");
+    prismaMock.notificationPreference.findMany.mockResolvedValue([{ userId: "user-1", notifType: "*", channel: "SLACK" }]);
+    resolveSlackNotificationRecipientMock.mockResolvedValue(null);
+    const { deliverNotificationDelivery } = await import("./notifications");
+    await expect(deliverNotificationDelivery("delivery-1")).resolves.toEqual({ status: "SKIPPED" });
+    expect(resolveSlackNotificationRecipientMock).toHaveBeenCalledOnce();
+    expect(prismaMock.notificationDelivery.upsert).not.toHaveBeenCalled();
+  });
+
+  it("leaves a delivery retryable when preferences are temporarily unavailable", async () => {
+    queueDelivery("EMAIL");
+    const failure = new Error("Synthetic read outage");
+    prismaMock.notificationPreference.findMany.mockRejectedValueOnce(failure);
+    const { deliverNotificationDelivery } = await import("./notifications");
+    await expect(deliverNotificationDelivery("delivery-1")).rejects.toBe(failure);
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(prismaMock.notificationDelivery.update).not.toHaveBeenCalled();
+    await expect(deliverNotificationDelivery("delivery-1")).resolves.toEqual({ status: "SENT" });
+  });
+
+  it("reuses the provider key after an interrupted email acknowledgement", async () => {
+    queueDelivery("EMAIL");
+    sendEmailMock.mockRejectedValueOnce(new Error("Lost acknowledgement"));
+    const { deliverNotificationDelivery } = await import("./notifications");
+    await expect(deliverNotificationDelivery("delivery-1")).rejects.toThrow("Lost acknowledgement");
+    await expect(deliverNotificationDelivery("delivery-1")).resolves.toEqual({ status: "SENT" });
+    expect(sendEmailMock.mock.calls.map(([email]) => email.idempotencyKey)).toEqual([
+      "notification-delivery:delivery-1", "notification-delivery:delivery-1",
+    ]);
+  });
+
   it.each(["EMAIL", "SLACK"])("withholds queued %s content after recipient revocation", async (channel) => {
     prismaMock.notificationDelivery.findUnique.mockResolvedValue({
       id: "delivery-1", notificationId: "notification-1", workspaceId: "workspace-1", userId: "user-1",
       channel, status: "PENDING", attempts: 0, user: { email: "old@example.com" },
-      notification: { id: "notification-1", title: "Restricted", bodyMd: "Restricted" },
+      notification: { id: "notification-1", type: "deliberation.mention", title: "Restricted", bodyMd: "Restricted" },
     });
     prismaMock.user.findFirst.mockResolvedValue(null);
     const { deliverNotificationDelivery } = await import("./notifications");
@@ -614,7 +691,7 @@ describe("notifications domain", () => {
     prismaMock.notificationDelivery.findUnique.mockResolvedValue({
       id: "delivery-1", notificationId: "notification-1", workspaceId: "workspace-1", userId: "user-1",
       channel, status: "PENDING", attempts: 0, user: { email: "user-1@example.com" },
-      notification: { id: "notification-1", title: "Restricted", bodyMd: "Restricted" },
+      notification: { id: "notification-1", type: "deliberation.mention", title: "Restricted", bodyMd: "Restricted" },
     });
     lineageMocks.readable.mockResolvedValueOnce(new Set(["notification-1"])).mockResolvedValue(new Set());
     const { deliverNotificationDelivery } = await import("./notifications");
@@ -649,7 +726,7 @@ describe("notifications domain", () => {
     prismaMock.notificationDelivery.findUnique.mockResolvedValue({
       id: "delivery-1", notificationId: "notification-1", workspaceId: "workspace-1", userId: "user-1",
       channel: "SLACK", status: "PENDING", attempts: 0, user: { email: "user-1@example.com" },
-      notification: { id: "notification-1", title: "Denied", bodyMd: null },
+      notification: { id: "notification-1", type: "deliberation.mention", title: "Denied", bodyMd: null },
     });
     lineageMocks.readable.mockRejectedValueOnce(new AppError(403, code, "Synthetic denied source"));
     const { deliverNotificationDelivery } = await import("./notifications");
@@ -875,7 +952,7 @@ describe("notifications domain", () => {
 
   it("does not swallow a notification attempt proof failure or queue fallback after an adapter restores authority", async () => {
     prismaMock.notificationDelivery.findUnique.mockResolvedValue({ id: "delivery-1", notificationId: "notification-1", workspaceId: "workspace-1", userId: "user-1",
-      channel: "SLACK", status: "PENDING", attempts: 0, user: { email: "user-1@example.com" }, notification: { id: "notification-1", title: "Private", bodyMd: null } });
+      channel: "SLACK", status: "PENDING", attempts: 0, user: { email: "user-1@example.com" }, notification: { id: "notification-1", type: "deliberation.mention", title: "Private", bodyMd: null } });
     const failure = new Error("Temporary proof backend unavailable"); let rejected = false;
     sendSlackMessageMock.mockImplementation(async (_installation, _target, _blocks, _token, controls) => {
       lineageMocks.release.mockRejectedValueOnce(failure);

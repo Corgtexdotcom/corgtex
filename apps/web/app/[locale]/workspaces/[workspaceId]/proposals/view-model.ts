@@ -9,6 +9,16 @@ export type ProposalStatusSearch = {
   statusQuery: ProposalStatusQuery;
 };
 
+export function proposalWindow(view: "list" | "table" | "kanban", statuses: ProposalColumnStatus[], value: string | string[] | undefined) {
+  const columnLimit = 10;
+  const take = 25;
+  const raw = Array.isArray(value) ? value[0] : value;
+  const page = raw && /^[1-9]\d{0,3}$/.test(raw) ? Number(raw) : 1;
+  return view === "kanban"
+    ? { take: columnLimit * PROPOSAL_COLUMN_STATUSES.length, skip: 0, board: { columnLimit } }
+    : { take, skip: (page - 1) * take, board: { statuses } };
+}
+
 function proposalStatusValues(value: string | string[] | undefined) {
   const values = Array.isArray(value) ? value : value ? [value] : [];
   const seen = new Set<ProposalStatusFilter>();

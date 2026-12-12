@@ -46,12 +46,14 @@ type Organization = {
   owner: Participant;
   partner: Participant;
   observer: Participant;
+  admin: Participant;
+  people: Participant[];
 };
 
 const given = "Ari Bee Cleo Dara Eli Finn Gia Hugo Indigo Juno Kai Liv Mika Noa Oren Paz Quinn Ria Sam Teo Una Vivi Wren Xavi Yara".split(" ");
 const family = "Alder Birch Cove Dune Elm Fox Glen Heath Isle Jade Kestrel Lake Moss North Oak Park Quill Reed Sage Thorn Vale West York Zephyr Ash Brook Clay Dawn Fern Grove Hill Lark".split(" ");
 
-function checkTarget() {
+export function checkCommitmentFixtureTarget() {
   const value = process.env.DATABASE_URL;
   const error = new Error("Commitment fixtures require NODE_ENV=test and an explicit local corgtex_test database.");
   if (process.env.NODE_ENV !== "test" || !value || !URL.canParse(value)) throw error;
@@ -69,7 +71,7 @@ function checkTarget() {
 
 /** Insert a new isolated cohort atomically. No logins, invitations, external jobs or cleanup. */
 export async function seedCommitmentOrganizations(only?: Profile["profile"][]): Promise<Organization[]> {
-  checkTarget();
+  checkCommitmentFixtureTarget();
   return prisma.$transaction(async tx => {
     const [db] = await tx.$queryRaw<{ allowed: boolean }[]>`
       SELECT current_database() = 'corgtex_test' AND current_schema() = 'public' AS allowed`;
@@ -121,7 +123,7 @@ export async function seedCommitmentOrganizations(only?: Profile["profile"][]): 
         memberId, roleId: roleIds[index % teamCount],
       })) });
       // Round-robin assignment makes the next team-one member a nonparticipant.
-      result.push({ workspaceId, profile, size, teamCount, owner, partner: people[1], observer: people[teamCount] });
+      result.push({ workspaceId, profile, size, teamCount, owner, partner: people[1], observer: people[teamCount], admin: people[size - 1], people });
     }
     return result;
   }, { timeout: 60_000 });

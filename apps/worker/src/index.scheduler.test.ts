@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  finalize: vi.fn(), dispatch: vi.fn(), process: vi.fn(), daily: vi.fn(), periodic: vi.fn(), drip: vi.fn(),
+  finalize: vi.fn(), expirePractices: vi.fn(), dispatch: vi.fn(), process: vi.fn(), daily: vi.fn(), periodic: vi.fn(), drip: vi.fn(),
   disconnect: vi.fn(), closeRedis: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   releaseMetadata: {
     version: "main-aaaaaaaaaaaa", imageTag: "sha-" + "a".repeat(40),
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@corgtex/shared", () => ({ env: { DATABASE_URL: "postgresql://localhost/synthetic" }, prisma: { $disconnect: mocks.disconnect }, closeRedisClient: mocks.closeRedis, logger: mocks.logger }));
 vi.mock("@corgtex/shared/telemetry-node", () => ({ captureErrorTelemetry: vi.fn() }));
 vi.mock("@corgtex/shared/release-metadata-node", () => ({ resolveNodeReleaseMetadata: () => mocks.releaseMetadata }));
-vi.mock("@corgtex/domain", () => ({ finalizeExpiredApprovalFlows: mocks.finalize }));
+vi.mock("@corgtex/domain", () => ({ finalizeExpiredApprovalFlows: mocks.finalize, finalizeExpiredPractices: mocks.expirePractices }));
 vi.mock("@corgtex/workflows", () => ({ dispatchPendingEvents: mocks.dispatch, runPendingJobs: mocks.process, scheduleDailyJobs: mocks.daily, schedulePeriodicJobs: mocks.periodic, scheduleDripCampaigns: mocks.drip, renderWorkflowJobMetrics: vi.fn() }));
 vi.mock("@sentry/node", () => ({ init: vi.fn(), captureException: vi.fn() }));
 vi.mock("node:http", () => ({ createServer: mocks.createServer }));
@@ -28,6 +28,8 @@ let previousExitCode: typeof process.exitCode;
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
+  vi.stubEnv("CORGTEX_PRACTICES", undefined);
+  mocks.expirePractices.mockResolvedValue(0);
   for (const operation of [mocks.finalize, mocks.dispatch, mocks.process, mocks.daily, mocks.periodic, mocks.drip]) operation.mockResolvedValue(0);
   mocks.acquire.mockResolvedValue(true);
   mocks.release.mockResolvedValue(undefined);
@@ -56,6 +58,16 @@ afterEach(() => {
 });
 
 describe("worker entrypoint modes", () => {
+  it("includes practice expiry receipts in the scheduler count when enabled", async () => {
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    mocks.expirePractices.mockResolvedValueOnce(2);
+    mocks.finalize.mockResolvedValueOnce(3);
+    await import("./index");
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+    expect(mocks.expirePractices).toHaveBeenCalledOnce();
+    const receipt = mocks.logger.info.mock.calls.map(([entry]) => JSON.parse(entry)).find(entry => entry.event === "scheduler_complete");
+    expect(receipt.counts.finalized).toBe(5);
+  });
   it("reports queue-only mode in both health and readiness", async () => {
     vi.stubEnv("WORKER_EXECUTION_MODE", "queue-only");
     let handler!: (request: { url: string }, response: { writeHead: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) => void;
@@ -78,6 +90,7 @@ describe("worker entrypoint modes", () => {
   it("exits successfully after one scheduling cycle without health server, poller or queue consumption", async () => {
     await import("./index");
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+    expect(mocks.expirePractices).not.toHaveBeenCalled();
     const receipt = mocks.logger.info.mock.calls.map(([entry]) => JSON.parse(entry)).find((entry) => entry.event === "scheduler_complete");
     expect(receipt).toMatchObject({ executionMode: "scheduler-once", proofNonce: null, skipped: false, release: { gitSha: "a".repeat(40), evidence: "baked" }, counts: { finalized: 0, dispatched: 0, processed: 0, scheduled: 0, scheduledPeriodic: 0, scheduledDrip: 0 } });
     expect(mocks.createServer).not.toHaveBeenCalled();

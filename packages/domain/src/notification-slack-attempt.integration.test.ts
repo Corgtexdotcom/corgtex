@@ -40,6 +40,7 @@ async function fixture(channel: "SLACK" | "EMAIL" = "SLACK") {
   await prisma.$transaction(tx => recordArtifactInputLineage({ tx, actor, workspaceId: workspace.id,
     artifact: { kind: "Notification", id: notification.id }, content: notification, origin: "DERIVED",
     inputs: [{ kind: "BrainSource", id: source.id }] }));
+  await prisma.notificationPreference.create({ data: { userId: user.id, notifType: notification.type, channel } });
   const delivery = await prisma.notificationDelivery.create({ data: { workspaceId: workspace.id,
     notificationId: notification.id, userId: user.id, channel } });
   const installation = await prisma.communicationInstallation.create({ data: {

@@ -394,11 +394,23 @@ describe("advice requests", () => {
       where: expect.objectContaining({
         roleAssignments: expect.objectContaining({
           some: expect.objectContaining({
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
             role: expect.objectContaining({ circleId: "circle-1" }),
           }),
         }),
       }),
     }));
+  });
+
+  it("withholds overdue reminder jobs after the deadline", async () => {
+    tx.adviceRequest.findUnique.mockResolvedValueOnce({
+      id: "request-1", workspaceId: "workspace-1", status: "ACTIVE",
+      reminderAt: new Date(Date.now() - 60_000), deadlineAt: new Date(Date.now() - 1),
+    });
+    const { runAdviceRequestReminderJob } = await import("./advice-requests");
+    await expect(runAdviceRequestReminderJob({ workspaceId: "workspace-1", adviceRequestId: "request-1" }))
+      .resolves.toEqual({ skipped: true, reason: "expired" });
+    expect(tx.event.create).not.toHaveBeenCalled();
   });
 
   it("emits a reminder event when a scheduled request is due", async () => {
