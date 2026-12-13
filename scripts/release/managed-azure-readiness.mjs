@@ -38,10 +38,19 @@ function block(code) {
   throw new Blocker(knownCode(code));
 }
 
-// Baseline verification needs the rejection reason without a second Ops request.
-export function bootstrapFailure(status, errorCode) {
+// Only an explicit Selfserve recovery block warrants a second, read-only lookup.
+// Even a valid expired lease cannot authorize a retry or clear the original failure.
+export async function bootstrapFailure(status, errorCode, input, env, fetchImpl = fetch) {
   const code = [401, 403].includes(status) ? "CONTROL_PLANE_PERMISSION_DENIED" : knownCode(errorCode);
-  return `Managed release target lookup failed. ${code} ${actions[code]}`;
+  const failure = `Managed release target lookup failed. ${code} ${actions[code]}`;
+  if (code !== "MANAGED_RELEASE_RECOVERY_REQUIRED" || input?.deploymentId !== SELFSERVE_RELEASE_HOST_ID
+    || input.workloadClass !== "ACTIVE_CLIENT_PRIMARY" || typeof input.acrName !== "string"
+    || input.acrServer !== `${input.acrName}.azurecr.io`) return failure;
+  const detail = await recoveryDetail({
+    CONTROL_PLANE_URL: env.CONTROL_PLANE_URL, CONTROL_PLANE_AGENT_API_KEY: env.CONTROL_PLANE_AGENT_API_KEY,
+    RELEASE_INPUT_DEPLOYMENT_ID: input.deploymentId, MANAGED_AZURE_ACR_NAME: input.acrName,
+  }, fetchImpl);
+  return `${failure} ${detail || "Recovery status unverified."}`;
 }
 
 async function call(env, fetchImpl, name, args) {
@@ -126,10 +135,11 @@ async function recoveryDetail(env, fetchImpl) {
     const input = targetInput(env);
     const status = await call(env, fetchImpl, "managed_release_lease", { ...input, operation: "get_recovery" });
     if (status?.deploymentId === input.deploymentId && status.rollbackRecorded === true
+      && status.target?.acrName === input.acrName && status.target.acrServer === input.acrServer
       && ["MUTATING", "RECOVERY_REQUIRED"].includes(status.phase)
       && Number.isSafeInteger(status.fence) && status.fence > 0
       && typeof status.expiresAt === "string" && Number.isFinite(Date.parse(status.expiresAt))) {
-      return `Phase ${status.phase}, fence ${status.fence}, lease expiry ${new Date(status.expiresAt).toISOString()}.`;
+      return `Phase ${status.phase}, fence ${status.fence}, lease expiry ${new Date(status.expiresAt).toISOString()}. Rollback record present.`;
     }
   } catch {
     // A rejected get_recovery is not evidence of a lease (or of its absence).
