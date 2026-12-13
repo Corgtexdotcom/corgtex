@@ -39,6 +39,16 @@ NODE_ENV=test node_modules/.bin/tsx scripts/practices-organizations.ts
 
 Each run adds six fictional workspaces with 785 total member records in 31 circles. The checks use the actual Today and Team read paths. The studio declines a counteroffer. The startup needs advice on a one-time purchase. A trained volunteer leaves the factory roster. A cooperative revises a trial after an objection and reaches its deadline. A club volunteer passes and another releases a shift. In a federation, the sixth delegate blocks a decision after five yes votes. The script prints each profile, member count, circle count and outcome. A failed assertion exits unsuccessfully. The members are seeded records. This is a correctness exercise with sequential reads.
 
+At ten checkpoints the script compares **Find a practice** with the original board for a participant and an uninvolved member. It checks match counts, current status, the source record and the personal prompt. The consultancy has only a private offer. A search for its proposed day must return zero matches for both readers.
+
+To test a larger archive on the same isolated database, run the next command.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-archive.ts
+```
+
+This creates a separate cooperative with 500 members. Two shifts are recorded through the domain and 498 are copied into test data. Two readers search all 500 records and compare three pages of 25 total matches. They repeat the search after the claimant loses access. The times include both readers and six domain queries per round. They exclude the browser and network. The membership change happens between rounds.
+
 ## Start or reset
 
 Wait until Next.js reports ready. The first visit may take time to compile. Run the following command in the same terminal.
@@ -98,6 +108,22 @@ NODE_ENV=test node_modules/.bin/tsx scripts/practices-demo.ts --built --member-d
 Drop `--measure` to skip timings. Omit `--built` on a development server. This walkthrough opens a private proposal by keyboard, checks access as two outsiders to the conversation and accepts the counteroffer. It verifies that an older Team page refuses to print until refreshed. On a phone, a volunteer passes and then reconsiders. Another member verifies coverage. Finally the script checks that the application rejects a stale download and exports a single authorized record in English JSON and Spanish text. Screen captures, two PDFs, both exports and optional timings go to `.artifacts/member-day`. Timing waits for both open Actions and the blocked ballot on a hydrated page plus one animation frame.
 
 The server flag `CORGTEX_MEMBER_HOME=1` enables Today and Team for eligible members who can read Actions. Restart with it unset to restore the original navigation. The existing Actions page, work records and direct links to enabled practices and commitments remain available. Team is specific to the viewer's permissions. Print only for an appropriate audience. A printout shows the current page and can go stale. Private negotiations are excluded from Team. Downloaded records may contain sensitive free text and no longer have live access controls.
+
+## Verify practice search and changes in membership
+
+Choose **Find a practice** on Today, Team or How we work. The search covers the current title, terms, source and fallback of each practice, including ended cases. It matches all the words you supply without requiring the same capitalization or accents. Search results do not draw on earlier drafts, participant names, private commitments or replies. Open a record to check the original evidence.
+
+The opt-in search requires both `CORGTEX_MEMBER_HOME=1` and `CORGTEX_PRACTICES=1`. The application checks a direct member’s access to Actions and refreshes on focus and at a matching deadline. Searches are submitted as JSON to keep words out of URLs. A failed read hides the results until a successful retry. The ordering confers no precedence. If active records appear to disagree, compare their sources and ask the leads to resolve the difference.
+
+Run this separate test with the optimized studio. Omit `--built` for a development build. It creates a fresh synthetic workspace and changes membership only there.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-demo.ts --built --find
+```
+
+The test checks an expired collection trial, the budget and ballot rules, two overlapping assignments, a Spanish phone view, a failed refresh, revoked access and the transition back to a fallback. It also closes a paused counteroffer and confirms that rejoining does not create work. An unclosed offer can resume when both participants return. The captures are under `.artifacts/finder`.
+
+When a profile has no display name, the new pages link to the existing user settings. Choose a name and save it before returning to the page. The script exercises this step on a fictional account. Existing eligibility rules for Actions and approvals stay in effect.
 
 ## Verify a restored copy
 

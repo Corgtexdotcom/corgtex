@@ -63,7 +63,7 @@ async function checkParticipants(
     ORDER BY m.id FOR SHARE OF m, u`;
   invariant(locked.length === ids.length && await tx.member.count({
     where: { ...eligible(workspaceId), id: { in: ids } },
-  }) === ids.length, 403, "FORBIDDEN", "Both participants must be active human members.");
+  }) === ids.length, 403, "FORBIDDEN", "Active human membership is required.");
 }
 
 const pageSize = 50;
@@ -177,7 +177,12 @@ export async function submitCommitment(actor: AppActor, input: CommitmentCommand
       return summary(prior);
     }
     const proposal = await proposedTerms(tx, actorMemberId, data);
-    await checkParticipants(tx, workspaceId, viewer, [proposal.ownerMemberId, proposal.partnerMemberId]);
+    // Closing a pending offer adds no terms or work. The latest sender may
+    // withdraw and the recipient may decline even if the peer is unavailable.
+    // The thread lock and version check above still serialize either against acceptance.
+    const closing = kind === "WITHDRAW" || kind === "DECLINE";
+    await checkParticipants(tx, workspaceId, viewer,
+      closing ? [actorMemberId] : [proposal.ownerMemberId, proposal.partnerMemberId]);
     // Only the mutually confirmed text becomes workspace-visible. Existing
     // Actions stay untouched. Creation, its outbox events and acceptance commit together.
     const action = kind === "ACCEPT" ? await createAction(actor, {

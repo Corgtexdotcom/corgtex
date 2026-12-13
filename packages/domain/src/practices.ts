@@ -7,6 +7,7 @@ import { z } from "zod";
 import { requireWorkspaceMembership } from "./auth";
 import { invariant } from "./errors";
 import { humanMemberIdentityWhere } from "./member-identity";
+import { indexRoster } from "./member-roster";
 import { effectivePractice, nextPractice } from "./practice-rules";
 import type { PracticeBoard, PracticeCommand, PracticeEvent, PracticeState } from "./practice-types";
 
@@ -80,7 +81,7 @@ async function participants(tx: Tx, workspaceId: string, ids?: string[]) {
       ...practiceMemberWhere(workspaceId),
       ...(ids && { id: { in: ids } }),
     },
-    select: { id: true, role: true, userId: true, practiceEpoch: true, user: { select: { displayName: true, email: true } } },
+    select: { id: true, role: true, userId: true, practiceEpoch: true, user: { select: { displayName: true } } },
     orderBy: [{ user: { displayName: "asc" } }, { id: "asc" }],
   });
 }
@@ -103,16 +104,7 @@ function activeIds(people: Pick<People[number], "id" | "practiceEpoch">[], epoch
 export { now as practiceNow, requireParticipant as requirePracticeParticipant, activeIds as practiceActiveIds };
 
 function displayNames(people: People) {
-  const counts = new Map<string, number>();
-  for (const { user } of people) {
-    const key = user.displayName?.trim().toLowerCase();
-    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return people.map(({ id, user }) => {
-    const label = user.displayName?.trim();
-    const duplicate = label && (counts.get(label.toLowerCase()) ?? 0) > 1;
-    return { id, name: duplicate ? `${label} (${user.email})` : label || user.email };
-  });
+  return Array.from(indexRoster(people).values(), ({ id, name }) => ({ id, name }));
 }
 
 export async function listPractices(

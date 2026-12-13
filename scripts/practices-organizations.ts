@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
-import { createAction, listPractices, submitCommitment, submitPractice, type PracticeStep } from "@corgtex/domain";
+import { createAction, listPractices, searchPractices, submitCommitment, submitPractice,
+  type PracticeSearchItem, type PracticeStep } from "@corgtex/domain";
 import { runWithPracticeClock } from "../packages/domain/src/practices";
 import { checkCommitmentFixtureTarget, seedCommitmentOrganizations } from "../packages/domain/src/testing/commitment-fixtures";
 import { readMemberDay } from "../apps/web/lib/member-day";
@@ -30,6 +31,31 @@ async function exercise(group: Organization) {
     assert.equal(rows[0]?.signal ?? null, expected, profile + " · expected " + expected + " on " + view);
     assert.doesNotMatch(JSON.stringify(rows), /@example\.test|requestId|eligibleIds/);
   };
+  // Some fixtures give the usual observer a seat. Use a member outside the
+  // decision for comparison. Each studio has one matching practice or none.
+  type Signal = PracticeSearchItem["signal"];
+  const parity = async (query: string, participant: typeof owner, expected: Signal, visible: Signal = null) => {
+    for (const [who, hint] of [[participant, expected], [people[people.length - 2], visible]] as const) {
+      const board = await listPractices(who.actor, workspaceId);
+      const found = await searchPractices(who.actor, workspaceId, { query });
+      assert.equal(found.now, board.now);
+      assert.equal(board.items.length, version ? 1 : 0);
+      assert.equal(found.total, board.items.length);
+      assert.equal(found.hasMore, false);
+      assert.equal(found.activeTotal, board.items.filter(row => row.state.phase === "ACTIVE").length);
+      assert.deepEqual(found.items.map(row => row.caseId), board.items.map(row => row.caseId));
+      assert.doesNotMatch(JSON.stringify(found.items), /@example\.test|"(requestId|eligibleIds|decisions|advice|threadId)":/);
+      for (const hit of found.items) {
+        const [linked] = (await listPractices(who.actor, workspaceId, { caseId: hit.caseId })).items;
+        assert.equal(hit.version, linked.version);
+        assert.equal(hit.phase, linked.state.phase);
+        assert.equal(hit.applies, linked.state.phase === "ACTIVE" ? "TERMS" : "FALLBACK");
+        assert.equal(hit.terms, linked.state.terms);
+        assert.equal(hit.fallback, linked.state.fallback);
+        assert.equal(hit.signal, hint);
+      }
+    }
+  };
   switch (profile) {
     case "startup": {
       await record(admin, { ...open, method: "ADVICE", eligibleIds: [partner.memberId], ceilingCents: 30_000,
@@ -39,6 +65,7 @@ async function exercise(group: Organization) {
       await assert.rejects(record(owner, { ...quote, amountCents: 30_100 }), { code: "OUT_OF_SCOPE" });
       await record(owner, { ...quote, amountCents: 27_000 });
       await signal(partner, "ADVISE");
+      await parity("booking meeting", partner, "ADVISE");
       await signal(owner, null);
       await record(partner, { kind: "ADVISE", evidence: "Check export before cancelling" });
       await signal(owner, "DECIDE");
@@ -55,6 +82,7 @@ async function exercise(group: Organization) {
       const reply = { workspaceId, threadId };
       await submitCommitment(partner.actor, { ...reply, requestId: randomUUID(), expectedVersion: 1, kind: "COUNTER", terms: "Friday evening" });
       await signal(owner, "REPLY");
+      await parity("Friday", owner, null);
       await signal(admin, null, "team");
       await submitCommitment(owner.actor, { ...reply, requestId: randomUUID(), expectedVersion: 2, kind: "DECLINE" });
       await signal(partner, null);
@@ -75,13 +103,17 @@ async function exercise(group: Organization) {
       await signal(observer, "CLAIM");
       await record(observer, { kind: "CLAIM" });
       await signal(observer, "MINE");
+      await parity("training closed", observer, "MINE");
       await signal(partner, "COVERED", "team");
       if (factory) {
         await prisma.member.update({ where: { id: observer.memberId, workspaceId }, data: { isActive: false } });
+        await assert.rejects(searchPractices(observer.actor, workspaceId, { query: "packing" }), { status: 403 });
+        await parity("packing", partner, null);
         await signal(partner, "VACANT", "team");
         return "Claimant left, slot reopened";
       }
       await record(observer, { kind: "RELEASE" });
+      await parity("repair desk", observer, "CLAIM");
       await signal(partner, "VACANT", "team");
       return "Pass, volunteer and release kept distinct";
     }
@@ -100,7 +132,9 @@ async function exercise(group: Organization) {
       await signal(owner, "DECIDE");
       await record(owner, { kind: "DECIDE", evidence: "Try for four weeks" });
       await signal(admin, "ACTIVE", "team");
+      await parity("pickup 17:00", partner, null);
       await runWithPracticeClock(endsAt, async () => {
+        await parity("pickup 17:00", partner, null);
         await signal(admin, null, "team");
         const { state } = (await listPractices(admin.actor, workspaceId, { caseId })).items[0];
         assert.equal(state.phase, "EXPIRED");
@@ -118,9 +152,11 @@ async function exercise(group: Organization) {
       await signal(owner, null);
       const last = delegates[delegates.length - 1];
       await signal(last, "RESPOND");
+      await parity("trail signs", last, "RESPOND");
       await record(last, { kind: "RESPOND", choice: "BLOCK", evidence: "The final section needs tactile signs" });
       await signal(owner, "BLOCKED");
       await signal(admin, "BLOCKED", "team");
+      await parity("trail signs", last, "BLOCKED", "BLOCKED");
       return "Five yes votes, sixth delegate's block preserved";
     }
   }

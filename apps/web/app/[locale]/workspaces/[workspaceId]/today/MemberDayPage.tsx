@@ -4,6 +4,7 @@ import { AppError } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
+import { ProfileName } from "./ProfileName";
 
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
@@ -14,6 +15,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   if (process.env.CORGTEX_MEMBER_HOME !== "1") notFound();
   const { workspaceId } = await params;
   const actor = await requirePageActor();
+  if (actor.kind === "user" && !actor.user.isSupportAccount && actor.user.displayName === null) {
+    return <ProfileName workspaceId={workspaceId} />;
+  }
   const search = await searchParams;
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   try {

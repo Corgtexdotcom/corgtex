@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { guideFor, handoffFor } from "./guide";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight, ArrowRightLeft, Check, CircleHelp, Clock3, Coins, Eye, History, LockKeyhole,
@@ -12,11 +13,11 @@ import {
 } from "./simulation";
 
 const cases = [
-  { title: "Friday review", kind: "Peer commitment", icon: ArrowRightLeft, id: "PEER", as: "Bee" },
-  { title: "Repair desk", kind: "Volunteer shift", icon: UserRoundCheck, id: "SHIFT", as: "Bee" },
-  { title: "Team calendar", kind: "Spending advice", icon: Coins, id: "ADVICE", as: "Ari" },
-  { title: "Collection hours", kind: "Trial by consent", icon: MessageSquareText, id: "CONSENT", as: "Ari" },
-  { title: "Tool library", kind: "Council ballot", icon: Vote, id: "BALLOT", as: "Ari" },
+  { title: "Friday review", kind: "Peer commitment", icon: ArrowRightLeft, id: "PEER", as: "Bee", slug: "friday-review" },
+  { title: "Repair desk", kind: "Volunteer shift", icon: UserRoundCheck, id: "SHIFT", as: "Bee", slug: "repair-desk" },
+  { title: "Team calendar", kind: "Spending advice", icon: Coins, id: "ADVICE", as: "Ari", slug: "team-calendar" },
+  { title: "Collection hours", kind: "Trial by consent", icon: MessageSquareText, id: "CONSENT", as: "Ari", slug: "collection-hours" },
+  { title: "Tool library", kind: "Council ballot", icon: Vote, id: "BALLOT", as: "Ari", slug: "tool-library" },
 ] as const;
 
 function fresh() {
@@ -95,7 +96,7 @@ function PeerCase({ person, switchTo, peer, set }: Seat & { peer: Peer; set: (p:
               </div>
             </>}
           </>}
-          {!live && <p>Switch to Eli to check what someone outside this conversation can see.</p>}
+          {!live && <div className="buttons"><Switch to="Eli" switchTo={switchTo}/></div>}
         </>}
         {!privateView && <>
           <div className="kicker"><Eye/>Team view</div><h2>What can Eli count on?</h2>
@@ -269,30 +270,99 @@ function PracticeCase({ person, switchTo, practice, set }: Player) {
 }
 
 
+function route() {
+  return Math.max(0, cases.findIndex(c => location.hash === "#" + c.slug));
+}
+
+function Summary({ book, select, restart }: { book: ReturnType<typeof fresh>; select: (index: number) => void; restart: () => void }) {
+  return <div className="summary" data-week>
+    <div className="kicker"><Check/>All five cases complete</div>
+    <h2>Your team handoff</h2>
+    <p>Here’s what a colleague can rely on at the end of each exercise. Each case has its own clock. Revisit a decision to try another outcome.</p>
+    <ol>
+      {cases.map(({ id, title, icon: Icon }, i) => {
+        const entry = book[id];
+        return <li key={id}>
+          <h3><Icon/>{title}</h3>
+          <p>{handoffFor(entry)}</p>
+          {"state" in entry && <small>{entry.state.source}</small>}
+          <button className="plain" aria-label={"Revisit " + title} onClick={() => select(i)}>Revisit<ArrowRight/></button>
+        </li>;
+      })}
+    </ol>
+    <div className="buttons">
+      <button className="main" onClick={() => window.print()}><Printer/>Print the week</button>
+      <button onClick={restart}><RotateCcw/>Try a new week</button>
+    </div>
+  </div>;
+}
+
 function App() {
   const [book, setBook] = useState(fresh);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(route);
   const current = cases[index];
   const [person, setPerson] = useState<Person>(current.as);
   const [resets, setResets] = useState(0);
+  const [summary, setSummary] = useState(false);
+  const article = useRef<HTMLElement>(null);
   const entry = book[current.id];
-  const seat = { person, switchTo: setPerson };
+  const guides = cases.map(c => guideFor(book[c.id], c.id === "PEER" && person === "Eli"));
+  const done = guides.filter(g => g.done).length;
+  const goal = guides[index];
+  const allDone = done === cases.length;
+  let nextIndex = (index + 1) % cases.length;
+  while (!allDone && guides[nextIndex].done) nextIndex = (nextIndex + 1) % cases.length;
+
+  const focusArticle = useCallback(() => {
+    requestAnimationFrame(() => {
+      article.current?.focus({ preventScroll: true });
+      article.current?.scrollIntoView({ block: "start" });
+    });
+  }, []);
+
+  const show = useCallback((i: number) => {
+    setIndex(i);
+    setSummary(false);
+    setPerson(cases[i].as);
+    focusArticle();
+  }, [focusArticle]);
+
+  useEffect(() => {
+    const navigate = () => show(route());
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, [show]);
 
   function select(i: number) {
-    setIndex(i);
-    setPerson(cases[i].as);
-    window.scrollTo(0, 0);
+    const hash = "#" + cases[i].slug;
+    if (location.hash === hash) show(i);
+    else location.hash = hash;
   }
 
   function reset(all: boolean) {
+    setSummary(false);
     setBook(all ? fresh() : { ...book, [current.id]: fresh()[current.id] });
     setResets(n => n + 1);
     select(all ? 0 : index);
   }
 
+  function finish() {
+    setSummary(true);
+    focusArticle();
+  }
+
+  // Move focus into the updated exercise only when the control disappeared.
+  // Inputs and persistent role buttons keep their natural keyboard focus.
+  function recoverFocus() {
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) article.current?.querySelector<HTMLElement>("[data-goal]")?.focus();
+    });
+  }
+  const seat = { person, switchTo: (who: Person) => { setPerson(who); recoverFocus(); } };
   const latest = entry.entries.at(-1);
   const hiddenPeer = current.id === "PEER" && person === "Eli";
   const message = !latest || hiddenPeer ? "" : latest.by + " · " + latest.title;
+  const progress = done + " of " + cases.length + " complete";
   return <>
     <header><div className="wrap top">
       <div className="brand"><svg viewBox="0 0 32 32" aria-hidden><circle cx="16" cy="16" r="16" fill="#00665b"/>
@@ -305,41 +375,72 @@ function App() {
       <div className="intro">
         <div><div className="kicker">Fieldnote Studio &nbsp; / &nbsp; March 2027</div>
         <h1>A week at Fieldnote</h1>
-        <p>Try five ways a team can share work. Switch members to see who can act.</p></div>
+        <p>Switch members to try five team decisions. Finish the week to print your shared handoff.</p></div>
         <Artwork/>
       </div>
       <div className="layout">
-        <nav aria-label="Fictional cases">
-          <h3>Explore the week</h3>
-          {cases.map(({ id, title, kind, icon: Icon }, i) => <button key={id} aria-current={index === i ? "page" : undefined}
-            data-case={id} onClick={() => select(i)}><Icon/><span>{title}<small>{kind}</small></span>{index === i && <ChevronRight/>}</button>)}
-          <p className="hint">Fictional people and independent clocks. Changes stay in this tab and disappear on reload.</p>
-        </nav>
-        <label className="mobile">Explore the week
-          <select aria-label="Choose a case" value={index} onChange={event => select(Number(event.target.value))}>
-            {cases.map(({ title }, i) => <option key={i} value={i}>{i + 1}. {title}</option>)}
-          </select>
-        </label>
-        <article key={current.id + resets}>
-          <div className="ribbon">
-            <div className="chapter"><span>{String(index + 1).padStart(2, "0")}</span>{current.kind}</div>
-            <div className="roles" role="group" aria-label="View as member">
-              <span>View as</span>
-              {seats.map(name => <button key={name} data-person={name} aria-pressed={person === name}
-                onClick={() => setPerson(name)}><i aria-hidden>{name[0]}</i>{name}</button>)}
+        <div className="journey">
+          <div className="progress">
+            <h3>Explore the week</h3><span data-progress={done}>{progress}</span>
+            <div className="track" aria-hidden>{cases.map(({ id }, i) => <i key={id} data-checked={guides[i].done}/>)}</div>
+          </div>
+          <nav aria-label="Fictional cases">
+            {cases.map(({ id, title, kind, icon: Icon, slug }, i) => <a key={id} aria-current={!summary && index === i ? "page" : undefined}
+              data-case={id} href={"#" + slug} onClick={event => {
+                if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && location.hash === "#" + slug) {
+                  event.preventDefault();
+                  show(i);
+                }
+              }}>
+              <Icon/><span>{title}<small>{kind}</small></span>
+              {guides[i].done ? <><Check/><span className="screenReader">Completed</span></> : !summary && index === i && <ChevronRight/>}
+            </a>)}
+            <p className="hint">Fictional people and independent clocks. Reloading resets your decisions. Links open fresh cases.</p>
+          </nav>
+          <label className="mobile">
+            <select aria-label="Choose a case" value={summary ? "week" : index} onChange={event =>
+              event.target.value === "week" ? finish() : select(Number(event.target.value))}>
+              {cases.map(({ title }, i) => <option key={i} value={i}>{i + 1}. {title}{guides[i].done ? " · Done" : ""}</option>)}
+              {allDone && <option value="week">Team handoff</option>}
+            </select>
+          </label>
+        </div>
+        <article ref={article} key={current.id + resets} tabIndex={-1}
+          aria-label={summary ? "Week complete" : current.title} data-case-slug={summary ? undefined : current.slug}>
+          {summary ? <Summary book={book} select={select} restart={() => reset(true)}/> : <>
+            <div className="ribbon">
+              <div className="chapter"><span>{String(index + 1).padStart(2, "0")}</span>{current.kind}</div>
+              <div className="roles" role="group" aria-label="View as member">
+                <span>View as</span>
+                {seats.map(name => <button key={name} data-person={name} aria-pressed={person === name}
+                  onClick={() => setPerson(name)}><i aria-hidden>{name[0]}</i>{name}</button>)}
+              </div>
             </div>
-          </div>
-          <span className="screenReader" role="status">{person} · {message}</span>
-          {current.id === "PEER"
-            ? <PeerCase {...seat} peer={book.PEER} set={newPeer => setBook({ ...book, PEER: newPeer })}/>
-            : <PracticeCase {...seat} practice={book[current.id]} set={next => setBook({ ...book, [current.id]: next })}/>}
-          <div className="bottom">
-            <button className="plain" onClick={() => reset(false)}><RotateCcw/>Reset case</button>
-            <button className="plain" onClick={() => window.print()}><Printer/>Print handoff</button>
-            <button className="next plain" onClick={() => select((index + 1) % cases.length)}>
-              {index === cases.length - 1 ? "First case" : "Next case"}<ArrowRight/>
-            </button>
-          </div>
+            <div className="goal" tabIndex={-1} data-goal data-done={goal.done}>
+              <div role="status" aria-atomic="true">
+                <span className="screenReader">{person} · {message} · {progress}. </span>
+                <strong>{goal.done ? "Case complete" : goal.retry ? "Try again" : "Your next step"}</strong>
+                <p>{goal.text}</p>
+              </div>
+              {goal.done && <button className="main" data-continue onClick={allDone ? finish : () => select(nextIndex)}>
+                {allDone ? "View team handoff" : cases[nextIndex].title}<ArrowRight/>
+              </button>}
+              {goal.retry && <button onClick={() => reset(false)}>Try this case again</button>}
+            </div>
+            {current.id === "PEER"
+              ? <PeerCase {...seat} peer={book.PEER} set={newPeer => { setBook({ ...book, PEER: newPeer }); recoverFocus(); }}/>
+              : <PracticeCase {...seat} practice={book[current.id]} set={next => {
+                setBook({ ...book, [current.id]: next });
+                recoverFocus();
+              }}/>}
+            <div className="bottom">
+              <button className="plain" onClick={() => reset(false)}><RotateCcw/>Reset case</button>
+              <button className="plain" onClick={() => window.print()}><Printer/>Print handoff</button>
+              {nextIndex !== index && <button className="next plain" onClick={allDone ? finish : () => select(nextIndex)}>
+                {allDone ? "Finish week" : goal.done ? "Next case" : "Skip for now"}<ArrowRight/>
+              </button>}
+            </div>
+          </>}
         </article>
       </div>
       <footer>Fictional walkthrough · No real sign-ins, messages, purchases or saved changes. Each case starts on 8 March 2027.</footer>

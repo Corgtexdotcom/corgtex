@@ -529,6 +529,9 @@ export const AGENT_REST_ROUTE_CAPABILITIES = {
   "/api/workspaces/[workspaceId]/meetings/transcript": {
     POST: { operation: "upload_meeting" },
   },
+  "/api/workspaces/[workspaceId]/member-day": {
+    GET: { operation: null },
+  },
   "/api/workspaces/[workspaceId]/members/[memberId]": {
     PATCH: { operation: "update_member" },
     DELETE: { operation: "deactivate_member" },
@@ -564,6 +567,16 @@ export const AGENT_REST_ROUTE_CAPABILITIES = {
     POST: { operation: null },
   },
   "/api/workspaces/[workspaceId]/onboarding": {
+    GET: { operation: null },
+    POST: { operation: null },
+  },
+  "/api/workspaces/[workspaceId]/practices/[caseId]/handoff": {
+    GET: { operation: null },
+  },
+  "/api/workspaces/[workspaceId]/practices/search": {
+    POST: { operation: null },
+  },
+  "/api/workspaces/[workspaceId]/practices": {
     GET: { operation: null },
     POST: { operation: null },
   },

@@ -9,6 +9,7 @@ import { listPractices } from "../packages/domain/src/practices";
 import { seedPracticeDemo } from "../packages/domain/src/testing/practice-demo";
 import { exercisePractices } from "./practices-replay";
 import { exerciseMemberDay } from "./practices-member-day";
+import { exerciseFinder } from "./practices-find";
 
 const roles = ["owner", "partner", "observer", "admin"] as const;
 const duration = 30 * 60_000;
@@ -33,11 +34,12 @@ async function waitForExit(browser: Browser, expiresAt: Date) {
 async function main() {
   const replay = process.argv.includes("--replay");
   const memberDay = process.argv.includes("--member-day");
-  const headless = process.argv.includes("--headless") || replay || memberDay;
+  const find = process.argv.includes("--find");
+  const headless = process.argv.includes("--headless") || replay || memberDay || find;
   const built = process.argv.includes("--built");
-  assert.ok(process.argv.slice(2).every(arg => ["--headless", "--replay", "--built", "--measure", "--member-day"].includes(arg)));
-  assert.ok(!(memberDay && replay), "Use a fresh studio for each replay.");
-  if (memberDay) assert.equal(process.env.CORGTEX_MEMBER_HOME, "1");
+  assert.ok(process.argv.slice(2).every(arg => ["--headless", "--replay", "--built", "--measure", "--member-day", "--find"].includes(arg)));
+  assert.ok([memberDay, replay, find].filter(Boolean).length <= 1, "Use a fresh studio for each replay.");
+  if (memberDay || find) assert.equal(process.env.CORGTEX_MEMBER_HOME, "1");
   assert.equal(process.env.NODE_ENV, "test");
   assert.equal(process.env.MODEL_PROVIDER, "fake");
   assert.equal(process.env.CORGTEX_COMMITMENTS, "1");
@@ -120,6 +122,7 @@ async function main() {
       await admin.locator(`article[data-case-id="${caseId}"]`).waitFor({ state: "attached" });
     }
     console.log("Verified four local accounts, a private counteroffer and four practices.");
+    if (find) await exerciseFinder({ ownerPage, reader, reviewer, admin, team, cases, base });
     if (memberDay) {
       await exerciseMemberDay({ ownerPage, reader, reviewer, admin, team, cases, base }, process.argv.includes("--measure"));
     }
@@ -134,6 +137,7 @@ async function main() {
       if (process.env.CORGTEX_MEMBER_HOME === "1") {
         console.log(`My requests      ${base}/today`);
         console.log(`Shared handoff   ${base}/team`);
+        console.log(`Find a practice  ${base}/practices/find`);
         await visit(ownerPage, "/today");
       } else {
         await visit(ownerPage, "/actions");

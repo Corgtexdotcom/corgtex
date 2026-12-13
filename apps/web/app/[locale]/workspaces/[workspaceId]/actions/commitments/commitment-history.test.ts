@@ -78,17 +78,31 @@ describe("private offer detail", () => {
     expect(log).not.toContain("<form");
   });
 
-  it("gives the sender only withdrawal, and blocks all replies when the other member leaves", async () => {
+  it("gives the active sender only withdrawal", async () => {
     fixture.read.mockResolvedValueOnce({ ...focused, memberId: "Bee" });
     const sent = await render();
     expect(sent).toContain("Waiting for Ari");
     expect(sent).toContain('data-kind="WITHDRAW"');
     expect(sent).not.toContain('data-kind="ACCEPT"');
-    fixture.read.mockResolvedValueOnce({ ...focused, members: members.slice(0, 1) });
-    const held = await render();
-    expect(held).toContain(en.commitments.pausedHint);
-    expect(held).not.toContain("<form");
-    expect(held).not.toContain("Bee");
+    expect(sent).not.toContain('data-kind="DECLINE"');
+  });
+
+  it.each(["en", "es"] as const)("permits only the correct closing step on a paused counteroffer in %s", async locale => {
+    fixture.locale = locale;
+    const text = (locale === "en" ? en : es).commitments;
+    for (const [memberId, absent, kind] of [["Ari", "Bee", "DECLINE"], ["Bee", "Ari", "WITHDRAW"]] as const) {
+      const remaining = { memberId, members: members.filter(m => m.id === memberId) };
+      fixture.read.mockResolvedValueOnce({ ...focused, ...remaining });
+      fixture.list.mockResolvedValueOnce({ ...remaining, items: [counter], hasMore: false });
+      for (const html of [await render(), await render({})]) {
+        expect(html).toContain(text.pausedHint);
+        expect(html).toContain(text.submit[kind]);
+        expect(html.match(/<form\b[^>]*data-kind="\w+"/g)).toEqual([expect.stringContaining(`data-kind="${kind}"`)]);
+        expect(html).toContain('name="expectedVersion" value="2"');
+        expect(html).not.toContain(absent);
+        expect(html).not.toContain("<textarea");
+      }
+    }
   });
 
   it.each(["ACCEPT", "DECLINE", "WITHDRAW"])("shows the final outcome after %s without another response form", async kind => {

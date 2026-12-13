@@ -93,6 +93,18 @@ async function verify() {
       assert.deepEqual(links, [!disabled, !disabled]);
       const api = "/api/workspaces/" + workspaceId;
       const showDay = !disabled && process.env.CORGTEX_MEMBER_HOME === "1";
+      const search = await fetch(origin + api + "/practices/search", {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { cookie: "__Host-corgtex_session=" + token, origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "collection", page: 1 }),
+      });
+      assert.equal(search.status, showDay ? 200 : 404);
+      assert.match(search.headers.get("cache-control") ?? "", /no-store/);
+      if (showDay) {
+        const result = await search.json();
+        assert.equal(result.items.find((i: { caseId: string }) => i.caseId === cases.consent)?.applies, "FALLBACK");
+        assert.equal(result.items.some((i: { caseId: string }) => i.caseId === commitments[0].threadId), false);
+      }
       for (const view of ["today", "team"]) {
         const linked = [base, "/workspaces/" + workspaceId].some(prefix => work.includes('href="' + prefix + "/" + view + '"'));
         assert.equal(linked, showDay, "Check the navigation flag for " + view);
@@ -101,6 +113,7 @@ async function verify() {
           assert.deepEqual(Object.keys(JSON.parse(summary)).sort(), ["now", "revision"]);
           const page = await read(base + "/" + view, 200);
           assert.ok(page.includes('data-member-day="' + view + '"'));
+          assert.ok(page.includes('href="' + base + '/practices/find"'));
           assert.ok(!page.includes(commitments[0].threadId));
         }
       }

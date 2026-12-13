@@ -1,0 +1,145 @@
+// Start two copies of the built site on localhost, one enabled and one disabled.
+// See apps/site/try.md. The checks never submit the email form or contact external services.
+import assert from "node:assert/strict";
+import { readFile, mkdir } from "node:fs/promises";
+import { chromium } from "playwright";
+
+const active = "http://localhost:3176";
+const disabled = "http://localhost:3177";
+const artifact = await readFile("apps/site/.generated/Try-Corgtex.html");
+const cases = ["friday-review", "repair-desk", "team-calendar", "collection-hours", "tool-library"];
+const folder = ".artifacts/try-site";
+await mkdir(folder, { recursive: true });
+
+for (const root of [active, disabled]) {
+  const enabled = root === active;
+  for (const path of ["/try", "/try?download=1"]) {
+    const response = await fetch(root + path, {
+      headers: { "Accept-Language": "es", cookie: "NEXT_LOCALE=es; exercise=fictional-value" },
+      redirect: "error",
+    });
+    assert.equal(response.status, enabled ? 200 : 404);
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.match(response.headers.get("cache-control"), /no-store/);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!enabled) {
+      assert.equal(bytes.length, 0);
+      continue;
+    }
+    assert.ok(bytes.equals(artifact));
+    assert.equal(response.headers.get("content-language"), "en");
+    assert.match(response.headers.get("content-security-policy"), /sandbox allow-scripts allow-modals/);
+    assert.equal(response.headers.get("content-disposition"),
+      path === "/try" ? null : 'attachment; filename="Try-Corgtex.html"');
+  }
+  for (const path of ["/demo", "/es/demo"]) {
+    const response = await fetch(root + path, { redirect: "error" });
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(html.includes('href="/try"'), enabled);
+    assert.ok(html.includes('data-demo-url="https://selfserve.corgtex.com' + path + '"'));
+  }
+}
+console.log("Both flag settings, byte identity, locale isolation and live demo destinations passed.");
+
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+try {
+  for (const [lang, width] of [["en", 1280], ["es", 320]]) {
+    const context = await browser.newContext({
+      locale: lang, viewport: { width, height: 900 },
+    });
+    const errors = [];
+    context.on("serviceworker", () => errors.push("Unexpected service worker"));
+    const page = await context.newPage();
+    page.setDefaultTimeout(7500);
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== active) return route.abort();
+      if (url.pathname === "/api/analytics") return route.fulfill({ status: 204 });
+      if (route.request().method() !== "GET") {
+        errors.push(url.pathname);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.goto(active + (lang === "es" ? "/es/demo" : "/demo"));
+    await page.locator("#trial-title").waitFor();
+    assert.equal(await page.locator("h1").count(), 1);
+    assert.equal(await page.locator('a[href^="/try#"]').count(), cases.length);
+    for (const slug of cases) {
+      const link = page.locator('a[href="/try#' + slug + '"]');
+      assert.ok(await link.isVisible());
+      assert.ok((await link.boundingBox()).height >= 44);
+    }
+    assert.ok(await page.locator("form[data-demo-url]").isVisible());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: folder + "/site-" + lang + ".png" });
+    const intro = await page.locator("section[aria-labelledby=trial-title]").boundingBox();
+    await page.setViewportSize({ width, height: Math.ceil(intro.y + intro.height) });
+    await page.screenshot({ path: folder + "/intro-" + lang + ".png" });
+    await page.setViewportSize({ width, height: 900 });
+    const [download] = await Promise.all([
+      page.waitForEvent("download"), page.locator("a[download]").click(),
+    ]);
+    assert.equal(download.suggestedFilename(), "Try-Corgtex.html");
+    assert.ok((await readFile(await download.path())).equals(artifact));
+    const link = page.locator('a[href="/try#repair-desk"]');
+    await link.press("Enter");
+    await page.locator('article[data-case-slug="repair-desk"]').waitFor();
+    assert.equal(await page.evaluate(() => document.referrer), "");
+    await page.screenshot({ path: folder + "/trial-" + lang + ".png", fullPage: true });
+    if (lang === "es") {
+      await page.getByLabel("Choose a case").selectOption("2");
+      await page.locator('article[data-case-slug="team-calendar"]').waitFor();
+      assert.equal(new URL(page.url()).hash, "#team-calendar");
+    }
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  console.log("English desktop and Spanish phone entry, keyboard links and identical downloads passed.");
+
+  // The CSP sandbox already denies service workers. Playwright's blocking
+  // shim would itself try to read the forbidden serviceWorker property.
+  const context = await browser.newContext({ locale: "es" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7500);
+  const requests = [];
+  const errors = [];
+  context.on("serviceworker", () => errors.push("Unexpected service worker"));
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", line => { if (line.type() === "error") errors.push(line.text()); });
+  await page.route("**/*", route => {
+    const req = route.request();
+    requests.push(req.url());
+    if (req.url() === active + "/try" && req.method() === "GET" && req.isNavigationRequest()) return route.continue();
+    return route.abort();
+  });
+  for (const slug of cases) {
+    await page.goto(active + "/try#" + slug);
+    await page.locator('article[data-case-slug="' + slug + '"]').waitFor();
+    assert.equal(await page.evaluate(() => window.origin), "null");
+    if (slug === "friday-review") {
+      await page.getByRole("button", { name: /^Suggest / }).click();
+      await page.locator('[data-state="COUNTER"]').waitFor();
+      await page.reload();
+      await page.locator('[data-state="OFFER"]').waitFor();
+    }
+  }
+  await page.locator('a[href="#repair-desk"]').press("Enter");
+  await page.locator('article[data-case-slug="repair-desk"]').waitFor();
+  await page.getByRole("button", { name: "Take shift" }).click();
+  await page.locator('[data-state="ACTIVE"]').waitFor();
+  await page.locator("button[data-continue]").click();
+  await page.locator('article[data-case-slug="team-calendar"]').waitFor();
+  await page.goBack();
+  await page.locator('article[data-case-slug="repair-desk"] [data-state="ACTIVE"]').waitFor();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, [active + "/try", active + "/try"]);
+  assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
+  console.log("Five direct links, a claim, next case, history and reset passed. No extra requests, cookies or application storage.");
+  await context.close();
+} finally {
+  await browser.close();
+}

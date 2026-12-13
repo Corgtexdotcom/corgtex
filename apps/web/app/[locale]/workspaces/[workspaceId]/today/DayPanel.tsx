@@ -195,6 +195,7 @@ export function DayPanel({ day, workspaceId, base }: Props) {
           <a aria-current={!team ? "page" : undefined} href={base + "/today"}>{t("today")}</a>
           <a aria-current={team ? "page" : undefined} href={base + "/team"}>{t("team")}</a>
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
+          {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
         </nav>
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>

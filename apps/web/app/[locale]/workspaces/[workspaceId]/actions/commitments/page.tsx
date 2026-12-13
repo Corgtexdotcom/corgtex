@@ -5,6 +5,7 @@ import { AppError, getCommitmentThread, listCommitments } from "@corgtex/domain"
 import { requirePageActor } from "@/lib/auth";
 import { WorkspaceEmptyState, WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
 import { CommitmentForm } from "./CommitmentForm";
+import { ProfileName } from "../../today/ProfileName";
 import styles from "./thread.module.css";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
   const { workspaceId } = await params;
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount) notFound();
+  if (actor.user.displayName === null) return <ProfileName workspaceId={workspaceId} />;
   const { thread: threadId, page: requestedPage } = await searchParams;
   if (threadId !== undefined && (!threadId || typeof threadId !== "string" || requestedPage !== undefined)) notFound();
   const page = Number(requestedPage ?? 1);
@@ -140,8 +142,8 @@ export default async function CommitmentsPage({ params, searchParams }: {
               </details>
             </>
           )}
-          {ready(item) && !canReply && (
-            <CommitmentForm {...target} kind="WITHDRAW" requestId={randomUUID()} />
+          {open(item) && !canReply && (
+            <CommitmentForm {...target} kind={item.actorMemberId === memberId ? "WITHDRAW" : "DECLINE"} requestId={randomUUID()} />
           )}
           {!focused && <a data-commitment-history="" className="nr-link" href={`?thread=${encodeURIComponent(item.threadId)}`}>{t("viewHistory")}</a>}
         </div>

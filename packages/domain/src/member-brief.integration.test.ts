@@ -127,20 +127,54 @@ describe("member brief in a real workspace", () => {
 
   it("distinguishes duplicate labels without ever adding directory emails to a handoff", () =>
     runWithPracticeClock(start, async () => {
-      const { owner, partner, observer, admin, read, open, send } = await setup();
+      const { owner, partner, observer, admin, workspaceId, read, open, send } = await setup();
       const names = [owner.actor.user.id, partner.actor.user.id];
       await prisma.user.updateMany({ where: { id: { in: names } }, data: { displayName: "Alex" } });
+      await prisma.user.update({ where: { id: admin.actor.user.id }, data: { displayName: "   " } });
+      await prisma.user.update({ where: { id: observer.actor.user.id }, data: { displayName: observer.actor.user.email } });
       const shift = await open();
       await send(partner, shift.caseId, 1, { kind: "CLAIM" });
       const [row] = (await read(observer, team)).items;
       expect(row).toMatchObject({ kind: "practice", lead: expect.stringMatching(/^Alex #/), owner: expect.stringMatching(/^Alex #/) });
       if (row.kind !== "practice") throw new Error("Expected a shift");
       expect(row.owner).not.toBe(row.lead);
+      const directory = async () => {
+        const board = await listPractices(observer.actor, workspaceId, { caseId: shift.caseId });
+        expect(JSON.stringify(board.members)).not.toContain("@");
+        return new Map(board.members.map(m => [m.id, m.name]));
+      };
+      const labels = await directory();
+      expect(labels.get(owner.memberId)).toBe(row.lead);
+      expect(labels.get(partner.memberId)).toBe(row.owner);
+      expect(labels.get(admin.memberId)).toMatch(/^#[0-9a-f]{10}$/);
+      expect(labels.get(observer.memberId)).toMatch(/^#[0-9a-f]{10}$/);
       await prisma.member.update({ where: { id: admin.memberId }, data: { isActive: false } });
+      const remaining = await directory();
+      expect(remaining.has(admin.memberId)).toBe(false);
+      expect(remaining.get(observer.memberId)).toBe(labels.get(observer.memberId));
       expect((await read(observer, team)).items).toEqual([row]);
       await prisma.user.update({ where: { id: owner.actor.user.id }, data: { displayName: owner.actor.user.email } });
       expect(JSON.stringify(await read(observer, team))).not.toContain("@");
     }));
+
+  it("keeps the same eligibility as Actions until a profile is named, and excludes system accounts", async () => {
+    const { admin, owner, partner, observer, workspaceId, read } = await setup();
+    for (const person of [admin, owner, partner, observer]) {
+      await prisma.user.update({ where: { id: person.actor.user.id }, data: { displayName: null } });
+    }
+    await prisma.member.update({ where: { id: partner.memberId }, data: { kind: "SYSTEM" } });
+    await prisma.user.update({ where: { id: owner.actor.user.id }, data: { email: `SUPPORT+${randomUUID()}@example.test` } });
+    await prisma.user.update({ where: { id: observer.actor.user.id }, data: { displayName: "Example System" } });
+    await expect(read(admin)).rejects.toMatchObject({ status: 403 });
+    await expect(listPractices(admin.actor, workspaceId)).rejects.toMatchObject({ status: 403 });
+    await prisma.user.update({ where: { id: admin.actor.user.id }, data: { displayName: "Teo" } });
+    const board = await listPractices(admin.actor, workspaceId);
+    expect(board.members.map(m => m.id)).toContain(admin.memberId);
+    for (const person of [owner, partner, observer]) {
+      expect(board.members.map(m => m.id)).not.toContain(person.memberId);
+      await expect(read(person, team)).rejects.toMatchObject({ status: 403 });
+    }
+  });
 
   it("counts and ranks across source windows before slicing pages, including an older incoming reply", () =>
     runWithPracticeClock(start, async () => {

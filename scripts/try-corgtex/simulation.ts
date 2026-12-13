@@ -15,6 +15,9 @@ export type Practice = {
   state: PracticeState;
   now: string;
   entries: Entry[];
+  // Keep the result of the exercise when the clock moves beyond a decision.
+  // Ending a case before a decision or a claim doesn't establish either one.
+  acted: boolean;
 };
 
 export const labels: Record<PracticePhase, string> = {
@@ -96,13 +99,14 @@ export function applyMove(practice: Practice, by: string, step: Move): Practice 
   const now = step.kind === "ADVANCE" ? previous.endsAt : practice.now;
   const ctx = context(by, now);
   const state = step.kind === "ADVANCE" ? effectivePractice(previous, ctx) : nextPractice(previous, step, ctx);
-  return { state, now, entries: [...entries, log(step, by, state)] };
+  const acted = practice.acted || step.kind === "CLAIM" || step.kind === "DECIDE";
+  return { state, now, entries: [...entries, log(step, by, state)], acted };
 }
 
 export function openCase(method: PracticeMethod): Practice {
   const setup = setups[method];
   const state = nextPractice(null, setup, context("Teo", start));
-  let result = { state, now: start, entries: [
+  let result = { state, now: start, acted: false, entries: [
     { by: state.issuerId, title: "Recorded authority", detail: state.terms },
   ] };
   function reply(by: string, choice: PracticeChoice, evidence: string) {

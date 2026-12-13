@@ -41,6 +41,34 @@ describe("private commitment history", () => {
     expect(await prisma.action.count({ where: { workspaceId } })).toBe(1);
   });
 
+  it.each(["WITHDRAW", "DECLINE"] as const)("allows %s while the other member is absent and keeps the offer closed on return", async kind => {
+    const { workspaceId, owner, partner, observer, first, threadId, reply } = await offered();
+    const counter = await submitCommitment(partner.actor, { ...reply, kind: "COUNTER", terms: "Friday afternoon" });
+    const [remaining, absent] = kind === "WITHDRAW" ? [partner, owner] : [owner, partner];
+    const where = { id: absent.memberId };
+    await prisma.member.update({ where, data: { isActive: false } });
+    const close = { ...reply, expectedVersion: 2, requestId: randomUUID(), kind };
+    const opposite = kind === "WITHDRAW" ? "DECLINE" as const : "WITHDRAW" as const;
+    await expect(submitCommitment(observer.actor, close)).rejects.toMatchObject({ status: 404 });
+    await expect(submitCommitment(absent.actor, { ...close, kind: opposite })).rejects.toMatchObject({ status: 403 });
+    await expect(submitCommitment(remaining.actor, { ...close, kind: opposite })).rejects.toMatchObject({ status: 403 });
+    await expect(submitCommitment(remaining.actor, { ...close, expectedVersion: 1 })).rejects.toMatchObject({ status: 409 });
+    await expect(submitCommitment(remaining.actor, { ...close, kind: "ACCEPT" })).rejects.toMatchObject({ status: 403 });
+    await expect(submitCommitment(remaining.actor, { ...close, kind: "COUNTER", terms: "Saturday" })).rejects.toMatchObject({ status: 403 });
+    const closed = await submitCommitment(remaining.actor, close);
+    expect(closed).toMatchObject({ kind, version: 3, terms: counter.terms, actionId: null });
+    expect(await submitCommitment(remaining.actor, close)).toEqual(closed);
+    await expect(getCommitmentThread(absent.actor, workspaceId, threadId)).rejects.toMatchObject({ status: 403 });
+    await prisma.member.update({ where, data: { isActive: true } });
+    for (const expectedVersion of [2, 3]) {
+      await expect(submitCommitment(owner.actor, { ...reply, requestId: randomUUID(), expectedVersion, kind: "ACCEPT" }))
+        .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    }
+    expect((await getCommitmentThread(absent.actor, workspaceId, threadId)).history).toEqual([first, counter, closed]);
+    expect(await prisma.action.count({ where: { workspaceId } })).toBe(0);
+    expect(await prisma.event.count({ where: { workspaceId, type: "action.published" } })).toBe(0);
+  });
+
   it("gives outsiders, administrators and unrelated tenants the same answer as an unknown link", async () => {
     const { workspaceId, threadId, observer, admin, owner } = await offered();
     const [elsewhere] = await seedCommitmentOrganizations(["consultancy"]);
@@ -72,6 +100,7 @@ describe("private commitment history", () => {
       await expect(read()).rejects.toMatchObject({ status: 403 });
       await expect(listCommitments(partner.actor, workspaceId)).rejects.toMatchObject({ status: 403 });
       await expect(submitCommitment(partner.actor, { ...reply, kind: "ACCEPT" })).rejects.toMatchObject({ status: 403 });
+      await expect(submitCommitment(partner.actor, { ...reply, kind: "DECLINE" })).rejects.toMatchObject({ status: 403 });
     });
     const retained = await getCommitmentThread(owner.actor, workspaceId, threadId);
     expect(retained.members.map(m => m.id)).toEqual([owner.memberId]);
@@ -79,6 +108,8 @@ describe("private commitment history", () => {
     const inbox = await listCommitments(owner.actor, workspaceId);
     expect(inbox.members.map(m => m.id)).not.toContain(partner.memberId);
     await expect(submitCommitment(owner.actor, { ...offer, requestId: randomUUID() })).rejects.toMatchObject({ status: 403 });
+    await expect(submitCommitment(owner.actor, { ...reply, kind: "WITHDRAW" })).resolves.toMatchObject({ kind: "WITHDRAW" });
+    await expect(read()).rejects.toMatchObject({ status: 403 });
     expect(await prisma.action.count({ where: { workspaceId } })).toBe(0);
   });
 });

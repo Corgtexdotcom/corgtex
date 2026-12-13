@@ -4,6 +4,7 @@ import { AppError, listPractices, type PracticeBoard } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
 import { PracticePanel } from "./PracticePanel";
+import { ProfileName } from "../today/ProfileName";
 import { pageQuery } from "./practice-snapshot";
 
 export const dynamic = "force-dynamic";
@@ -22,8 +23,10 @@ export default async function PracticesPage({ params, searchParams }: {
 
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount) notFound();
+  if (actor.user.displayName === null) return <ProfileName workspaceId={workspaceId} />;
   const locale = await getLocale();
   const t = await getTranslations("practices");
+  const day = await getTranslations("memberDay");
   const home = `/${locale}/workspaces/${encodeURIComponent(workspaceId)}/practices`;
   let board: PracticeBoard;
   try {
@@ -44,6 +47,8 @@ export default async function PracticesPage({ params, searchParams }: {
     <>
       <WorkspacePageHeader
         title={t("title")}
+        actions={process.env.CORGTEX_MEMBER_HOME === "1"
+          ? <a className="nr-link" href={home + "/find"}>{day("find")}</a> : undefined}
         description={caseId ? undefined : t("description")}
         meta={caseId ? <a href={home} className="nr-link">{t("back")}</a> : undefined}
       />
