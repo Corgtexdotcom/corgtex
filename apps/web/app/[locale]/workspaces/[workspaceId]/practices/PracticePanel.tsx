@@ -11,6 +11,7 @@ import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/p
 import { NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
 import { choices, rules } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
+import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./practices.module.css";
 
 const icons = { SHIFT: CalendarClock, ADVICE: MessagesSquare, CONSENT: CheckCheck, BALLOT: Vote };
@@ -267,7 +268,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
     setChecking(undefined);
     if (tool === "print" && result.status === "current") {
       flushSync(() => setCheck({ source: board, result }));
-      if (container.current) window.print();
+      if (container.current) await printVerifiedHandoff(container.current);
     } else {
       setCheck({
         source: board, result: file && !saved && result.status === "current" ? { status: "retry" } : result,
@@ -322,6 +323,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
           event.stopPropagation();
         }
       }}>
+      <p className={styles.printInstructions} data-print-instructions>{t("printInstructions")}</p>
       <p className={styles.meta}>
         {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
         <span className={styles.printNote}> {t("printNote")}</span>

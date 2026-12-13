@@ -109,6 +109,8 @@ Drop `--measure` to skip timings. Omit `--built` on a development server. This w
 
 The server flag `CORGTEX_MEMBER_HOME=1` enables Today and Team for eligible members who can read Actions. Restart with it unset to restore the original navigation. The existing Actions page, work records and direct links to enabled practices and commitments remain available. Team is specific to the viewer's permissions. Print only for an appropriate audience. A printout shows the current page and can go stale. Private negotiations are excluded from Team. Downloaded records may contain sensitive free text and no longer have live access controls.
 
+Use **Print handoff** on Team or an individual practice. The button rechecks access and the latest revision before showing the print dialog. Opening the browser's print dialog directly gives instructions only. Both replay scripts check the print layout before, during and after a verified print attempt.
+
 ## Verify practice search and changes in membership
 
 Choose **Find a practice** on Today, Team or How we work. The search covers the current title, terms, source and fallback of each practice, including ended cases. It matches all the words you supply without requiring the same capitalization or accents. Search results do not draw on earlier drafts, participant names, private commitments or replies. Open a record to check the original evidence.

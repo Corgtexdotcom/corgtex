@@ -6,6 +6,7 @@ import { prisma } from "@corgtex/shared";
 import { finalizeExpiredPractices, listPractices } from "../packages/domain/src/practices";
 import type { PracticeCommand } from "../packages/domain/src/practice-types";
 import type { seedPracticeDemo } from "../packages/domain/src/testing/practice-demo";
+import { verifyHandoffPrint } from "./practices-print";
 
 type Studio = Awaited<ReturnType<typeof seedPracticeDemo>> & {
   base: string; ownerPage: Page; reviewer: Page; reader: Page; admin: Page;
@@ -189,11 +190,8 @@ export async function exercisePractices(studio: Studio, measure: boolean) {
   for (const key of ["participants", "history"]) {
     await reader.locator(`details[data-handoff="${key}"][open] summary`).click();
   }
-  await reader.pdf({ path: directory + "/trial.pdf", format: "A4", printBackground: true });
+  await verifyHandoffPrint(reader, reader.getByRole("button", { name: "Print handoff" }), directory + "/trial.pdf");
   assert.equal(await reader.locator("details[data-handoff][open]").count(), 0);
-  await reader.evaluate(() => { window.print = () => { document.body.dataset.printAttempt = "1"; }; });
-  await reader.getByRole("button", { name: "Print handoff" }).click();
-  await reader.locator('body[data-print-attempt="1"]').waitFor({ timeout: 5000 });
   await reviewer.setViewportSize({ width: 320, height: 810 });
   await visit(reviewer, cases.consent, "es");
   await capture(reviewer, "08-es");
@@ -254,7 +252,8 @@ export async function exercisePractices(studio: Studio, measure: boolean) {
   await reader.getByRole("button", { name: "Print handoff" }).click();
   await reader.getByRole("alert").filter({ hasText: "This view has changed" }).waitFor({ timeout: 5000 });
   assert.equal(await reader.locator('body[data-print-attempt="1"]').count(), 0);
-  assert.equal(await reader.locator('article[data-phase="ACTIVE"]').count(), 0);
+  assert.equal(await reader.locator("article[data-case-id]:visible").count(), 0);
+  assert.equal(await reader.locator("[data-verified-print]").count(), 0);
   await visit(reader, newId);
   await capture(reader, "11-stopped");
   assert.deepEqual(errors, []);

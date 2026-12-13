@@ -7,6 +7,7 @@ import { ArrowRight, CalendarClock, CheckCheck, ChevronRight, ClipboardList, Han
 import type { MemberBriefRow } from "@corgtex/domain";
 import type { DayPages, MemberDay } from "@/lib/member-day";
 import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
+import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./day.module.css";
 
 const icons = { ADVICE: MessagesSquare, BALLOT: Vote, SHIFT: CalendarClock, CONSENT: CheckCheck };
@@ -117,6 +118,7 @@ export function DayPanel({ day, workspaceId, base }: Props) {
   const [printing, setPrinting] = useState(false);
   const [ready, setReady] = useState(false);
   const busy = useRef<AbortController | null>(null);
+  const container = useRef<HTMLDivElement>(null);
   const verify = useCallback(async (print: boolean) => {
     if (busy.current && !print) return;
     busy.current?.abort();
@@ -129,8 +131,11 @@ export function DayPanel({ day, workspaceId, base }: Props) {
     if (busy.current !== controller) return;
     busy.current = null;
     flushSync(() => setChecked(value));
-    if (value && print && team) window.print();
-    setPrinting(false);
+    try {
+      if (value && print && team && container.current) await printVerifiedHandoff(container.current);
+    } finally {
+      setPrinting(false);
+    }
   }, [day, workspaceId, team]);
 
   useEffect(() => {
@@ -170,7 +175,8 @@ export function DayPanel({ day, workspaceId, base }: Props) {
   // date/time separator differs across the server and browser ICU releases.
   const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
   return (
-    <div data-member-day={day.view} data-ready={ready} className={styles.root}>
+    <div ref={container} data-member-day={day.view} data-ready={ready} className={styles.root}>
+      {team && <p className={styles.printInstructions} data-print-instructions>{t("printInstructions")}</p>}
       {!team && <p className={styles.printOnly}>{t("privatePrint")}</p>}
       <div className={team ? styles.shared : styles.personal}>
         <header className={styles.header}>

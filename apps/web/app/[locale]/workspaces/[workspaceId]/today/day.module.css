@@ -94,7 +94,7 @@
 .task:hover strong, .task:hover svg { color: var(--accent); }
 .empty { display: grid; justify-items: start; gap: 12px; }
 .empty > svg { color: var(--accent); }
-.printOnly { display: none; }
+.printOnly, .printInstructions { display: none; }
 @media (max-width: 840px) {
   .columns { grid-template-columns: minmax(0, 1fr); gap: 26px; }
   .tabs { flex-wrap: wrap; margin-bottom: 20px; }
@@ -123,6 +123,8 @@
   .personal, .commands, .tabs, .go, .paging, .task svg, .helper { display: none !important; }
   .printOnly { display: block; padding: 3mm 0; font-size: 10pt; }
   .root, .shared, .columns, .column, .entry, .sheet { display: block; }
+  .root:not([data-verified-print]) > .shared { display: none !important; }
+  .root:not([data-verified-print]) > .printInstructions { display: block; }
   .root { padding: 0; line-height: 1.28; }
   .sub, .proof { line-height: 1.28; }
   .header h1 { font-size: 18pt; margin-bottom: 0; }

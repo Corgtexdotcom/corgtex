@@ -165,7 +165,7 @@
 .tools { justify-content: flex-end; }
 .tools p { flex-basis: 100%; }
 .tools button { gap: 8px; }
-.printNote { display: none; }
+.printNote, .printInstructions { display: none; }
 @media (min-width: 800px) {
   .summary { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 32px; }
   .facts { border-inline-start: 1px solid var(--line); padding-inline-start: 24px; }
@@ -197,6 +197,8 @@
   .new, .controls, .tools, .interactive, .board nav { display: none !important; }
   .board .card { box-shadow: none; margin-bottom: 14px; }
   .board > .meta { margin-bottom: 10px; color: inherit; }
+  .board:not([data-verified-print]) > :not(.printInstructions) { display: none !important; }
+  .board:not([data-verified-print]) > .printInstructions { display: block; }
   .printNote { display: inline; }
   .history::details-content, .responses::details-content { content-visibility: visible; }
   .history li, .responses li { break-inside: avoid; }

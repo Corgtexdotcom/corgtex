@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { prisma } from "@corgtex/shared";
 import { finalizeExpiredPractices } from "../packages/domain/src/practices";
 import type { seedPracticeDemo } from "../packages/domain/src/testing/practice-demo";
+import { verifyHandoffPrint } from "./practices-print";
 
 type Studio = Awaited<ReturnType<typeof seedPracticeDemo>> & {
   base: string; ownerPage: Page; reviewer: Page; reader: Page; admin: Page;
@@ -138,6 +139,7 @@ export async function exerciseMemberDay(studio: Studio, measure: boolean) {
   await originalTeam.locator("button[data-print-team]").click();
   await admin.getByRole("alert").filter({ hasText: "Reload" }).waitFor();
   assert.equal(await admin.locator("body[data-printed]").count(), 0);
+  assert.equal(await admin.locator("[data-verified-print]").count(), 0);
   console.log("Verified stale print refusal");
   const updated = await day(lead, "today");
   assert.equal(await updated.locator('[data-signal="REPLY"]').count(), 0);
@@ -165,10 +167,7 @@ export async function exerciseMemberDay(studio: Studio, measure: boolean) {
   assert.ok(!(await reader.content()).includes(threadId));
   assert.ok(!(await latest.innerText()).includes("12:00–14:00 UTC"));
   await capture(reader, "06-handoff");
-  await reader.evaluate(() => { window.print = () => { document.body.dataset.printed = "yes"; }; });
-  await latest.locator("button[data-print-team]").click();
-  await reader.locator('body[data-printed="yes"]').waitFor();
-  await reader.pdf({ path: dest + "/team.pdf", ...paper, printBackground: true });
+  await verifyHandoffPrint(reader, latest.locator("button[data-print-team]"), dest + "/team.pdf");
   // Expiry is enforced at read time. An older URL fails after the receipt is appended.
   const route = new URL(base).origin + "/api/workspaces/" + workspaceId + "/practices/" + cases.consent + "/handoff";
   const get = (url: string) => reader.evaluate(async href => {

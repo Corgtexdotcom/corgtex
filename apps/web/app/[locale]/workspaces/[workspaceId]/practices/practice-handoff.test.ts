@@ -87,7 +87,7 @@ describe("practice handoff", () => {
     expect(pageQuery(2, through)).toBe(`?page=2&through=${through}`);
   });
 
-  it("labels both disclosure sections and the UTC snapshot, including on native print", () => {
+  it("labels both disclosure sections and shows instructions for unverified printing", () => {
     const ids = ["A", "B", "C", "D", "E", "F", "G"];
     for (const locale of ["en", "es"] as const) {
       const html = render({ eligibleIds: ids }, locale, "lead", false);
@@ -95,6 +95,8 @@ describe("practice handoff", () => {
       expect(html).toContain('data-handoff="history"');
       expect(html).toContain('dateTime="2026-01-15T11:00:00.000Z"');
       expect(html).toContain((locale === "en" ? en : es).practices.printNote);
+      expect(html).toContain((locale === "en" ? en : es).practices.printInstructions);
+      expect(html).not.toContain("data-verified-print");
     }
   });
 
