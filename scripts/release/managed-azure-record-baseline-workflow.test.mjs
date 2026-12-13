@@ -1,8 +1,51 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
+// Exercise the CLI with a synthetic, in-process Ops response. No network or secrets.
+function lookup(status, body) {
+  return spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    globalThis.fetch = async () => Response.json(JSON.parse(process.env.REPLY), { status: ${status} });
+    await import("./scripts/control-plane.mjs");
+  `, "control-plane.mjs", "call", "get_managed_release_bootstrap_target", "{}"], {
+    cwd: new URL("../../", import.meta.url),
+    encoding: "utf8",
+    env: { CONTROL_PLANE_AGENT_API_KEY: "synthetic", REPLY: JSON.stringify(body) },
+  });
+}
+
 describe("managed Azure record baseline workflow", () => {
+  it.each([
+    [409, "MANAGED_RELEASE_RECOVERY_REQUIRED", "Keep other writers stopped"],
+    [409, "MANAGED_RELEASE_TARGET_OVERLAP", "conflicting deployment mapping"],
+    [400, "MANAGED_RELEASE_INVALID_INPUT", "workload class"],
+    [404, "MANAGED_RELEASE_DEPLOYMENT_NOT_FOUND", "active Ops inventory"],
+    [403, "nonpublic-code", "CONTROL_PLANE_PERMISSION_DENIED"],
+    [409, "nonpublic-code\n::warning::untrusted", "UNKNOWN"],
+    [409, "__proto__", "UNKNOWN"],
+    [200, ["MANAGED_RELEASE_TARGET_OVERLAP"], "UNKNOWN"],
+  ])("reports a bounded diagnostic for %s %j", (status, code, expected) => {
+    const run = lookup(status, { error: { code, message: "nonpublic response" } });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(expected);
+    expect(run.stderr).not.toMatch(/nonpublic|untrusted|__proto__|synthetic/);
+  });
+
+  it("keeps tool failures out of stdout and preserves the successful target JSON", () => {
+    const failed = lookup(200, { result: { isError: true, content: [{ type: "text", text: "nonpublic response" }] } });
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("UNKNOWN");
+    expect(failed.stderr).not.toContain("nonpublic");
+    const target = { target: { webAppName: "web", workerAppName: "worker" } };
+    const ok = lookup(200, { result: { content: [{ type: "text", text: JSON.stringify(target) }] } });
+    expect(ok.status).toBe(0);
+    expect(ok.stderr).toBe("");
+    expect(JSON.parse(ok.stdout)).toEqual(target);
+  });
+
   it("defaults to verification and only records after both role checks on an explicit request", () => {
     const workflow = parse(readFileSync(new URL("../../.github/workflows/managed-azure-record-baseline.yml", import.meta.url), "utf8"));
     expect(workflow.on.workflow_dispatch.inputs.operation).toMatchObject({

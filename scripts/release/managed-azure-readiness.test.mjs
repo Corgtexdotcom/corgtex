@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readiness } from "./managed-azure-readiness.mjs";
+import { bootstrapFailure, readiness } from "./managed-azure-readiness.mjs";
 import { SELFSERVE_RELEASE_HOST_ID as deploymentId, SELFSERVE_RELEASE_ORIGIN as origin, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 
 const env = {
@@ -34,7 +34,7 @@ function fixture() {
       recovery: { gitSha: "c".repeat(40), releaseVersion: "prior", schemaCompatibilityApprovalDigest: "2".repeat(64) },
     },
   };
-  const recovery = { deploymentId, phase: "MUTATING", fence: 5, rollbackRecorded: true, expiresAt: "2026-12-12T00:00:00Z", recovery: "private" };
+  const recovery = { deploymentId, target, phase: "MUTATING", fence: 5, rollbackRecorded: true, expiresAt: "2026-12-12T00:00:00Z", recovery: "private" };
   const replies = { preflight, reconcile_managed_azure_target: configured, get_recovery: recovery };
   const mock = async (url, request) => {
     const { params, id } = JSON.parse(request.body);
@@ -47,6 +47,44 @@ function fixture() {
 }
 
 describe("read-only managed Azure readiness", () => {
+  const blocked = "MANAGED_RELEASE_RECOVERY_REQUIRED";
+  const request = { deploymentId, workloadClass: "ACTIVE_CLIENT_PRIMARY", acrName: "registry1", acrServer: "registry1.azurecr.io" };
+
+  it("reads only the retained Selfserve lease and preserves the rejection on expiry", async () => {
+    const { mock, requests, recovery } = fixture();
+    recovery.phase = "RECOVERY_REQUIRED";
+    recovery.leaseId = "private-lease";
+    const error = await bootstrapFailure(409, blocked, request, env, mock);
+    expect(requests.map(r => r.params)).toEqual([{ name: "managed_release_lease", arguments: {
+      deploymentId, operation: "get_recovery", acrName: "registry1", acrServer: "registry1.azurecr.io",
+    } }]);
+    expect(error).toContain(blocked);
+    expect(error).toContain("Phase RECOVERY_REQUIRED, fence 5, lease expiry 2026-12-12T00:00:00.000Z. Rollback record present.");
+    expect(error).not.toMatch(/private|synthetic-api-key|registry1/);
+  });
+
+  it("does not probe recovery for other failures, hosts, registries or permissions", async () => {
+    const { mock, requests } = fixture();
+    for (const [status, code, change] of [
+      [409, "MANAGED_RELEASE_TARGET_OVERLAP", {}], [403, blocked, {}],
+      [409, blocked, { deploymentId: "123e4567-e89b-42d3-a456-426614174003" }],
+      [409, blocked, { workloadClass: "ACTIVE_CLIENT_CANARY" }],
+      [409, blocked, { acrServer: "other.azurecr.io" }],
+    ]) await bootstrapFailure(status, code, { ...request, ...change }, env, mock);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("keeps the original block when the read fails or cannot prove the same target and rollback record", async () => {
+    for (const change of [{ target: { acrName: "other" } }, { rollbackRecorded: false }, { phase: "private" }, { fence: 0 }]) {
+      const { mock, recovery } = fixture();
+      Object.assign(recovery, change);
+      expect(await bootstrapFailure(409, blocked, request, env, mock)).toMatch(/MANAGED_RELEASE_RECOVERY_REQUIRED.*Recovery status unverified\.$/);
+    }
+    const error = await bootstrapFailure(409, blocked, request, env, async () => { throw new Error("private"); });
+    expect(error).toContain("Recovery status unverified.");
+    expect(error).not.toMatch(/private|fence/);
+  });
+
   it("binds the approval and recovery evidence before any freeze or build", async () => {
     const { requests, mock } = fixture();
     expect(await readiness("check", env, mock)).toEqual({ outputs: {

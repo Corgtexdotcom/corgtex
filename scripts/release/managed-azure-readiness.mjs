@@ -15,6 +15,8 @@ const actions = {
   CONTROL_PLANE_UNAVAILABLE: "Check the protected Ops endpoint and release credential.",
   CONTROL_PLANE_PERMISSION_DENIED: "Check release and deployment access for this Ops credential.",
   CONTROL_PLANE_RESPONSE_INVALID: "Check the Ops release protocol and response format.",
+  MANAGED_RELEASE_INVALID_INPUT: "Check the deployment ID, workload class and registry name and server.",
+  MANAGED_RELEASE_DEPLOYMENT_NOT_FOUND: "Check the deployment ID against the active Ops inventory.",
   MANAGED_RELEASE_LEASE_CONFLICT: "Inspect the current release owner before trying again.",
   MANAGED_RELEASE_LEASE_STATE_CONFLICT: "Reconcile the recorded baseline and lease state with Ops.",
   MANAGED_RELEASE_RECOVERY_REQUIRED: "Keep other writers stopped. Inspect the retained lease and recovery evidence before proceeding.",
@@ -26,11 +28,29 @@ const actions = {
   MANAGED_RELEASE_TARGET_OVERLAP: "Resolve the conflicting deployment mapping in Ops.",
   MANAGED_RELEASE_SCHEMA_APPROVAL_REQUIRED: "Obtain the protected schema approval for this exact release SHA.",
   MANAGED_RELEASE_RECOVERY_PREFLIGHT_FAILED: "Verify the distinct recovery SHA and its incoming-schema approval in Ops.",
-  UNKNOWN: "Inspect the private Ops event for this run. Do not assume a stale lease or retry blindly.",
+  UNKNOWN: "Check private Ops diagnostics for this run. Do not assume a stale lease or retry blindly.",
 };
 class Blocker extends Error {}
+function knownCode(code) {
+  return typeof code === "string" && Object.hasOwn(actions, code) ? code : "UNKNOWN";
+}
 function block(code) {
-  throw new Blocker(typeof code === "string" && Object.hasOwn(actions, code) ? code : "UNKNOWN");
+  throw new Blocker(knownCode(code));
+}
+
+// Only an explicit Selfserve recovery block warrants a second, read-only lookup.
+// Even a valid expired lease cannot authorize a retry or clear the original failure.
+export async function bootstrapFailure(status, errorCode, input, env, fetchImpl = fetch) {
+  const code = [401, 403].includes(status) ? "CONTROL_PLANE_PERMISSION_DENIED" : knownCode(errorCode);
+  const failure = `Managed release target lookup failed. ${code} ${actions[code]}`;
+  if (code !== "MANAGED_RELEASE_RECOVERY_REQUIRED" || input?.deploymentId !== SELFSERVE_RELEASE_HOST_ID
+    || input.workloadClass !== "ACTIVE_CLIENT_PRIMARY" || typeof input.acrName !== "string"
+    || input.acrServer !== `${input.acrName}.azurecr.io`) return failure;
+  const detail = await recoveryDetail({
+    CONTROL_PLANE_URL: env.CONTROL_PLANE_URL, CONTROL_PLANE_AGENT_API_KEY: env.CONTROL_PLANE_AGENT_API_KEY,
+    RELEASE_INPUT_DEPLOYMENT_ID: input.deploymentId, MANAGED_AZURE_ACR_NAME: input.acrName,
+  }, fetchImpl);
+  return `${failure} ${detail || "Recovery status unverified."}`;
 }
 
 async function call(env, fetchImpl, name, args) {
@@ -115,10 +135,11 @@ async function recoveryDetail(env, fetchImpl) {
     const input = targetInput(env);
     const status = await call(env, fetchImpl, "managed_release_lease", { ...input, operation: "get_recovery" });
     if (status?.deploymentId === input.deploymentId && status.rollbackRecorded === true
+      && status.target?.acrName === input.acrName && status.target.acrServer === input.acrServer
       && ["MUTATING", "RECOVERY_REQUIRED"].includes(status.phase)
       && Number.isSafeInteger(status.fence) && status.fence > 0
       && typeof status.expiresAt === "string" && Number.isFinite(Date.parse(status.expiresAt))) {
-      return `Phase ${status.phase}, fence ${status.fence}, lease expiry ${new Date(status.expiresAt).toISOString()}.`;
+      return `Phase ${status.phase}, fence ${status.fence}, lease expiry ${new Date(status.expiresAt).toISOString()}. Rollback record present.`;
     }
   } catch {
     // A rejected get_recovery is not evidence of a lease (or of its absence).
