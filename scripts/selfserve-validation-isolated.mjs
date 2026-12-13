@@ -57,12 +57,16 @@ export function stageIsolatedImages(env, command = execFileSync, now = Date.now)
   return { schemaVersion: 1, expectedSha, status: "staged", images: staged, runtimeStarted: false };
 }
 
+export function checkIsolatedFixtures(env) {
+  requireValidation(/^mcr\.microsoft\.com\/playwright@sha256:[a-f0-9]{64}$/.test(env.SELFSERVE_ISOLATED_BROWSER_IMAGE)
+    && /^(?:docker\.io\/)?pgvector\/pgvector@sha256:[a-f0-9]{64}$/.test(env.SELFSERVE_ISOLATED_PG_IMAGE), "ISOLATED_GHCR_IMAGE_ALLOWLIST_REQUIRED");
+}
+
 export function ghcrPreparationInputs(env) {
   const { images } = isolatedInputs(env);
   requireValidation(env.GITHUB_REPOSITORY?.toLowerCase() === "corgtexdotcom/corgtex", "ISOLATED_GHCR_REPOSITORY_REQUIRED");
-  requireValidation(/^ghcr\.io\/corgtexdotcom\/corgtex\/web@sha256:[a-f0-9]{64}$/.test(images.WEB)
-    && /^mcr\.microsoft\.com\/playwright@sha256:[a-f0-9]{64}$/.test(images.BROWSER)
-    && /^(?:docker\.io\/)?pgvector\/pgvector@sha256:[a-f0-9]{64}$/.test(images.PG), "ISOLATED_GHCR_IMAGE_ALLOWLIST_REQUIRED");
+  requireValidation(/^ghcr\.io\/corgtexdotcom\/corgtex\/web@sha256:[a-f0-9]{64}$/.test(images.WEB), "ISOLATED_GHCR_IMAGE_ALLOWLIST_REQUIRED");
+  checkIsolatedFixtures(env);
   requireValidation(typeof env.SELFSERVE_IMAGE_READ_TOKEN === "string" && env.SELFSERVE_IMAGE_READ_TOKEN.length > 0
     && !/\s/.test(env.SELFSERVE_IMAGE_READ_TOKEN)
     && /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(env.SELFSERVE_IMAGE_READ_ACTOR || ""), "ISOLATED_GHCR_TOKEN_REQUIRED");

@@ -10,12 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const ci = readFileSync(".github/workflows/ci.yml", "utf8");
-const metadata = readFileSync(
-  ".github/workflows/pr-policy-metadata.yml",
-  "utf8",
-);
+const metadata = parse(readFileSync(".github/workflows/pr-policy-metadata.yml", "utf8"));
 const checkPlanScript = path.resolve("scripts/check-plan.mjs");
 
 function git(cwd, args) {
@@ -62,90 +60,71 @@ function runPolicy(cwd, mode, env) {
       ...process.env,
       GITHUB_BASE_REF: "",
       GITHUB_HEAD_REF: "",
+      GITHUB_STEP_SUMMARY: "",
       ...env,
     },
   });
 }
 
-function jobBlock(source, jobId) {
-  const marker = `  ${jobId}:\n`;
-  const start = source.indexOf(marker);
-  expect(start, `missing job: ${jobId}`).not.toBe(-1);
-  const tail = source.slice(start + marker.length);
-  const next = tail.search(/\n  [a-z0-9-]+:\n/);
-  return next === -1 ? tail : tail.slice(0, next);
-}
-
 describe("agent policy workflow invariants", () => {
-  it("runs legacy required-check aliases only where PR policy runs", () => {
-    const eventGuard =
-      "if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}";
+  it("runs a single read-only policy job, including on metadata edits", () => {
+    expect(ci).not.toMatch(/pr-policy:|plan-present-compat:|scope-check-compat:|diff-size-compat:/);
+    expect(metadata.permissions).toEqual({ contents: "read" });
+    expect(metadata.on).toEqual({
+      pull_request: {
+        branches: ["main"],
+        types: [
+          "opened", "reopened", "synchronize", "edited", "labeled", "unlabeled",
+          "ready_for_review", "converted_to_draft",
+        ],
+      },
+    });
+    expect(Object.keys(metadata.jobs)).toEqual(["pr-policy"]);
+    expect(metadata.jobs["pr-policy"].steps[0].with).toEqual({
+      "persist-credentials": false, "fetch-depth": 2,
+    });
+  });
 
-    for (const jobId of [
-      "plan-present-compat",
-      "scope-check-compat",
-      "diff-size-compat",
-    ]) {
-      const block = jobBlock(ci, jobId);
-      expect(block).toMatch(/needs: pr-policy/);
-      expect(block).toContain(eventGuard);
-      expect(block).not.toMatch(/^\s*if: always\(\)$/m);
+  it("checks the tested merge with the base policy and reports only one safe advisory", () => {
+    const cwd = initRepository();
+    try {
+      mkdirSync(path.join(cwd, "scripts"));
+      const policy = path.join(cwd, "scripts/check-plan.mjs");
+      writeFileSync(policy, readFileSync(checkPlanScript));
+      commitAll(cwd, "install base policy");
+      git(cwd, ["checkout", "-qb", "proposed"]);
+      writeFileSync(policy, "throw new Error('PR policy must not execute');");
+      commitAll(cwd, "change checker");
+      git(cwd, ["checkout", "-q", "main"]);
+      git(cwd, ["merge", "--no-ff", "proposed", "-m", "synthetic PR merge"]);
+
+      const summary = path.join(cwd, "summary.md");
+      const body = [
+        "## Outcome", "Improve policy.", "## Risk tier", "critical",
+        "## Scope", "Change how the policy script handles acceptance criteria.",
+        "## Acceptance criteria", "- [ ] ::error::untrusted input", "- [ ] Second item",
+        "## Test plan", "Run the policy tests.", "## Risk and rollback", "Revert the change.",
+      ].join("\n");
+      const check = (overrides = {}) => execFileSync("bash", ["-c", metadata.jobs["pr-policy"].steps.at(-1).run], {
+        cwd, encoding: "utf8",
+        env: {
+          ...process.env, RUNNER_TEMP: cwd, GITHUB_BASE_REF: "main", GITHUB_HEAD_REF: "main",
+          GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: summary, PR_BODY: body,
+          PR_DRAFT: "false", PR_LABELS: "", ...overrides,
+        },
+      });
+
+      expect(check({ PR_DRAFT: "true" })).toContain("risk policy checks passed");
+      expect(check()).toContain("risk policy checks passed");
+      expect(check({ PR_BODY: body.replaceAll("[ ]", "[x]") })).toContain("risk policy checks passed");
+      expect(() => check({ PR_LABELS: "halt-agents" })).toThrow(/blocking label/);
+      expect(() => check({ PR_BODY: body.replace("critical", "low") })).toThrow(/protected paths require critical risk/);
+      const output = readFileSync(summary, "utf8");
+      expect(output.match(/Open acceptance items: 2/g)).toHaveLength(1);
+      expect(output).not.toContain("untrusted");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
     }
-  });
-
-  it("covers the mutable contract event matrix", () => {
-    expect(metadata).toMatch(/^\s*pull_request_target:\s*$/m);
-    const types = metadata.match(/^\s*types:\s*\[([^\]]+)\]/m);
-    expect(types, "missing pull_request_target activity types").not.toBeNull();
-    const actual = types[1].split(",").map((value) => value.trim()).sort();
-    const expected = [
-      "converted_to_draft",
-      "edited",
-      "labeled",
-      "opened",
-      "ready_for_review",
-      "reopened",
-      "synchronize",
-      "unlabeled",
-    ].sort();
-    expect(actual).toEqual(expected);
-    expect(metadata).toMatch(
-      /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/,
-    );
-    expect(metadata).toMatch(
-      /cp scripts\/check-plan\.mjs .*trusted-check-plan\.mjs/,
-    );
-    expect(metadata).toMatch(/^\s*merge_group:\s*$/m);
-    expect(metadata).toMatch(
-      /MERGE_GROUP_SHA: \$\{\{ github\.event\.merge_group\.head_sha \}\}/,
-    );
-    expect(metadata).toMatch(
-      /statuses\/\$MERGE_GROUP_SHA[\s\S]*context="PR Metadata Policy"/,
-    );
-    expect(metadata).toMatch(
-      /ref: \$\{\{ github\.event\.merge_group\.base_sha \}\}/,
-    );
-    expect(metadata).toContain("node scripts/review-snapshot-integrity.mjs");
-    expect(metadata).toContain('publish pending "Revalidating live merge-group metadata"');
-    expect(metadata).toContain('publish failure "Live merge-group metadata failed policy"');
-    expect(metadata).toContain('publish success "Live merge-group metadata satisfies policy"');
-    expect(metadata.indexOf("node scripts/review-snapshot-integrity.mjs"))
-      .toBeLessThan(metadata.indexOf('publish success "Live merge-group metadata satisfies policy"'));
-    expect(metadata).toContain('contexts=("PR Metadata Policy")');
-    expect(metadata).not.toMatch(
-      /contexts=.*(?:"PR Policy"|"Plan Present"|"Scope Check"|"Diff Size")/,
-    );
-  });
-
-  it("uses the pull-request ID and confirms queue removal", () => {
-    expect(metadata).toMatch(
-      /pullRequest\(number:\$number\)\{id mergeQueueEntry\{id\}\}/,
-    );
-    expect(metadata).toMatch(/-F id="\$pr_id"/);
-    expect(metadata).not.toMatch(/-F id="\$entry_id"/);
-    expect(metadata).toMatch(/for attempt in 1 2 3/);
-    expect(metadata).toMatch(/if \[ -z "\$current_entry_id" \]/);
-    expect(metadata).toMatch(/Unable to confirm removal/);
   });
 
   it("classifies both sides of a protected-file rename", () => {
@@ -313,7 +292,7 @@ describe("agent policy workflow invariants", () => {
   it.each([
     ["present", "## Outcome", "## Removed", /no non-empty "Outcome"/],
     ["present", "## Test plan", "## Removed", /no non-empty "Test plan"/],
-    ["policy", "[x]", "[ ]", /unticked acceptance/],
+    ["policy", "## Acceptance criteria", "## Removed", /no acceptance criteria checklist/],
   ])("still rejects missing delivery evidence (%s %s)", (mode, from, to, error) => {
     const cwd = initRepository();
     try {

@@ -29,7 +29,7 @@ describe("fresh baked recovery proof", () => {
   });
   it("allows operator guidance only after a fresh valid baked response with no configured drift", async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify(health())));
-    expect(await recoveryIntent(env, fetch)).toMatchObject({ action: "fleet-release", failedSha: SHA, release: ACCEPTED, sourceRevert: false });
+    expect(await recoveryIntent(env, fetch)).toMatchObject({ action: "review-managed-recovery", failedSha: SHA, release: ACCEPTED, sourceRevert: false });
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0]).toEqual([`${target.origin}/api/health`, expect.objectContaining({
       cache: "no-store", redirect: "error", headers: { "cache-control": "no-cache" },
@@ -39,15 +39,15 @@ describe("fresh baked recovery proof", () => {
     expect(workflow("auto-revert").jobs["selfserve-recovery-attribution"].if).not.toContain("PRODUCTION_VALIDATION_TARGET");
     expect(await recoveryIntent({ ...env, PRODUCTION_VALIDATION_TARGET: mode },
       async () => new Response(JSON.stringify(health()))))
-      .toMatchObject({ action: "fleet-release", failedSha: SHA, sourceRevert: false });
+      .toMatchObject({ action: "review-managed-recovery", failedSha: SHA, sourceRevert: false });
   });
-  it("attributes without a live request before allowing the protected job", async () => {
-    expect(await recoveryAttribution(env)).toMatchObject({ action: "fleet-release", failedSha: SHA });
+  it("attributes before making any public health request", async () => {
+    expect(await recoveryAttribution(env)).toMatchObject({ action: "review-managed-recovery", failedSha: SHA });
     const jobs = workflow("auto-revert").jobs;
     expect(jobs["selfserve-recovery-attribution"].environment).toBeUndefined();
     expect(jobs["selfserve-recovery-attribution"].steps.at(-1).run).toContain("--attribute-only");
-    expect(jobs["selfserve-fleet-recovery"].needs).toBe("selfserve-recovery-attribution");
-    expect(jobs["selfserve-fleet-recovery"].if).toBe("needs.selfserve-recovery-attribution.outputs.action == 'fleet-release'");
+    expect(jobs["selfserve-recovery-review"].needs).toBe("selfserve-recovery-attribution");
+    expect(jobs["selfserve-recovery-review"].if).toBe("needs.selfserve-recovery-attribution.outputs.action == 'review-managed-recovery'");
   });
   it("manual Core without a selfserve artifact cannot request protected recovery", async () => {
     mocks.readFile.mockImplementation(async (path) => {

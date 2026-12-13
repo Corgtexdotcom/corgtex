@@ -1,0 +1,304 @@
+name: Release Selfserve
+run-name: Selfserve ${{ inputs.operation }} from ${{ github.ref_name }} by ${{ github.actor }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview publishes and proves images but never updates the serving apps
+        required: true
+        type: choice
+        options: [preview, release]
+        default: preview
+      reason:
+        description: Public-safe reason for this release (8 to 256 characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Share the exact host lock with the existing manual and recovery workflows.
+concurrency:
+  group: managed-azure-release-e0d34b24-bd86-4cb2-8ccb-f2f84309ca16
+  cancel-in-progress: false
+
+env:
+  RELEASE_INPUT_DEPLOYMENT_ID: e0d34b24-bd86-4cb2-8ccb-f2f84309ca16
+  RELEASE_INPUT_WORKLOAD_CLASS: ACTIVE_CLIENT_PRIMARY
+  RELEASE_INPUT_RELEASE_SHA: ${{ github.sha }}
+  RELEASE_INPUT_REASON: ${{ inputs.reason }}
+
+jobs:
+  source:
+    if: github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main'
+    name: Check release owner, main history and exact CI evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      validated: ${{ steps.check.outputs.validated }}
+    steps:
+      - uses: actions/checkout@v5
+        with: &checkout
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with: &node
+          node-version: 22.22.0
+          package-manager-cache: false
+      - id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HOTFIX_SOURCE_ROOT: .
+          HOTFIX_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          node scripts/release/selfserve-hotfix-gate.mjs release
+          node scripts/release/guided-release.mjs ci
+
+  full-ci:
+    needs: source
+    if: needs.source.outputs.validated == 'false'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  acceptance-settings:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: selfserve-release-validation
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - uses: ./.github/actions/check-guided-validation
+        env:
+          SELFSERVE_DATABASE_IDENTITY_SHA256: ${{ vars.SELFSERVE_DATABASE_IDENTITY_SHA256 }}
+          SELFSERVE_ISOLATED_BROWSER_IMAGE: ${{ vars.SELFSERVE_ISOLATED_BROWSER_IMAGE }}
+          SELFSERVE_ISOLATED_PG_IMAGE: ${{ vars.SELFSERVE_ISOLATED_PG_IMAGE }}
+        with:
+          email: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
+          password: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
+          schema-auditor-url: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
+
+  readiness:
+    name: Read Ops authority and recovery state before publishing
+    needs: source
+    environment: managed-azure-release-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      recovery_sha: ${{ steps.ops.outputs.recovery_sha }}
+      baseline_sha: ${{ steps.ops.outputs.baseline_sha }}
+      baseline_version: ${{ steps.ops.outputs.baseline_version }}
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - id: ops
+        env: &ops
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
+          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
+        run: node scripts/release/managed-azure-readiness.mjs prepare
+      - name: Stop live promotion on an unverified baseline
+        if: inputs.operation == 'release' && steps.ops.outputs.already_current != 'true'
+        env:
+          BASELINE: ${{ steps.ops.outputs.baseline_sha }}
+          ACCEPTED: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
+        run: |
+          if [[ "$ACCEPTED" != "$BASELINE" ]]; then
+            echo "::error::Ops and accepted Selfserve versions differ. Verify the serving pair and schema before reconciling the accepted SHA."
+            exit 1
+          fi
+
+  images:
+    needs: [source, full-ci, readiness, acceptance-settings]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      needs.readiness.result == 'success' && needs.acceptance-settings.result == 'success' &&
+      (needs.full-ci.result == 'success' ||
+       (needs.full-ci.result == 'skipped' && needs.source.outputs.validated == 'true'))
+    uses: ./.github/workflows/guided-release-images.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      release_sha: ${{ github.sha }}
+      recovery_sha: ${{ needs.readiness.outputs.recovery_sha }}
+      baseline_sha: ${{ needs.readiness.outputs.baseline_sha }}
+
+  preview:
+    name: Check the exact pair, freeze once and preview with zero provider writes
+    needs: [readiness, images]
+    if: "!cancelled() && needs.images.result == 'success' && needs.readiness.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: managed-azure-release-production
+    permissions: &managed
+      contents: read
+      id-token: write
+      packages: read
+    outputs:
+      ref: ${{ steps.inventory.outputs.ref }}
+      hash: ${{ steps.inventory.outputs.sha256 }}
+      expires: ${{ steps.inventory.outputs.valid_until }}
+      plan: ${{ steps.preview.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - name: Require the exact schema and recovery registrations in Ops
+        env: *ops
+        run: node scripts/release/managed-azure-readiness.mjs check
+      - &registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.GHCR_IMPORT_TOKEN && vars.GHCR_IMPORT_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_IMPORT_TOKEN || github.token }}
+      - &azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify read access to the observation source
+        env:
+          APP: ${{ vars.AZURE_APPLICATIONINSIGHTS_APP_NAME || 'appi-corgtex-ss-prod' }}
+          GROUP: ${{ vars.AZURE_APPLICATIONINSIGHTS_RESOURCE_GROUP || 'rg-corgtex-selfserve-production-wus3' }}
+        run: az monitor app-insights query --app "$APP" --resource-group "$GROUP" --analytics-query 'customEvents | take 0' --only-show-errors -o none
+      - id: inventory
+        env: *ops
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp)"
+          trap 'rm -f "$scratch"' EXIT
+          payload="$(jq -cn --arg id "$RELEASE_INPUT_DEPLOYMENT_ID" --arg class "$RELEASE_INPUT_WORKLOAD_CLASS" --arg acr "$MANAGED_AZURE_ACR_NAME" --arg reason "$RELEASE_INPUT_REASON" '{deploymentId:$id, workloadClass:$class, acrName:$acr, acrServer:($acr+".azurecr.io"), reason:$reason}')"
+          if ! timeout 60s node scripts/control-plane.mjs call freeze_managed_release_inventory "$payload" > "$scratch" 2>/dev/null; then
+            node scripts/release/managed-azure-readiness.mjs diagnose
+            exit 1
+          fi
+          node scripts/release/managed-azure-single-run-preflight.mjs inventory "$scratch"
+      - id: preview
+        env:
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
+          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
+          READINESS: ${{ toJSON(needs.readiness.outputs) }}
+          PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
+          INVENTORY_REF: ${{ steps.inventory.outputs.ref }}
+          INVENTORY_HASH: ${{ steps.inventory.outputs.sha256 }}
+          INVENTORY_EXPIRY: ${{ steps.inventory.outputs.valid_until }}
+        run: node scripts/release/guided-release.mjs preview
+
+  approve:
+    name: Approve Selfserve plan ${{ needs.preview.outputs.plan }}
+    if: "!cancelled() && inputs.operation == 'release' && needs.preview.result == 'success' && needs.preview.outputs.plan != ''"
+    needs: preview
+    environment: selfserve-release-approval
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - name: Verify approval history for this exact run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/guided-release.mjs approval
+
+  execute:
+    name: Recheck the approved plan and run the existing managed transaction
+    needs: [readiness, images, preview, approve]
+    if: >-
+      !cancelled() && inputs.operation == 'release' && needs.approve.result == 'success' &&
+      needs.preview.result == 'success' && needs.images.result == 'success' && needs.readiness.result == 'success'
+    environment: managed-azure-release-production
+    permissions: *managed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - name: Reject superseded main and obsolete approvals
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+      - *registry
+      - *azure
+      - name: Bind digests and verify both roles under the managed lease
+        env:
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
+          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
+          GHCR_IMPORT_USERNAME: ${{ secrets.GHCR_IMPORT_TOKEN && vars.GHCR_IMPORT_USERNAME || github.actor }}
+          GHCR_IMPORT_TOKEN: ${{ secrets.GHCR_IMPORT_TOKEN || github.token }}
+          READINESS: ${{ toJSON(needs.readiness.outputs) }}
+          PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
+          INVENTORY_REF: ${{ needs.preview.outputs.ref }}
+          INVENTORY_HASH: ${{ needs.preview.outputs.hash }}
+          INVENTORY_EXPIRY: ${{ needs.preview.outputs.expires }}
+          APPROVED_PLAN: ${{ needs.preview.outputs.plan }}
+        run: node scripts/release/guided-release.mjs execute
+
+  validation:
+    needs: [execute, images]
+    if: "!cancelled() && needs.execute.result == 'success' && needs.images.result == 'success'"
+    uses: ./.github/workflows/production-validation.yml
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      pull-requests: read
+      id-token: write
+    with:
+      validation_target: selfserve-validation
+      expected_git_sha: ${{ github.sha }}
+      web_digest: ${{ needs.images.outputs.web_digest }}
+      client_readiness_routes: leads
+
+  result:
+    name: Confirm the release outcome
+    needs: [preview, execute, validation]
+    if: "!cancelled()"
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - env:
+          OPERATION: ${{ inputs.operation }}
+          PREVIEW: ${{ needs.preview.result }}
+          EXECUTE: ${{ needs.execute.result }}
+          VALIDATION: ${{ needs.validation.result }}
+          VERIFIED_SHA: ${{ needs.validation.outputs.expected_git_sha }}
+          SMOKE: ${{ needs.validation.outputs.smoke_proof }}
+          OBSERVED: ${{ needs.validation.outputs.observed }}
+        run: |
+          if [[ "$PREVIEW" != success ]]; then
+            echo "Preparation stopped. Inspect the first failed check. No deployment was authorized." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ "$OPERATION" == preview ]]; then
+            echo "Preview only. No serving changes." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$EXECUTE:$VALIDATION:$SMOKE:$OBSERVED" == success:success:true:true && "$VERIFIED_SHA" == "$GITHUB_SHA" ]]; then
+            echo "Selfserve $GITHUB_SHA passed web, worker, schema, smoke and observation checks. Confirm affected customer behavior before updating the accepted version." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Release unverified. Inspect both roles and the retained lease before retrying. Keep the incident open." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

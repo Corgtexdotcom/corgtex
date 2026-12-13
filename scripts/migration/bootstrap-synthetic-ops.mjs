@@ -36,6 +36,17 @@ export async function withDatabase(config, run) {
 export function dockerTools(supervisor, deadline, env = process.env) {
   return args => supervisor.run("docker", args, { deadline, env: localToolEnvironment(env), maxBytes: 4 * 1024 * 1024 });
 }
+
+// The init banner precedes the final TCP listener. Connecting through the
+// relay too soon can turn a refusal into an unexpected TLS disconnect.
+export async function sourceListenerReady(docker, container) {
+  const status = await docker(["exec", container, "sh", "-c",
+    'status=0; pg_isready -q -h 127.0.0.1 -p 5432 -U postgres -d postgres -t 1 || status=$?; echo "$status"']);
+  // Only rejecting connections (1) and no response (2) are retryable.
+  check(["0", "1", "2"].includes(status), "SOURCE_LISTENER_PROBE_FAILED");
+  return status === "0";
+}
+
 export async function resolveSourceImage(docker) {
   let images;
   try { images = JSON.parse(await docker(["image", "inspect", SOURCE_IMAGE])); }
@@ -162,9 +173,10 @@ export async function bootstrapSource({ bundle, directory, evidenceDirectory, su
     phase("WAIT_DATABASE");
     let ready = false;
     const startupDeadline = Math.min(deadline, Date.now() + 60000);
+    const startupDocker = dockerTools(supervisor, startupDeadline);
     while (Date.now() < startupDeadline && !ready) {
-      const logs = await docker(["logs", owned.container]);
-      if (logs.includes("PostgreSQL init process complete")) {
+      const logs = await startupDocker(["logs", owned.container]);
+      if (logs.includes("PostgreSQL init process complete") && await sourceListenerReady(startupDocker, owned.container)) {
         try { await withDatabase(config, c => c.query("SELECT 1")); ready = true; }
         catch (e) { if (!["ECONNREFUSED", "57P03"].includes(e.code)) throw e; }
       }

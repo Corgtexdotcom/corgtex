@@ -47,7 +47,7 @@ Use the following sequence to safely upgrade your environment.
     - Web and worker have been redeployed after variable changes.
     - The web health endpoint returns healthy and fresh logs do not include `StorageProvider: Missing S3/R2 endpoint`.
 
-    Client deployments such as Crina should be checked independently from the main Corgtex production project. Do not assume one Railway project inherits Redis or bucket configuration from another.
+    Check each client deployment independently from the main Corgtex production project. Do not assume one Railway project inherits Redis or bucket configuration from another.
   </Step>
 </Steps>
 

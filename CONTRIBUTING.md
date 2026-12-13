@@ -58,9 +58,10 @@ See [Testing](docs/contributing/testing.mdx).
   ignored `.artifacts/` and link it through Corgtex Build Artifacts or a safe private
   fallback.
 
-Required CI and live PR metadata checks validate the contract, security hygiene,
-tests, build, and documentation. An independent reviewer evaluates the complete
-current diff and objective risks. See [Agent delivery](docs/contributing/agent-pipeline.mdx) and
+The owner reviews the diff while CI runs. A separate read-only check refreshes
+PR details on edits and flags unchecked items as advice. Maintainers may enable
+squash auto-merge for accepted routine work under their control. Critical changes
+and external contributions get a manual merge after review. See [Agent delivery](docs/contributing/agent-pipeline.mdx) and
 [Branching and pull requests](docs/contributing/pull-requests.mdx).
 
 ## Public documentation

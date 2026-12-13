@@ -1,3 +1,4 @@
+import { guidedTransaction } from "./guided-release.mjs";
 import * as adoption from "./managed-azure-selfserve-baseline.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -1313,5 +1314,58 @@ describe("forward CLI ARM pacing lease ownership", () => {
       await expect(deps.readExclusiveState({ target, role: "web", signal: controller.signal })).rejects.toThrow("AZURE_ARM_PACING_ABORTED");
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally { fetchSpy.mockRestore(); }
+  });
+});
+
+describe("guided Selfserve promotion from a frozen plan", () => {
+  const images = {
+    web_digest: digests.nextWeb, worker_digest: digests.nextWorker, baseline_web_digest: digests.web,
+    recovery_web_digest: digests.web, recovery_worker_digest: digests.worker,
+  };
+  const env = {
+    GITHUB_SHA: nextSha, GITHUB_RUN_ID: "123",
+    READINESS: JSON.stringify({ baseline_sha: baseSha, baseline_version: "release-1", recovery_sha: recoverySha }),
+    PROVEN_IMAGES: JSON.stringify(images), RELEASE_INPUT_REASON: input.reason,
+    INVENTORY_REF: inventoryRef, INVENTORY_HASH: inventorySha256, INVENTORY_EXPIRY: "2030-01-01T00:00:00Z",
+    MANAGED_AZURE_ACR_NAME: input.acrName, MANAGED_AZURE_ACR_RESOURCE_GROUP: input.acrResourceGroup,
+  };
+  const clock = () => Date.parse("2026-01-01");
+  const fixture = () => dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" }).deps;
+
+  it("previews with no writes and executes exactly the approved release once", async () => {
+    const dry = fixture();
+    const { plan, result } = await guidedTransaction(env, false, dry, clock);
+    expect(result.status).toBe("DRY_RUN_READY");
+    expect(dry.lease.mock.calls.map(([op]) => op)).toEqual(["preflight"]);
+    expect(dry.importRole).not.toHaveBeenCalled();
+    const live = fixture();
+    const out = await guidedTransaction({ ...env, APPROVED_PLAN: plan }, true, live, clock);
+    expect(out.result.status).toBe("SUCCEEDED");
+    expect(live.lease.mock.calls.filter(([op]) => op === "acquire")).toHaveLength(1);
+    expect(live.acceptanceProbe).toHaveBeenCalledOnce();
+    expect(live.observeNewRelease).toHaveBeenCalledOnce();
+  });
+
+  it.each(["web_digest", "worker_digest", "recovery_web_digest", "recovery_worker_digest", "baseline_web_digest"])(
+    "refuses drift of %s before a lease or provider write", async (key) => {
+      const deps = fixture();
+      const next = { ...images, [key]: "sha256:" + "f".repeat(64) };
+      await expect(guidedTransaction({ ...env, PROVEN_IMAGES: JSON.stringify(next) }, false, deps, clock)).rejects.toThrow(/changed/);
+      expect(deps.lease.mock.calls.map(([op]) => op)).toEqual(["preflight"]);
+      expect(deps.importRole).not.toHaveBeenCalled();
+    });
+
+  it("rejects missing or expired inventory evidence, missing worker and a changed run", async () => {
+    const { plan } = await guidedTransaction(env, false, fixture(), clock);
+    for (const change of [
+      { INVENTORY_EXPIRY: "invalid" }, { INVENTORY_EXPIRY: "2024-01-01" }, { INVENTORY_HASH: "" },
+      { GITHUB_RUN_ID: "124" }, { APPROVED_PLAN: "" }, { RELEASE_INPUT_REASON: "Changed purpose" },
+      { PROVEN_IMAGES: JSON.stringify({ ...images, worker_digest: "" }) },
+    ]) {
+      const deps = fixture();
+      await expect(guidedTransaction({ ...env, APPROVED_PLAN: plan, ...change }, true, deps, clock)).rejects.toThrow();
+      expect(deps.lease.mock.calls.some(([op]) => op === "acquire")).toBe(false);
+      expect(deps.patchTemplate).not.toHaveBeenCalled();
+    }
   });
 });

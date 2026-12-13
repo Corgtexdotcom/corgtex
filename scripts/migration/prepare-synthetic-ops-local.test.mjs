@@ -9,7 +9,25 @@ vi.mock("./synthetic-ops-source.mjs", async original => ({ ...await original(), 
 import { SOURCE_PINS, verifyBundle } from "./synthetic-ops-source.mjs";
 import { prepareLocal, cleanupPreparation, localPreparationEnvironment, readSourcePhase } from "./prepare-synthetic-ops-local.mjs";
 import { SyntheticSubprocesses } from "./synthetic-subprocess.mjs";
-import { LABEL } from "./bootstrap-synthetic-ops.mjs";
+import { LABEL, sourceListenerReady } from "./bootstrap-synthetic-ops.mjs";
+
+describe("synthetic PostgreSQL listener before the authenticated TLS query", () => {
+  it("waits for TCP acceptance after the init banner", async () => {
+    const docker = vi.fn().mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+    for (const expected of [false, false, true]) {
+      await expect(sourceListenerReady(docker, "fixture")).resolves.toBe(expected);
+    }
+    expect(docker.mock.calls[0][0]).toEqual(["exec", "fixture", "sh", "-c",
+      expect.stringContaining("pg_isready -q -h 127.0.0.1 -p 5432 -U postgres -d postgres -t 1")]);
+  });
+  it.each(["3", "127", ""])("rejects invalid probe result %j", async status => {
+    await expect(sourceListenerReady(async () => status, "fixture")).rejects.toMatchObject({ code: "SOURCE_LISTENER_PROBE_FAILED" });
+  });
+  it("preserves the supervisor deadline failure", async () => {
+    const docker = vi.fn().mockRejectedValue({ code: "CHILD_DEADLINE" });
+    await expect(sourceListenerReady(docker, "fixture")).rejects.toMatchObject({ code: "CHILD_DEADLINE" });
+  });
+});
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform"), arch = Object.getOwnPropertyDescriptor(process, "arch");
 let root, directory, calls, owned, ready, childError, ownerMismatch, cleanupFailure;

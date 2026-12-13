@@ -1,0 +1,80 @@
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+import { approved, fullCiRun, trustedRun } from "./guided-release.mjs";
+import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs";
+
+const repo = "Corgtexdotcom/corgtex";
+const sha = "a".repeat(40);
+const env = {
+  GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_ACTOR: "puncar-dev",
+  GITHUB_WORKFLOW_REF: repo + "/.github/workflows/guided-release.yml@refs/heads/main",
+  GITHUB_REF: "refs/heads/main", GITHUB_REF_PROTECTED: "true", GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1",
+  GITHUB_SHA: sha, RELEASE_INPUT_RELEASE_SHA: sha, RELEASE_INPUT_REASON: "Verify delivery",
+  RELEASE_INPUT_DEPLOYMENT_ID: SELFSERVE_RELEASE_HOST_ID, RELEASE_INPUT_WORKLOAD_CLASS: "ACTIVE_CLIENT_PRIMARY",
+};
+
+describe("guided main-only release", () => {
+  it("rejects every untrusted source, different target, or replay", () => {
+    expect(() => trustedRun(env)).not.toThrow();
+    for (const key of Object.keys(env).filter(key => key !== "GITHUB_RUN_ID")) {
+      expect(() => trustedRun({ ...env, [key]: "other" })).toThrow();
+    }
+  });
+
+  it("does not accept an empty or auto-created approval environment", async () => {
+    const good = { state: "approved", user: { login: "puncar-dev" }, environments: [{ name: "selfserve-release-approval" }] };
+    await approved(env, async path => {
+      expect(path).toBe("actions/runs/42/approvals");
+      return [good];
+    });
+    for (const reviews of [[], [{ ...good, user: { login: "outsider" } }], [{ ...good, state: "rejected" }],
+      [{ ...good, environments: [{ name: "fleet-release-production" }] }]]) {
+      await expect(approved(env, async () => reviews)).rejects.toThrow(/Missing owner/);
+    }
+  });
+
+  it("does not promote a docs pass, wrong SHA, partial rerun or cancelled run as full CI", async () => {
+    const run = { head_sha: sha, head_branch: "main", event: "push", id: 5, head_repository: { full_name: repo },
+      conclusion: "success", status: "completed" };
+    const checks = ["Lint, Typecheck & Native Checks", "Lint, Typecheck & Test", "Build application and site",
+      "Verify database fixtures and schema", ...[1,2,3,4,5].map(i => "Unit & Integration Tests (" + i + "/5)")];
+    const check = (candidate, jobs = checks) => fullCiRun(sha, async path => path.includes("/jobs")
+      ? { jobs: jobs.map(name => ({ name, conclusion: "success" })) } : { workflow_runs: [candidate] });
+    expect(await check(run)).toBe(5);
+    expect(await check({ ...run, event: "workflow_dispatch" })).toBe(5);
+    for (const override of [{ head_sha: "b".repeat(40) }, { head_branch: "other" }, { event: "pull_request" },
+      { conclusion: "cancelled" }, { status: "in_progress" }]) {
+      expect(await check({ ...run, ...override })).toBeNull();
+    }
+    expect(await check(run, ["Build", "Database Sync", "Lint, Typecheck & Test"])).toBeNull();
+    expect(await check(run, checks.slice(0, -1))).toBeNull();
+  });
+
+  it("uses one dispatch, one frozen inventory and an approval before the existing transaction", () => {
+    const read = name => parse(readFileSync(".github/workflows/" + name + ".yml", "utf8"));
+    const workflow = read("guided-release");
+    const { jobs } = workflow;
+    expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+    expect(workflow.on.workflow_dispatch.inputs.operation.default).toBe("preview");
+    expect(workflow.concurrency).toEqual({ group: "managed-azure-release-" + SELFSERVE_RELEASE_HOST_ID, "cancel-in-progress": false });
+    expect(JSON.stringify(workflow).match(/freeze_managed_release_inventory/g)).toHaveLength(1);
+    expect(jobs.approve.environment).toBe("selfserve-release-approval");
+    expect(jobs.approve.needs).toBe("preview");
+    expect(jobs.execute.needs).toContain("approve");
+    expect(jobs.execute.if).toContain("needs.approve.result == 'success'");
+    expect(jobs.execute.steps.at(-1).env.INVENTORY_REF).toContain("needs.preview.outputs.ref");
+    expect(jobs.execute.steps.at(-1).env.APPROVED_PLAN).toContain("needs.preview.outputs.plan");
+    expect(jobs.validation.with.web_digest).toContain("needs.images.outputs.web_digest");
+    expect(jobs.validation.with.expected_git_sha).toContain("github.sha");
+    expect(jobs.result.steps[0].run).toContain("success:success:true:true");
+    for (const job of Object.values(read("managed-azure-release").jobs)) {
+      const steps = JSON.stringify(job.steps);
+      expect(steps).toContain("managed-azure-readiness.mjs diagnose");
+      if (steps.includes("--execute true")) {
+        expect(steps.indexOf("--execute false")).toBeLessThan(steps.indexOf("--execute true"));
+        expect(steps).toContain("managed-azure-single-run-preflight.mjs preflight");
+      }
+    }
+  });
+});

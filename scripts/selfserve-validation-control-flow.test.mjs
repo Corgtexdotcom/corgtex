@@ -7,12 +7,90 @@ import { parse } from "yaml";
 import { validationRunTarget, selfserveReadRequestAllowed, SELFSERVE_VALIDATION_TARGET as target } from "./lib/selfserve-validation-target.mjs";
 import { navigationFailureKind } from "./selfserve-validation-navigation.mjs";
 import { buildObservationSummary } from "./post-deploy-observation-gate.mjs";
+import { scheduledHealth } from "./production-scheduled-health.mjs";
+import { OPS_HEALTH_URL } from "./ops-public-health.mjs";
+import { databaseIdentity } from "./accepted-core-baseline.mjs";
 
 const ci = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 const validation = parse(readFileSync(new URL("../.github/workflows/production-validation.yml", import.meta.url), "utf8"));
 const SHA = "b".repeat(40), SOURCE = "a".repeat(40);
 const health = () => ({ status: "ok", service: "web", database: "up", schema: "ready", app: "corgtex", auth: "password-session",
   release: { gitSha: SHA, configured: { gitSha: SHA }, runtime: { gitSha: SHA, evidence: "baked" } } });
+
+describe("scheduled public health", () => {
+  it("uses a credential-free job and skips the entire authenticated chain", () => {
+    const schedule = validation.jobs["scheduled-health"];
+    expect(schedule.if).toContain("github.event_name == 'schedule'");
+    expect(schedule.permissions).toEqual({ contents: "read" });
+    expect(schedule.environment).toBeUndefined();
+    expect(JSON.stringify(schedule)).not.toMatch(/secrets\.|id-token|workflow_dispatch|git push/);
+    expect(schedule.steps.at(-1).env).toEqual({ SELFSERVE_VALIDATION_ACCEPTED_SHA: "${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}" });
+    expect(schedule.steps.at(-1).run).toBe("node scripts/production-scheduled-health.mjs");
+    expect(validation.jobs["validation-context"].if).toBe(
+      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Corgtexdotcom/corgtex'");
+    for (const [name, job] of Object.entries(validation.jobs)) {
+      if (name !== "scheduled-health" && name !== "validation-context") expect(job.needs).toContain("validation-context");
+    }
+  });
+  it("reads only pinned public health endpoints and distinguishes the accepted and baked versions", async () => {
+    const urls = [];
+    const fetchImpl = async (url, opts) => {
+      expect(opts).toMatchObject({ method: "GET", redirect: "error" });
+      expect(opts.headers).toEqual({ Accept: "application/json", "Cache-Control": "no-cache" });
+      urls.push(url);
+      return Response.json(health());
+    };
+    expect((await scheduledHealth({ acceptedSha: SHA, fetchImpl })).ok).toBe(true);
+    expect(urls).toEqual([`${target.origin}/api/health`, OPS_HEALTH_URL]);
+    const drift = await scheduledHealth({ acceptedSha: SOURCE, fetchImpl });
+    expect(drift.ok).toBe(false);
+    expect(drift.summary).toContain(SHA);
+    expect(drift.summary).toContain(SOURCE);
+    expect(drift.summary).toContain("Reconcile");
+  });
+  it.each(["ops", "configured-only", "drift", "unhealthy", "bad-json", "bad-accepted"])(
+    "fails safely on %s without exposing response or input values", async (scenario) => {
+      const marker = "PRIVATE_UNTRUSTED_VALUE";
+      const fetchImpl = async (url) => {
+        const payload = { ...health(), marker };
+        if (url === OPS_HEALTH_URL) {
+          if (scenario === "ops") payload.schema = "down";
+        } else {
+          if (scenario === "bad-json") return new Response(marker, { headers: { "content-type": "application/json" } });
+          if (scenario === "configured-only") delete payload.release.runtime;
+          if (scenario === "drift") payload.release.configured.gitSha = marker;
+          if (scenario === "unhealthy") payload.database = "down";
+        }
+        return Response.json(payload);
+      };
+      const result = await scheduledHealth({ acceptedSha: scenario === "bad-accepted" ? marker : SHA, fetchImpl });
+      expect(result.ok).toBe(false);
+      expect(result.summary).not.toContain(marker);
+    });
+});
+
+describe("guided release validation settings", () => {
+  const check = parse(readFileSync(new URL("../.github/actions/check-guided-validation/action.yml", import.meta.url), "utf8"));
+  const run = (index, env) => spawnSync("bash", ["-ec", check.runs.steps[index].run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+  it("checks pinned fixture images before deployment", () => {
+    const env = { SELFSERVE_ISOLATED_BROWSER_IMAGE: "mcr.microsoft.com/playwright@sha256:" + "2".repeat(64),
+      SELFSERVE_ISOLATED_PG_IMAGE: "pgvector/pgvector@sha256:" + "3".repeat(64) };
+    expect(run(0, env).status).toBe(0);
+    expect(run(0, { ...env, SELFSERVE_ISOLATED_PG_IMAGE: "pgvector/pgvector:latest" }).status).not.toBe(0);
+  });
+  it("checks dedicated credentials and schema binding locally and sanitizes URL errors", () => {
+    const url = "postgresql://auditor:synthetic@localhost/corgtex?schema=public&sslmode=verify-full";
+    const env = { SELFSERVE_VALIDATION_EMAIL: "owner@example.invalid", SELFSERVE_VALIDATION_PASSWORD: "fixture",
+      SELFSERVE_DATABASE_IDENTITY_SHA256: databaseIdentity(url), SELFSERVE_SCHEMA_AUDITOR_URL: url };
+    expect(run(1, env).status).toBe(0);
+    for (const bad of [{ SELFSERVE_VALIDATION_PASSWORD: "" }, { SELFSERVE_SCHEMA_AUDITOR_URL: "PRIVATE_SECRET" },
+      { SELFSERVE_DATABASE_IDENTITY_SHA256: "0".repeat(64) }]) {
+      const result = run(1, { ...env, ...bad });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr + result.stdout).not.toMatch(/PRIVATE_SECRET|synthetic/);
+    }
+  });
+});
 
 describe("one pinned target through the entire automatic validation chain", () => {
   it("pins the live Chromium setup to Ubuntu 24.04 supported by the locked Playwright", () => {
@@ -24,7 +102,15 @@ describe("one pinned target through the entire automatic validation chain", () =
     expect(ci.jobs["observe-prod"]).toBeUndefined();
     expect(observe.needs).toEqual(["validation-context", "selfserve-outcome"]);
     expect(observe.if).toContain("github.ref == 'refs/heads/main'");
-    expect(observe.if).toContain("github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'");
+    expect(observe.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(observe.if).not.toContain("schedule");
+    expect(observe.environment).toBe("${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && 'managed-azure-release-production' || 'fleet-release-production' }}");
+    expect(validation.on.workflow_call.inputs.expected_git_sha.required).toBe(true);
+    expect(validation.on.workflow_call.inputs.web_digest.required).toBe(true);
+    expect(validation.jobs["selfserve-isolated"].env.SELFSERVE_ISOLATED_WEB_IMAGE)
+      .toContain("format('ghcr.io/corgtexdotcom/corgtex/web@{0}', inputs.web_digest)");
+    expect(validation.on.workflow_call.outputs.observed.value).toBe("${{ jobs.observe-prod.outputs.observed }}");
+    expect(observe.steps.at(-1).run).toContain("observed=true");
     expect(observe.if).toContain("needs.validation-context.outputs.target == 'selfserve-validation'");
     expect(observe.if).toContain("!cancelled()");
     expect(observe.if).toContain("needs.selfserve-outcome.result == 'success'");

@@ -29,14 +29,29 @@ optional, not a delivery gate. When the head changes, recheck affected behavior;
 unchanged tests and findings can be reused. Valid metadata edits alone need no
 repeat code review or custom attestation.
 
-Required CI and live metadata checks run automatically. Native GitHub protection
-requires an up-to-date branch, resolved conversations, and passing checks before
-merge. No separate approval or merge queue is required, and only `beepto-codex`,
-`puncar-dev`, and `Corgtex-builder` may merge to `main`. The authoritative
-configuration and check names are in the [live protection setup](https://github.com/Corgtexdotcom/corgtex/blob/main/.codex/ops/github-setup.md).
+A read-only PR Policy job checks changes to the description, labels and diff.
+Unchecked acceptance boxes produce one advisory. Correct stale details on the
+same PR. Editing the description alone refreshes the policy check without
+restarting the engineering tests.
 
-## Holds and recovery
+## Merge
 
-Respect `halt-agents` and `needs-replan`. Use them for an explicit hold or real
-impasse, not an ordinary failed test. Recovery uses the existing `auto-revert` path.
-A protection bypass requires an explicit instruction for the named operation.
+Only `beepto-codex`, `puncar-dev` and `Corgtex-builder` may merge to `main`.
+Keep the branch up to date and resolve conversations. No separate approval or
+merge queue is required. See the [six required checks](https://github.com/Corgtexdotcom/corgtex/blob/main/.codex/ops/github-setup.md).
+
+For routine work on a trusted branch under your control, review the latest diff
+and confirm acceptance while CI runs. Check the PR for holds. Select squash
+auto-merge to finish as soon as protection permits. If already green, select
+squash merge. Merge critical changes and external contributions manually after
+review. Each path uses the same required checks.
+
+Disable auto-merge before another push or hold. Put held work in draft and
+respect `halt-agents` and `needs-replan`. A label alone cannot prevent GitHub
+from merging.
+
+## After merge
+
+Record the merged commit and intended target. Keep runtime fixes open until the
+target runs the fix and the affected workflow passes. Follow the approved
+recovery procedure for the serving host if validation fails.

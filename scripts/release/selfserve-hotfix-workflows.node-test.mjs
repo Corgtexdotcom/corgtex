@@ -73,7 +73,7 @@ test("validation binds admitted image before isolation and keeps existing named-
   assert.ok(steps.findIndex((s) => s.run?.includes("selfserve-hotfix-gate.mjs validation"))
     < steps.findIndex((s) => s.run?.includes("selfserve-validation-isolated.mjs --prepare")));
   assert.ok(jobs["selfserve-live"].needs.includes("selfserve-isolated"));
-  assert.equal(jobs["selfserve-live"].environment, "fleet-release-production");
+  assert.equal(jobs["selfserve-live"].environment, "${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && 'selfserve-release-validation' || 'fleet-release-production' }}");
   assert.match(runs(jobs["selfserve-live"]), /selfserve-validation-smoke.mjs/);
   assert.match(runs(jobs["selfserve-live"]), /selfserve-validation-schema.mjs/);
 });

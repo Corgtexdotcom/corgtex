@@ -31,7 +31,7 @@ export async function recoveryAttribution(env = process.env) {
 
 export async function recoveryIntent(env = process.env, fetchImpl = fetch) {
   const intent = await recoveryAttribution(env);
-  if (intent.action !== "fleet-release") return intent;
+  if (intent.action !== "review-managed-recovery") return intent;
   const response = await fetchImpl(`${SELFSERVE_VALIDATION_TARGET.origin}/api/health`, {
     redirect: "error", cache: "no-store", headers: { "cache-control": "no-cache" }, signal: AbortSignal.timeout(30000),
   });
