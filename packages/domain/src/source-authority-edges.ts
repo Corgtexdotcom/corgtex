@@ -104,6 +104,16 @@ export function sourceAuthorityDelegate(db: SourceAuthorityClient, table: string
   invariant(SOURCE_AUTHORITY_TABLES.includes(table), 409, "SOURCE_LOCK_UNSUPPORTED", "Source authority table is not registered.");
   const delegate = (db as unknown as Record<string, unknown>)[table[0].toLowerCase() + table.slice(1)] as Delegate | undefined;
   invariant(delegate?.findFirst && delegate.findMany, 409, "SOURCE_LOCK_UNSUPPORTED", "Source authority storage is unavailable.");
+  if (table === "Member") {
+    // The practice counter invalidates old mandates. SourcePermissionEpoch already
+    // fences restored membership and must still report PERMISSION_CHANGED.
+    const fields = (args: Record<string, unknown>) =>
+      args.select ? args : { ...args, omit: { practiceEpoch: true } };
+    return {
+      findFirst: args => delegate.findFirst(fields(args)),
+      findMany: args => delegate.findMany(fields(args)),
+    };
+  }
   if (table === "TranscriptTransportArchive") {
     const select = { id: true, workspaceId: true, connectionId: true, provider: true, configurationHash: true, wireHash: true, cipherHash: true, byteSize: true, createdAt: true };
     return { findFirst: args => delegate.findFirst({ ...args, select }), findMany: args => delegate.findMany({ ...args, select }) };

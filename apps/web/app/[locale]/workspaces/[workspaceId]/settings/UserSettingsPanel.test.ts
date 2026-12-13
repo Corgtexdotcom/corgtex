@@ -33,6 +33,13 @@ function renderPanel(locale: "en" | "es", count = 1) {
 }
 
 describe("User settings accessibility", () => {
+  it("prevents edits and native submissions before profile saving is available", () => {
+    const form = renderPanel("en").match(/<form\b[^>]*>[\s\S]*?<\/form>/)?.[0];
+    expect(form).toContain("-display-name");
+    expect(form).toMatch(/^<form\b[^>]*\binert\b/);
+    expect(form).toMatch(/<button type="submit" disabled/);
+  });
+
   it.each(["en", "es"] as const)("associates every profile and delivery control with its visible %s label", (locale) => {
     const html = renderPanel(locale);
     const labels = new Map([...html.matchAll(/<label[^>]*for="([^"]+)"[^>]*>([^<]+)<\/label>/g)].map((match) => [match[1], match[2]]));

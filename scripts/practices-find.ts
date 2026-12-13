@@ -167,14 +167,19 @@ export async function exerciseFinder({ team, cases, base, ownerPage, reader, rev
     assert.equal(await ownerPage.locator("[data-record], [data-finder], [data-commitment-thread], [data-member-day], [data-case-id]").count(), 0);
   }
   await ownerPage.locator("[data-profile-name] a").click();
-  const displayName = ownerPage.locator('input[id$="-display-name"]');
+  const displayName = ownerPage.locator('form[data-ready="true"] input[id$="-display-name"]');
   await displayName.waitFor();
   assert.equal(await displayName.inputValue(), "");
   await displayName.fill("Ari Alder");
-  await Promise.all([
-    ownerPage.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/settings")),
+  const [saved] = await Promise.all([
+    ownerPage.waitForResponse(r => r.request().method() === "POST" && !!r.request().headers()["next-action"]
+      && new URL(r.url()).pathname === new URL(base).pathname + "/settings"),
     displayName.press("Enter"),
   ]);
+  assert.equal(saved.status(), 200);
+  await ownerPage.locator('form[data-ready="true"] button[type=submit]:enabled').first().waitFor();
+  const profile = await prisma.user.findUniqueOrThrow({ where: { id: owner.actor.user.id }, select: { displayName: true } });
+  assert.equal(profile.displayName, "Ari Alder");
   await ownerPage.goto(base + "/practices/find");
   const restored = await lookup(ownerPage, "collection 17:00");
   assert.equal(restored.items[0].applies, "FALLBACK");
