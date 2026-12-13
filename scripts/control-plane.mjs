@@ -77,6 +77,13 @@ async function requestMcp(method, params = {}) {
     }),
   });
   const body = await response.json().catch(() => null);
+  // The baseline workflow redirects success JSON to a private file. Only
+  // allowlisted diagnostics may reach its public error log.
+  if (params.name === "get_managed_release_bootstrap_target"
+    && (!response.ok || body?.error || !body?.result || body.result.isError)) {
+    const { bootstrapFailure } = await import("./release/managed-azure-readiness.mjs");
+    throw new Error(bootstrapFailure(response.status, body?.error?.code));
+  }
   if (!response.ok || body?.error) {
     throw new Error(body?.error?.message || `MCP request failed with status ${response.status}.`);
   }
