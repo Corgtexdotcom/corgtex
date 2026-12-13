@@ -125,6 +125,8 @@ The test checks an expired collection trial, the budget and ballot rules, two ov
 
 When a profile has no display name, the new pages link to the existing user settings. Choose a name and save it before returning to the page. The script exercises this step on a fictional account. Existing eligibility rules for Actions and approvals stay in effect.
 
+The last step opens 13 market shifts and claims the only shift on the second search page. On the next page request the updated search starts again at page one, with the claimed shift first. Both pages together must contain 13 distinct shifts. On the administrator's board, an unrelated unsent draft survives a failed connection, a retry and the volunteer's change. The board hides its controls during a failed read and drops the old forms when the viewer or access changes. Drafts live only in the open page. Navigating away or reloading can discard them.
+
 ## Verify a restored copy
 
 Run immediately after a successful replay. Keep the IDs from that replay and perform the comparison before any live deadline in the fixture passes. Use only the dedicated fictional database from this guide. The copy must be empty. The following commands need Bash with pipefail support.

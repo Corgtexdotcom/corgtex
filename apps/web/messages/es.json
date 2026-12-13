@@ -10,6 +10,7 @@
     "hint": "Busca por título, condiciones, fuente o alternativa. Deben coincidir todas las palabras.",
     "submitHint": "Pulsa Buscar para ver los resultados de estas palabras.",
     "checking": "Verificando los registros actuales…",
+    "restarted": "Los resultados cambiaron. Volvimos a la primera página para que no te pierdas ningún registro.",
     "counts": "{count, plural, one {# resultado} other {# resultados}} · {active} en vigor",
     "failed": "No se pudieron verificar los registros actuales. Vuelve a comprobarlos antes de actuar.",
     "retry": "Reintentar",

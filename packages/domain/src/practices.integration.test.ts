@@ -177,7 +177,7 @@ describe("workspace practices under a fixed clock", () => {
   }));
 
   it("paginates simultaneous review shifts and revokes a mandate after a role change", () => runWithPracticeClock(start, async () => {
-    const { owner, partner, admin, workspaceId, caseId, open, opening, send, read } = scenario("consultancy");
+    const { owner, partner, admin, workspaceId, caseId, open, opening, send } = scenario("consultancy");
     const outsider = scenario("startup").owner;
     await expect(send(owner, 0, opening())).rejects.toMatchObject({ status: 403 });
     await expect(send(outsider, 0, opening())).rejects.toMatchObject({ status: 403 });
@@ -213,9 +213,17 @@ describe("workspace practices under a fixed clock", () => {
     expect(first.hasMore).toBe(true);
     expect(second.hasMore).toBe(false);
     expect([...first.items, ...second.items].map(item => item.caseId).sort()).toEqual(ids.sort());
+    // All original openings share a timestamp. The UUID tie-breaker can put
+    // the first claimed shift on page two, where we explicitly stopped it.
+    const ongoing = scenario("consultancy");
+    await ongoing.open(review);
+    await ongoing.send(partner, 1, { kind: "CLAIM" });
+    expect((await ongoing.read()).state.phase).toBe("ACTIVE");
     const where = { id: owner.memberId };
     await prisma.member.update({ where, data: { role: "FACILITATOR" } });
     await prisma.member.update({ where, data: { role: "CONTRIBUTOR" } });
-    expect((await read()).state.phase).toBe("REVIEW");
+    expect((await ongoing.read()).state.phase).toBe("REVIEW");
+    const stopped = await listPractices(admin.actor, workspaceId, { caseId: unseen });
+    expect(stopped.items[0].state.phase).toBe("STOPPED");
   }));
 });

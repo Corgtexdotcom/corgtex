@@ -6,7 +6,7 @@ import type { PracticeSearchItem, PracticeSearchResult } from "@corgtex/domain";
 import en from "@/messages/en.json";
 import es from "@/messages/es.json";
 import { PracticeFinder } from "./PracticeFinder";
-import { checkResult, findRecords, nextChange } from "./search-response";
+import { checkResult, findRecords, nextChange, readSearchPage } from "./search-response";
 
 const now = "2027-03-02T12:00:00.000Z";
 const later = "2027-03-03T12:00:00.000Z";
@@ -16,6 +16,7 @@ const rule: PracticeSearchItem = {
   lead: "Bee", owner: "Eli",
 };
 const page: PracticeSearchResult = {
+  revision: "a".repeat(64),
   query: "", page: 1, now, nextChangeAt: later, activeTotal: 1, total: 1, hasMore: false, items: [rule],
 };
 
@@ -60,12 +61,32 @@ describe("the authority shown on a search result", () => {
   });
   it("fails closed for a changed query, a truncated page, elapsed terms and conflicting metadata", () => {
     for (const change of [
-      { query: "another" }, { page: 2 }, { items: [] }, { activeTotal: 2 }, { hasMore: true },
+      { revision: "" }, { query: "another" }, { page: 2 }, { items: [] }, { activeTotal: 2 }, { hasMore: true },
       { now: later }, { nextChangeAt: now }, { total: 2, items: [rule, rule] },
       { items: [{ ...rule, phase: "STOPPED" as const }] },
     ]) {
       expect(() => checkResult({ ...page, ...change }, { query: "", page: 1 })).toThrow();
     }
+  });
+  it("returns to page one on reordering and never renders a page with a stale offset", async () => {
+    const revision = "b".repeat(64);
+    const second = { ...page, revision, total: 13, page: 2 };
+    const first = { ...page, revision, total: 13, activeTotal: 12, hasMore: true,
+      items: Array.from({ length: 12 }, (_, i) => ({ ...rule, caseId: String(i) })) };
+    const api = vi.fn().mockResolvedValueOnce(Response.json(second)).mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(second));
+    vi.stubGlobal("fetch", api);
+    const request = { query: "", page: 2 };
+    const signal = new AbortController().signal;
+    await expect(readSearchPage("studio", request, signal, page.revision)).resolves.toEqual({ result: first, restarted: true });
+    await expect(readSearchPage("studio", request, signal, revision)).resolves.toEqual({ result: second, restarted: false });
+    expect(api.mock.calls.map(([, options]) => JSON.parse(options.body).page)).toEqual([2, 1, 2]);
+  });
+  it("fails closed when the new first page cannot be verified", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...page, total: 13, page: 2 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 })));
+    await expect(readSearchPage("studio", { query: "", page: 2 }, new AbortController().signal, "b".repeat(64)))
+      .rejects.toThrow("Search unavailable");
   });
   it("keeps the query in the POST body and rejects a failed refresh", async () => {
     const api = vi.fn().mockResolvedValueOnce(Response.json({ ...page, query: "café" }))

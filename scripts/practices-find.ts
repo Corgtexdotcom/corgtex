@@ -140,6 +140,7 @@ export async function exerciseFinder({ team, cases, base, ownerPage, reader, rev
   await prisma.member.update({ where: membership, data: { isActive: false } });
   try {
     await reviewer.goto(base + "/actions/commitments");
+    await reviewer.locator("nav.mobile-bottom-nav").waitFor();
     await reviewer.locator("[data-commitment-history]").first().click();
     const card = reviewer.locator("article[data-commitment-thread]");
     await card.locator("form[data-kind=WITHDRAW]").waitFor();
@@ -178,5 +179,56 @@ export async function exerciseFinder({ team, cases, base, ownerPage, reader, rev
   const restored = await lookup(ownerPage, "collection 17:00");
   assert.equal(restored.items[0].applies, "FALLBACK");
   console.log("Verified a new member can set a name and return to the record");
+
+  // Two independent edits: the administrator is composing a new practice
+  // while a participant claims a shift that was on the next search page.
+  const shifts = new Set<string>();
+  for (let n = 1; n <= 13; n++) {
+    const caseId = randomUUID();
+    shifts.add(caseId);
+    await submitPractice(team.admin.actor, workspaceId, {
+      caseId, requestId: randomUUID(), expectedVersion: 0,
+      step: { kind: "OPEN", method: "SHIFT", leadId: owner.memberId, eligibleIds: [partner.memberId],
+        title: "Market stall " + n, terms: "Cover the morning shift.", source: "Volunteer rota",
+        fallback: "Leave this stall closed.", endsAt: until },
+    });
+  }
+  const first = await lookup(ownerPage, "market stall");
+  assert.equal(first.total, 13);
+  for (const result of first.items) shifts.delete(result.caseId);
+  assert.equal(shifts.size, 1);
+  const [claimId] = shifts;
+  await admin.goto(base + "/practices");
+  await admin.locator('form[data-step="OPEN"][data-ready="true"]').waitFor({ state: "attached" });
+  await admin.locator("summary[data-new-practice]").press("Enter");
+  const draft = admin.locator('form[data-step="OPEN"] [name=title]');
+  const idea = "Try a quiet afternoon";
+  await draft.fill(idea);
+  const boardURL = "**/api/workspaces/*/practices?*";
+  await admin.route(boardURL, route => route.abort(), { times: 1 });
+  await admin.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await admin.locator("[role=alert] button").waitFor();
+  assert.equal(await draft.isVisible(), false);
+  await admin.locator("[role=alert] button").click();
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(), idea);
+  await submitPractice(partner.actor, workspaceId, {
+    caseId: claimId, requestId: randomUUID(), expectedVersion: 1, step: { kind: "CLAIM" },
+  });
+  await ownerPage.locator("[data-finder] nav button").last().click();
+  await ownerPage.locator("[data-search-restarted]").waitFor();
+  assert.equal(await ownerPage.locator("[data-record]").first().getAttribute("data-record"), claimId);
+  const seen = await ownerPage.locator("[data-record]").evaluateAll(rows => rows.map(r => r.getAttribute("data-record")));
+  await ownerPage.locator("[data-finder] nav button").last().click();
+  await ownerPage.locator("[data-record]").first().waitFor();
+  assert.equal(await ownerPage.locator("[data-record]").count(), 1);
+  assert.equal(new Set([...seen, await ownerPage.locator("[data-record]").getAttribute("data-record")]).size, 13);
+  console.log("Verified moving a claim from page two to page one without skipping a shift");
+
+  await admin.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await admin.locator(`article[data-case-id="${claimId}"][data-version="2"]`).waitFor();
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(), idea);
+  console.log("Verified drafts survive both a connection failure and another member’s change");
   assert.deepEqual(errors, []);
 }

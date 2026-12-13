@@ -126,29 +126,42 @@ describe("practice snapshot verification", () => {
   it("uses an uncached read and the new server time only for an unchanged handoff", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ ...board, now }));
     vi.stubGlobal("fetch", fetch);
-    expect(await verifySnapshot(board, url, signal)).toBe(now);
+    expect(await verifySnapshot(board, url, signal)).toEqual({ status: "current", now });
     expect(fetch).toHaveBeenCalledWith(url, { cache: "no-store", signal });
   });
 
-  it("requires a new view after a stop, expiry, lost eligibility, changed viewer, or missing record", async () => {
+  it("requires a fresh render after a stop, expiry, lost eligibility or missing record", async () => {
     const record = board.items[0];
     for (const change of [
       { items: [{ ...record, version: 3, state: { ...record.state, phase: "STOPPED" } }] },
       { items: [{ ...record, state: { ...record.state, phase: "EXPIRED" } }] },
       { items: [{ ...record, activeIds: ["lead"] }] },
-      { memberId: "A" }, { isAdmin: true }, { members: [] }, { items: [] }, { now: "invalid" },
+      { members: [] }, { items: [] },
     ]) {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...board, now, ...change })));
-      expect(await verifySnapshot(board, url, signal)).toBeNull();
+      expect(await verifySnapshot(board, url, signal)).toEqual({ status: "changed" });
     }
   });
 
-  it("cannot certify a snapshot after loss of access, unreadable data or a network failure", async () => {
+  it("discards drafts on a change of viewer or loss of member or admin access", async () => {
+    for (const response of [
+      ...[401, 403, 404].map(status => new Response(null, { status })),
+      Response.json({ ...board, memberId: "A" }), Response.json({ ...board, isAdmin: true }),
+    ]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      expect(await verifySnapshot(board, url, signal)).toEqual({ status: "revoked" });
+    }
+  });
+
+  it("blocks a transiently unverifiable board until the exact snapshot is checked again", async () => {
     const fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json(board, { status: 403 }))
+      .mockResolvedValueOnce(Response.json(board, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ...board, now: "invalid" }))
       .mockResolvedValueOnce(new Response("bad data"))
-      .mockRejectedValueOnce(new Error("offline"));
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json({ ...board, now }));
     vi.stubGlobal("fetch", fetch);
-    for (let i = 0; i < 3; i++) expect(await verifySnapshot(board, url, signal)).toBeNull();
+    for (let i = 0; i < 4; i++) expect(await verifySnapshot(board, url, signal)).toEqual({ status: "retry" });
+    expect(await verifySnapshot(board, url, signal)).toEqual({ status: "current", now });
   });
 });

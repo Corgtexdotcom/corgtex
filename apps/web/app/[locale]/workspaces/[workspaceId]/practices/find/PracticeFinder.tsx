@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowRight, BookOpen, CircleAlert, RefreshCw, Search, X } from "lucide-react";
 import type { PracticeSearchItem, PracticeSearchResult } from "@corgtex/domain";
-import { findRecords, nextChange, type SearchRequest } from "./search-response";
+import { readSearchPage, nextChange, type SearchRequest } from "./search-response";
 import styles from "./finder.module.css";
 
 type Props = { workspaceId: string; base: string; initial: PracticeSearchResult | null };
@@ -67,11 +67,14 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
   const day = useTranslations("memberDay");
   const [value, setValue] = useState("");
   const [ready, setReady] = useState(false);
-  const [state, setState] = useState<{ status: "loading" | "error" | "ready"; result: PracticeSearchResult | null; request: SearchRequest }>({
+  const [state, setState] = useState<{
+    status: "loading" | "error" | "ready"; result: PracticeSearchResult | null; request: SearchRequest; restarted?: boolean;
+  }>({
     status: initial ? "ready" : "error", result: initial, request: emptySearch,
   });
   const { result, status } = state;
   const last = useRef<SearchRequest>(emptySearch);
+  const revision = useRef(initial?.revision);
   const pending = useRef<AbortController | null>(null);
   const heading = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -84,8 +87,11 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
     if (moveFocus) heading.current?.focus();
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
     try {
-      const fresh = await findRecords(workspaceId, request, controller.signal);
-      if (pending.current === controller) setState({ status: "ready", result: fresh, request });
+      const fresh = await readSearchPage(workspaceId, request, controller.signal, revision.current);
+      if (pending.current !== controller) return;
+      revision.current = fresh.result.revision;
+      last.current = { query: fresh.result.query, page: fresh.result.page };
+      setState({ status: "ready", ...fresh, request: last.current });
     } catch {
       if (pending.current === controller) setState({ status: "error", result: null, request });
     } finally {
@@ -156,6 +162,7 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
       <div ref={heading} tabIndex={-1} className={styles.status} role="status" aria-live="polite">
         {editing ? t("submitHint") : status === "loading" ? t("checking") : result && (
           <>
+            {state.restarted && <span data-search-restarted>{t("restarted")}</span>}
             <strong>{t("counts", { count: result.total, active: result.activeTotal })}</strong>
             <span className={styles.muted}>{day("checked")} <Stamp when={result.now} /></span>
           </>

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@corgtex/shared", () => ({ env: { DATABASE_URL: "postgresql://localhost/synthetic" }, prisma: { $disconnect: mocks.disconnect }, closeRedisClient: mocks.closeRedis, logger: mocks.logger }));
 vi.mock("@corgtex/shared/telemetry-node", () => ({ captureErrorTelemetry: vi.fn() }));
 vi.mock("@corgtex/shared/release-metadata-node", () => ({ resolveNodeReleaseMetadata: () => mocks.releaseMetadata }));
+vi.mock("@corgtex/connectors-sql/native-driver", () => ({}));
 vi.mock("@corgtex/domain", () => ({ finalizeExpiredApprovalFlows: mocks.finalize, finalizeExpiredPractices: mocks.expirePractices }));
 vi.mock("@corgtex/workflows", () => ({ dispatchPendingEvents: mocks.dispatch, runPendingJobs: mocks.process, scheduleDailyJobs: mocks.daily, schedulePeriodicJobs: mocks.periodic, scheduleDripCampaigns: mocks.drip, renderWorkflowJobMetrics: vi.fn() }));
 vi.mock("@sentry/node", () => ({ init: vi.fn(), captureException: vi.fn() }));
@@ -52,6 +53,7 @@ beforeEach(() => {
   process.exitCode = undefined;
 });
 afterEach(() => {
+  vi.useRealTimers();
   process.exitCode = previousExitCode;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -68,8 +70,43 @@ describe("worker entrypoint modes", () => {
     const receipt = mocks.logger.info.mock.calls.map(([entry]) => JSON.parse(entry)).find(entry => entry.event === "scheduler_complete");
     expect(receipt.counts.finalized).toBe(5);
   });
+  it("continues ordinary work and retries a failed practice batch next tick", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("WORKER_EXECUTION_MODE", "continuous");
+    vi.stubEnv("WORKER_POLL_INTERVAL_MS", "1000");
+    vi.stubEnv("WORKER_MAX_POLL_INTERVAL_MS", "1000");
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    mocks.createServer.mockReturnValue({ listen: vi.fn() });
+    mocks.expirePractices.mockRejectedValueOnce(new Error("private expiry diagnostic")).mockResolvedValueOnce(2);
+    await import("./index");
+    await vi.waitFor(() => expect(mocks.logger.info).toHaveBeenCalledWith(expect.stringContaining('"event":"running"')));
+    expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('"event":"practice_expiry_failed"'));
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain("private expiry diagnostic");
+    await vi.advanceTimersByTimeAsync(1000);
+    for (const operation of [mocks.finalize, mocks.dispatch, mocks.process, mocks.daily, mocks.periodic, mocks.drip, mocks.expirePractices]) {
+      expect(operation).toHaveBeenCalledTimes(2);
+    }
+    expect(mocks.logger.info).toHaveBeenCalledWith(expect.stringContaining('"finalized":2'));
+    signals.get("SIGTERM")!();
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+  });
+  it("runs the other scheduled work but fails proof when practice expiry fails", async () => {
+    vi.stubEnv("WORKER_SCHEDULER_PROOF_NONCE", "a".repeat(32));
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    mocks.expirePractices.mockRejectedValueOnce(new Error("private expiry diagnostic"));
+    await import("./index");
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
+    for (const operation of [mocks.finalize, mocks.daily, mocks.periodic, mocks.drip, mocks.release, mocks.disconnectLock]) {
+      expect(operation).toHaveBeenCalledOnce();
+    }
+    expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('"event":"practice_expiry_failed"'));
+    expect(JSON.stringify(mocks.logger.info.mock.calls)).not.toContain("scheduler_complete");
+    expect(JSON.stringify([mocks.logger.warn.mock.calls, mocks.logger.error.mock.calls])).not.toContain("private expiry diagnostic");
+  });
   it("reports queue-only mode in both health and readiness", async () => {
     vi.stubEnv("WORKER_EXECUTION_MODE", "queue-only");
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
     let handler!: (request: { url: string }, response: { writeHead: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) => void;
     mocks.createServer.mockImplementation((listener) => { handler = listener; return { listen: vi.fn() }; });
     await import("./index");
@@ -81,6 +118,7 @@ describe("worker entrypoint modes", () => {
       expect(response.writeHead).toHaveBeenCalledWith(200, expect.any(Object));
     }
     expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.expirePractices).not.toHaveBeenCalled();
     expect(mocks.daily).not.toHaveBeenCalled();
     expect(mocks.dispatch).toHaveBeenCalledOnce();
     expect(mocks.process).toHaveBeenCalledOnce();

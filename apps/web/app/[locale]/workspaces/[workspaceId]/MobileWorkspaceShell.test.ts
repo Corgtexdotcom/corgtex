@@ -60,6 +60,7 @@ describe("mobile workspace nav model", () => {
 
   it("hides the bottom nav on focused Action routes without hiding normal lists", () => {
     expect(shouldHideMobileBottomNavForWorkspacePath("/en/workspaces/ws-1/actions", "ws-1")).toBe(false);
+    expect(shouldHideMobileBottomNavForWorkspacePath("/es/workspaces/ws-1/actions/commitments", "ws-1")).toBe(false);
     expect(shouldHideMobileBottomNavForWorkspacePath("/en/workspaces/ws-1/actions/action-1", "ws-1")).toBe(true);
     expect(shouldHideMobileBottomNavForWorkspacePath("/en/workspaces/ws-1/actions/action-1/edit", "ws-1")).toBe(true);
     expect(shouldHideMobileBottomNavForWorkspacePath("/en/workspaces/ws-1/add", "ws-1", "action")).toBe(true);

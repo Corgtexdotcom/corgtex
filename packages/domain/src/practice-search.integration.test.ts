@@ -36,6 +36,33 @@ afterEach(() => {
 });
 
 describe("searching current practices", () => {
+  it("detects a thirteenth result moving ahead of the first page between reads", () =>
+    runWithPracticeClock(instant, async () => {
+      const { observer, partner, find, step, open } = await fixture();
+      const ids = Array.from({ length: 13 }, (_, i) => "20000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"));
+      for (const caseId of ids) await open({}, caseId);
+      const query = "repair cafe";
+      const first = await find(observer, query);
+      expect(first.revision).toMatch(/^[0-9a-f]{64}$/);
+      expect(first.items.map(item => item.caseId)).toEqual(ids.slice(0, 12));
+      await open({ title: "Unrelated shift" });
+      const next = await runWithPracticeClock("2027-06-02T10:00:00.000Z", () => find(observer, "  CAFÉ  repair  ", 2));
+      expect(next.revision).toBe(first.revision);
+      expect(next.items.map(item => item.caseId)).toEqual([ids[12]]);
+      expect((await find(partner, query)).revision).not.toBe(first.revision);
+      expect((await find(observer, "repair")).revision).not.toBe(first.revision);
+
+      await step(partner, ids[12], 1, { kind: "CLAIM" });
+      const moved = await find(observer, query, 2);
+      expect(moved.total).toBe(first.total);
+      expect(moved.items.map(item => item.caseId)).toEqual([ids[11]]);
+      expect(moved.revision).not.toBe(first.revision);
+      const restarted = await find(observer, query);
+      expect(restarted.revision).toBe(moved.revision);
+      expect(restarted.items[0].caseId).toBe(ids[12]);
+      expect(new Set([...restarted.items, ...moved.items].map(item => item.caseId))).toEqual(new Set(ids));
+    }));
+
   it("filters across batches before pagination and counts all in-force matches, including the next page", () =>
     runWithPracticeClock(instant, async () => {
       const { workspaceId, admin, partner, observer, find, step, open } = await fixture();
@@ -89,6 +116,7 @@ describe("searching current practices", () => {
       expect(json).not.toContain(owner.memberId);
       await runWithPracticeClock(endsAt, async () => {
         const expired = await find(observer, "earlier");
+        expect(expired.revision).not.toBe(result.revision);
         const linked = (await listPractices(observer.actor, workspaceId, { caseId })).items[0];
         expect(expired.activeTotal).toBe(0);
         expect(expired.nextChangeAt).toBeNull();
@@ -133,14 +161,17 @@ describe("searching current practices", () => {
       const { owner, partner, observer, find, step, open } = await fixture();
       const { caseId } = await open({ eligibleIds: [partner.memberId, observer.memberId] });
       await step(partner, caseId, 1, { kind: "CLAIM" });
-      expect((await find(observer)).activeTotal).toBe(1);
+      const covered = await find(observer);
+      expect(covered.activeTotal).toBe(1);
       async function reinstate(who: Person) {
         const where = { id: who.memberId };
         await prisma.member.update({ where, data: { isActive: false } });
         await prisma.member.update({ where, data: { isActive: true } });
       }
       await reinstate(partner);
-      expect((await find(observer)).items[0]).toMatchObject({ signal: "CLAIM", phase: "OPEN", owner: null, applies: "FALLBACK" });
+      const reopened = await find(observer);
+      expect(reopened.revision).not.toBe(covered.revision);
+      expect(reopened.items[0]).toMatchObject({ version: covered.items[0].version, signal: "CLAIM", phase: "OPEN", owner: null, applies: "FALLBACK" });
       expect((await find(partner)).items[0].signal).toBeNull();
       await reinstate(owner);
       expect((await find(observer)).items[0]).toMatchObject({ signal: "REVIEW", phase: "REVIEW", lead: null, applies: "FALLBACK" });

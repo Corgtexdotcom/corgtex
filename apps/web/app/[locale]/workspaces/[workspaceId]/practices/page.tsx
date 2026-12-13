@@ -52,7 +52,10 @@ export default async function PracticesPage({ params, searchParams }: {
         description={caseId ? undefined : t("description")}
         meta={caseId ? <a href={home} className="nr-link">{t("back")}</a> : undefined}
       />
-      <PracticePanel key={board.now} workspaceId={workspaceId} board={board} focused={Boolean(caseId)} />
+      <PracticePanel
+        key={JSON.stringify([workspaceId, board.memberId, board.isAdmin, caseId, page, through])}
+        workspaceId={workspaceId} board={board} focused={Boolean(caseId)}
+      />
     </>
   );
 }

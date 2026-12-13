@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
 import { invariant } from "./errors";
 import { practiceSignal } from "./member-brief";
@@ -26,6 +27,7 @@ export type PracticeSearchItem = TextFields & Pick<PracticeState, "method" | "ph
 
 export type PracticeSearchResult = {
   query: string;
+  revision: string;
   now: string;
   nextChangeAt: string | null;
   page: number;
@@ -41,14 +43,22 @@ function fold(text: string) {
   return text.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "");
 }
 
-export function practiceMatcher(query: string) {
-  const words = [...new Set(fold(query).split(/\s+/u).filter(Boolean))];
+function searchWords(query: string) {
+  const words = [...new Set(fold(query).split(/\s+/u).filter(Boolean))].sort();
   invariant(!query.trim() || words.length > 0, 400, "INVALID_INPUT", "Enter a search term.");
+  return words;
+}
+
+function matchWords(words: string[]) {
   return ({ title, source, terms, fallback }: TextFields) => {
     if (!words.length) return true;
     const text = fold([title, source, terms, fallback].join("\n"));
     return words.every(word => text.includes(word));
   };
+}
+
+export function practiceMatcher(query: string) {
+  return matchWords(searchWords(query));
 }
 
 type Viewer = Pick<PracticeContext, "memberId" | "isAdmin" | "now">;
@@ -84,7 +94,8 @@ export async function searchPractices(
   const { query, page = 1 } = options;
   invariant(typeof query === "string" && query.length <= 160 && Number.isSafeInteger(page)
     && page > 0 && Number.isSafeInteger(page * pageSize), 400, "INVALID_INPUT", "Check the search terms or page.");
-  const match = practiceMatcher(query);
+  const words = searchWords(query);
+  const match = matchWords(words);
 
   return prisma.$transaction(async tx => {
     const { memberId, userId } = await requirePracticeParticipant(tx, actor, workspaceId);
@@ -99,6 +110,10 @@ export async function searchPractices(
     const roster = await memberRoster(tx, where);
     const now = await practiceNow(tx);
     const viewer = { memberId, isAdmin: member.role === "ADMIN", now };
+    // Hash every matching case in stable ID order, independent of the requested
+    // page. A claim can move the last match to page one without changing the
+    // total. Expiry and membership changes can move it without a new version.
+    const digest = createHash("sha256").update(JSON.stringify([workspaceId, memberId, userId, words]));
     // Keep just the sort keys for matches across batches. Resolving expiry
     // and revoked assignments before ranking prevents obsolete claims from
     // displacing currently effective records. Ranking never decides precedence.
@@ -116,7 +131,13 @@ export async function searchPractices(
       seen += heads.length;
       for (const head of heads) {
         if (!match(head.state as PracticeState)) continue;
-        const { state: { phase, openedAt, endsAt } } = resolve(head, viewer, roster);
+        const { state, context } = resolve(head, viewer, roster);
+        const { phase, openedAt, endsAt, leadId, ownerId } = state;
+        digest.update(JSON.stringify([
+          head.caseId, head.version, phase, openedAt, context.activeIds.sort(),
+          context.activeIds.includes(leadId) ? roster.get(leadId)?.name : null,
+          ownerId ? roster.get(ownerId)?.name : null,
+        ]));
         if (phase === "ACTIVE") activeTotal++;
         if ((phase === "ACTIVE" || phase === "OPEN" || phase === "REVIEW") && endsAt > now
           && (nextChangeAt === null || endsAt < nextChangeAt)) nextChangeAt = endsAt;
@@ -136,6 +157,7 @@ export async function searchPractices(
     const byId = new Map(records.map(row => [row.caseId, row]));
     invariant(byId.size === ids.length, 409, "INVALID_STATE", "Cannot load the complete results page.");
     const items = ids.map(id => summarize(byId.get(id)!, viewer, roster));
-    return { query: query.trim(), now, nextChangeAt, page, total: hits.length, activeTotal, hasMore: hits.length > end, items };
+    return { query: query.trim(), revision: digest.digest("hex"), now, nextChangeAt, page,
+      total: hits.length, activeTotal, hasMore: hits.length > end, items };
   }, { isolationLevel: "RepeatableRead" });
 }

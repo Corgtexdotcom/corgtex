@@ -76,8 +76,7 @@ function log(level: "info" | "warn" | "error", data: Record<string, unknown>) {
 
 const operations: WorkerOperations = {
   finalize: async () => {
-    const expired = process.env.CORGTEX_PRACTICES === "1" ? await finalizeExpiredPractices() : 0;
-    if (executionMode !== "scheduler-once" || schedulerCadenceMinutes === 1) return expired + await finalizeExpiredApprovalFlows();
+    if (executionMode !== "scheduler-once" || schedulerCadenceMinutes === 1) return finalizeExpiredApprovalFlows();
     const deadline = Date.now() + 30_000;
     let total = 0;
     for (let batch = 0; batch < 5; batch += 1) {
@@ -89,7 +88,7 @@ const operations: WorkerOperations = {
         break;
       }
     }
-    return total + expired;
+    return total;
   },
   dispatch: () => dispatchPendingEvents(workerId, EVENT_BATCH_SIZE),
   process: () => runPendingJobs(workerId, JOB_BATCH_SIZE, JOB_CONCURRENCY),
@@ -100,13 +99,30 @@ const operations: WorkerOperations = {
 
 // --- Worker tick ---
 
+async function runCycle() {
+  const counts = await runWorkerCycle(executionMode, operations);
+  if (executionMode === "queue-only" || process.env.CORGTEX_PRACTICES !== "1") return counts;
+
+  // Readers enforce deadlines independently. Record expiry after the main
+  // work so a failed receipt cannot prevent approvals or queue processing.
+  try {
+    counts.finalized += await finalizeExpiredPractices();
+  } catch {
+    log("warn", { event: "practice_expiry_failed" });
+    // Continuous workers retry next tick. A finite run must never issue a
+    // completion receipt for an incomplete scheduling cycle.
+    if (executionMode === "scheduler-once") throw new Error("Practice expiry failed");
+  }
+  return counts;
+}
+
 async function tick(): Promise<WorkerPollOutcome | null> {
   if (tickInFlight || phase === "stopped") return null;
   tickInFlight = true;
 
   const tickStart = Date.now();
   try {
-    const { finalized, dispatched, processed, scheduled, scheduledPeriodic, scheduledDrip } = await runWorkerCycle(executionMode, operations);
+    const { finalized, dispatched, processed, scheduled, scheduledPeriodic, scheduledDrip } = await runCycle();
 
     tickCount++;
     totalDispatched += dispatched;
@@ -324,7 +340,7 @@ async function main() {
     let skipped = false;
     try {
       assertSchedulerProofRelease(schedulerProofNonce, release);
-      const result = await withSchedulerLock(createSchedulerLock(env.DATABASE_URL), () => runWorkerCycle("scheduler-once", operations));
+      const result = await withSchedulerLock(createSchedulerLock(env.DATABASE_URL), runCycle);
       skipped = result.skipped;
       if (!result.skipped) completed = result.result;
     } catch {

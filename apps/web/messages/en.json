@@ -10,6 +10,7 @@
     "hint": "Search by title, terms, source or fallback. Every word must match.",
     "submitHint": "Search to see results for these words.",
     "checking": "Checking the latest records…",
+    "restarted": "The results changed. You’re back on the first page so you won’t miss a record.",
     "counts": "{count, plural, one {# match} other {# matches}} · {active} in effect",
     "failed": "We couldn’t verify the current records. Check again before acting.",
     "retry": "Try again",

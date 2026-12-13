@@ -234,11 +234,19 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
 export function PracticePanel({ board, workspaceId, focused }: Panel) {
   const t = useTranslations("practices");
   const locale = useLocale();
+  const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
-  const [checkedAt, setCheckedAt] = useState<string | null>(board.now);
-  const [busy, setBusy] = useState<Tool | null>(null);
-  const [downloadError, setDownloadError] = useState(false);
+  // A fresh server render supersedes the old check. Keep the panel mounted
+  // so only a changed case/version loses its controls, not unrelated drafts.
+  const [check, setCheck] = useState<{
+    source: PracticeBoard; result: Awaited<ReturnType<typeof verifySnapshot>>; downloadError?: boolean;
+  }>();
+  const [checking, setChecking] = useState<{ source: PracticeBoard; tool?: Tool }>();
+  const current = check?.source === board ? check : undefined;
+  const busy = checking?.source === board ? checking : undefined;
+  const checkedAt = current?.result.status === "current" ? current.result.now : board.now;
+  const locked = Boolean(current && current.result.status !== "current");
   const query = focused ? `?case=${encodeURIComponent(board.items[0].caseId)}` : pageQuery(board.page, board.through);
   const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/practices${query}`;
   const verify = useCallback(async (tool?: Tool) => {
@@ -247,26 +255,27 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
-    if (tool) setBusy(tool);
+    setChecking({ source: board, tool });
     const timeout = setTimeout(() => request.abort(), 15_000);
-    const at = await verifySnapshot(board, url, request.signal);
+    const result = await verifySnapshot(board, url, request.signal);
     const file = tool === "txt" || tool === "json";
-    const saved = file && at && pending.current === request
+    const saved = file && result.status === "current" && pending.current === request
       ? await saveFile(board.items[0], workspaceId, locale, tool, request.signal).catch(() => false) : false;
     clearTimeout(timeout);
     if (pending.current !== request) return;
     pending.current = null;
-    if (tool === "print" && at) {
-      flushSync(() => setCheckedAt(at));
+    setChecking(undefined);
+    if (tool === "print" && result.status === "current") {
+      flushSync(() => setCheck({ source: board, result }));
       if (container.current) window.print();
-    } else if (file && !saved) {
-      setDownloadError(true);
-      setCheckedAt(null);
     } else {
-      setCheckedAt(at);
+      setCheck({
+        source: board, result: file && !saved && result.status === "current" ? { status: "retry" } : result,
+        downloadError: file && !saved,
+      });
+      if (!tool && result.status === "changed") router.refresh();
     }
-    if (tool) setBusy(null);
-  }, [board, url, locale, workspaceId]);
+  }, [board, url, locale, workspaceId, router]);
 
   useEffect(() => {
     const onFocus = () => { if (!document.hidden) void verify(); };
@@ -285,9 +294,9 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
     };
   }, [verify]);
 
-  if (!checkedAt) return (
+  if (current?.result.status === "revoked") return (
     <p className="form-message form-message-error" role="alert">
-      {t(downloadError ? "downloadError" : "stale")} <a className="nr-link" href={query}>{t("reload")}</a>
+      {t("stale")} <a className="nr-link" href={query}>{t("reload")}</a>
     </p>
   );
   const dates = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
@@ -300,7 +309,19 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
     cost: amount => amount === undefined ? t("unknown") : money.format(amount / 100),
   };
   return (
-    <div className={styles.board} ref={container}>
+    <>
+    {locked && <p className="form-message form-message-error" role="alert">
+      {t(current?.downloadError ? "downloadError" : "stale")}{" "}
+      <button type="button" disabled={Boolean(busy)} onClick={() => void verify()}>{t("reload")}</button>
+    </p>}
+    <div className={locked ? undefined : styles.board} ref={container}
+      hidden={locked} inert={locked || Boolean(busy)}
+      onSubmitCapture={event => {
+        if (locked || pending.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}>
       <p className={styles.meta}>
         {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
         <span className={styles.printNote}> {t("printNote")}</span>
@@ -312,7 +333,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
       {board.items.map(record => (
         <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
           record={record} board={board} focused={focused} workspaceId={workspaceId}
-          busy={busy} onUse={tool => void verify(tool)} {...lookup} />
+          busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
       ))}
       {!focused && (board.page > 1 || board.hasMore) && (
         <nav aria-label={t("pages")} className={styles.row}>
@@ -322,5 +343,6 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
         </nav>
       )}
     </div>
+    </>
   );
 }
