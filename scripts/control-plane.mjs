@@ -82,7 +82,7 @@ async function requestMcp(method, params = {}) {
   if (params.name === "get_managed_release_bootstrap_target"
     && (!response.ok || body?.error || !body?.result || body.result.isError)) {
     const { bootstrapFailure } = await import("./release/managed-azure-readiness.mjs");
-    throw new Error(bootstrapFailure(response.status, body?.error?.code));
+    throw new Error(await bootstrapFailure(response.status, body?.error?.code, params.arguments, process.env));
   }
   if (!response.ok || body?.error) {
     throw new Error(body?.error?.message || `MCP request failed with status ${response.status}.`);
