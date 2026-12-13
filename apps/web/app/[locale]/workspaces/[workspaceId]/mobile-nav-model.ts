@@ -40,6 +40,7 @@ export function shouldHideMobileBottomNavForWorkspacePath(
   if (!nestedActionPath) return false;
 
   const segments = nestedActionPath.split("/").filter(Boolean);
+  if (segments[0] === "commitments") return false;
   return segments.length === 1 || (segments.length === 2 && segments[1] === "edit");
 }
 

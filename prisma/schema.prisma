@@ -754,6 +754,8 @@ model Workspace {
   circles                        Circle[]
   actions                        Action[]
   actionCreationSources          ActionCreationSource[]
+  commitmentTurns                CommitmentTurn[]
+  practiceTurns                  PracticeTurn[]
   actionChecklistItems            ActionChecklistItem[]
   tensions                       Tension[]
   proposals                      Proposal[]
@@ -1808,6 +1810,8 @@ model EmailDeliveryEvent {
 }
 
 model Member {
+  // Incremented by the membership trigger so reinstatement cannot revive an old mandate.
+  practiceEpoch    Int               @default(0)
   id               String            @id @default(uuid())
   workspaceId      String
   userId           String
@@ -2496,6 +2500,60 @@ model Action {
   @@index([workspaceId, priority])
   @@index([workspaceId, duplicateOfActionId])
   @@unique([id, workspaceId])
+}
+
+enum CommitmentKind {
+  OFFER
+  COUNTER
+  ACCEPT
+  DECLINE
+  WITHDRAW
+}
+
+// An immutable exchange between two members. Only the agreed revision becomes an Action.
+model CommitmentTurn {
+  workspaceId     String
+  threadId        String         @default(uuid())
+  version         Int
+  requestId       String
+  actorMemberId   String
+  ownerMemberId   String
+  partnerMemberId String
+  kind            CommitmentKind
+  title           String         @db.VarChar(160)
+  terms           String         @db.VarChar(2000)
+  actionId        String?
+  createdAt       DateTime       @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, threadId, version])
+  @@unique([workspaceId, actorMemberId, requestId])
+  @@unique([workspaceId, actionId])
+  @@index([workspaceId, ownerMemberId, createdAt])
+  @@index([workspaceId, partnerMemberId, createdAt])
+}
+
+// A workspace-visible, versioned handoff. Only the head marker changes after insert.
+model PracticeTurn {
+  workspaceId   String
+  caseId        String
+  version       Int
+  actorMemberId String
+  requestId     String
+  createdAt     DateTime @default(now())
+  endsAt        DateTime
+  isCurrent     Boolean  @default(true)
+  step          Json
+  state         Json
+  epochs        Json
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, caseId, version])
+  @@unique([workspaceId, actorMemberId, requestId])
+  @@index([workspaceId, isCurrent, createdAt])
+  @@index([isCurrent, endsAt])
 }
 
 model ActionCreationSource {

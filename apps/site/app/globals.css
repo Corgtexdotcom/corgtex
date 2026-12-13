@@ -191,6 +191,11 @@ p { color: var(--text-secondary); line-height: 1.75; font-size: 1.05rem; }
   max-width: 680px;
 }
 
+.demo-access-shell h2 {
+  margin: 0 auto 16px;
+  max-width: 680px;
+}
+
 .demo-access-shell p {
   color: var(--text-secondary);
   font-size: 1.08rem;

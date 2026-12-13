@@ -3,6 +3,7 @@ import { WorkItemReadRelease, readWorkItemListSnapshot, readableWorkItemPage, wo
 import { completeActionWithNativeRequest } from "./action-completion";
 import { prepareProducerLineage, finishProducerLineage, type ProducerLineageParams } from "./producer-lineage";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { prisma } from "@corgtex/shared";
 import { getMcpOrigin } from "../../shared/src/mcp-context";
 import type { AppActor, MembershipSummary } from "@corgtex/shared";
@@ -360,14 +361,23 @@ async function redactActionJoins<T extends {
   assigneeMember?: { id: string } | null;
   circleId?: string | null;
   circle?: { id: string } | null;
-}>(actor: AppActor, workspaceId: string, rows: T[], release?: WorkItemReadRelease) {
-  const capture = <R extends {id: string}>(kind: Parameters<WorkItemReadRelease["capture"]>[0], records: R[]) =>
-    release ? release.capture(kind,records) : captureReadableDigestInputs({actor,workspaceId,kind,records});
-  const [authors, members, circles] = await Promise.all([
-    capture("User", rows.flatMap(row => row.author ? [row.author] : [])),
-    capture("Member", rows.flatMap(row => row.assigneeMember ? [row.assigneeMember] : [])),
-    capture("Circle", rows.flatMap(row => row.circle ? [row.circle] : [])),
-  ]);
+}>(rows: T[], release: WorkItemReadRelease) {
+  // One hydration query can repeat a directory record on every row. Share
+  // its proof only for identical projections within this collection attempt.
+  const capture = <R extends { id: string }>(kind: "User" | "Member" | "Circle", records: R[]) => {
+    const unique = new Map<string, R>();
+    for (const record of records) {
+      const previous = unique.get(record.id);
+      invariant(!previous || isDeepStrictEqual(previous, record), 409, "SOURCE_CHANGED", "Action joins changed during collection.");
+      unique.set(record.id, record);
+    }
+    return release.capture(kind, [...unique.values()]);
+  };
+  // A missing epoch aborts the read transaction and starts a new snapshot.
+  // Leave no sibling queries running against the abandoned transaction.
+  const authors = await capture("User", rows.flatMap(row => row.author ? [row.author] : []));
+  const members = await capture("Member", rows.flatMap(row => row.assigneeMember ? [row.assigneeMember] : []));
+  const circles = await capture("Circle", rows.flatMap(row => row.circle ? [row.circle] : []));
   const authorIds = new Set(authors.records.map((row) => row.id));
   const memberIds = new Set(members.records.map((row) => row.id));
   const circleIds = new Set(circles.records.map((row) => row.id));
@@ -440,11 +450,11 @@ async function collectActions(actor: AppActor, workspaceId: string, opts: ListAc
     invariant(items.length === selected.length,409,"SOURCE_CHANGED","Selected actions changed within collection.");
     const total=page.total;
     const itemIds = items.map((item) => item.id);
-    const [requestCountSummaries, checklistSummaries] = await Promise.all([
-      loadAdviceRequestCountSummaries(actor, workspaceId, "ACTION", itemIds, rows => release.observe("AdviceRequest", rows), db),
-      loadActionChecklistSummaries(actor, workspaceId, itemIds, release),
-    ]);
-    const redactedItems = await redactActionJoins(actor, workspaceId, items, release);
+    const requestCountSummaries = await loadAdviceRequestCountSummaries(
+      actor, workspaceId, "ACTION", itemIds, rows => release.observe("AdviceRequest", rows), db,
+    );
+    const checklistSummaries = await loadActionChecklistSummaries(actor, workspaceId, itemIds, release);
+    const redactedItems = await redactActionJoins(items, release);
     const linkedProposals = items.flatMap((item) => item.proposal ? [item.proposal] : []);
     const visibleProposalIds = linkedProposals.length
       ? await release.readable("Proposal", linkedProposals) : new Set<string>();
@@ -552,7 +562,7 @@ async function readAction(actor: AppActor, params: {
   release.add(proposals.roots);
   const visibleProposalIds = new Set(proposals.records.map(row => row.id));
   return release.finish({
-    ...(await redactActionJoins(actor, params.workspaceId, [action], release))[0],
+    ...(await redactActionJoins([action], release))[0],
     proposalId: action.proposal && visibleProposalIds.has(action.proposal.id) ? action.proposalId : null,
     proposal: action.proposal && visibleProposalIds.has(action.proposal.id)
       ? { id: action.proposal.id, title: action.proposal.title } : null,

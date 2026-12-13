@@ -13,6 +13,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./practice-preview": "./src/practice-preview.ts",
     "./artifact-input-write-fence": "./src/artifact-input-write-fence.ts",
     "./sql-ingestion-contract": "./src/sql-ingestion-contract.ts",
     "./sql-native-driver": "./src/sql-native-driver.ts",

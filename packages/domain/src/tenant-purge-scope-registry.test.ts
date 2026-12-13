@@ -72,7 +72,17 @@ describe("tenant purge scope registry", () => {
 
   it("matches every current owning direct target relation and preserves named composite selectors", () => {
     expect(() => assertTenantPurgeScopeRegistry(schema)).not.toThrow();
-    expect(TENANT_PURGE_DIRECT_RELATIONS).toHaveLength(194);
+    expect(TENANT_PURGE_DIRECT_RELATIONS).toHaveLength(196);
+    expect(TENANT_PURGE_MODEL_DISPOSITIONS.CASCADE).toContain("PracticeTurn");
+    expect(TENANT_PURGE_DIRECT_RELATIONS.filter((entry) => entry.model === "PracticeTurn")).toMatchObject([{
+      target: "Workspace", relationField: "workspace", fields: ["workspaceId"], references: ["id"], onDelete: "Cascade",
+    }]);
+    expect(TENANT_PURGE_MODEL_DISPOSITIONS.CASCADE).toContain("CommitmentTurn");
+    expect(TENANT_PURGE_DIRECT_RELATIONS.filter((entry) => entry.model === "CommitmentTurn")).toMatchObject([{
+      target: "Workspace", relationField: "workspace", fields: ["workspaceId"], references: ["id"],
+      relationOptional: false, fieldOptional: [false], onDelete: "Cascade", onDeleteSource: "EXPLICIT",
+      onUpdate: "Cascade", onUpdateSource: "POSTGRESQL_DEFAULT",
+    }]);
     for (const model of ["NativeTranscriptPublication", "TranscriptTransportArchive", "ConversationIngressInput", "McpToolInput", "ConversationOperationOutcome", "CrmQualificationFormInput", "FinanceReportUploadInput", "FinanceReportFactRevision", "ExternalMcpResponseInput"]) {
       expect(TENANT_PURGE_DIRECT_RELATIONS.find((entry) => entry.model === model)).toMatchObject({ target: "Workspace", fields: ["workspaceId"], onDelete: "Cascade" });
     }

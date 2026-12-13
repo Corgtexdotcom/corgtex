@@ -1,0 +1,69 @@
+import { createHash } from "node:crypto";
+import { AppError, getMemberBrief, listActions, requireWorkspaceMembership, resolveWorkspaceModuleAccess } from "@corgtex/domain";
+import type { AppActor } from "@corgtex/shared";
+
+export type DayView = "today" | "team";
+export type DayPages = { page: number; work: number };
+export const workPageSize = 12;
+
+export function dayPages(page: unknown, work: unknown): DayPages {
+  const parse = (value: unknown) => {
+    if (value == null) return 1;
+    if (typeof value !== "string" || !/^[1-9]\d{0,7}$/.test(value)) throw new AppError(400, "INVALID_INPUT", "Invalid page.");
+    return Number(value);
+  };
+  return { page: parse(page), work: parse(work) };
+}
+
+export async function readMemberDay(actor: AppActor, workspaceId: string, view: DayView, pages: DayPages) {
+  if (process.env.CORGTEX_MEMBER_HOME !== "1" || actor.kind !== "user" || actor.user.isSupportAccount) {
+    throw new AppError(404, "NOT_FOUND", "Member views are unavailable.");
+  }
+  const membership = await requireWorkspaceMembership({ actor, workspaceId });
+  if (!membership || membership.id === "global-operator") throw new AppError(403, "FORBIDDEN", "Membership required.");
+  const access = await resolveWorkspaceModuleAccess({ workspaceId, memberId: membership.id, role: membership.role });
+  if (!access.actions || access.actions === "none") throw new AppError(403, "FORBIDDEN", "Work is unavailable.");
+
+  const practices = process.env.CORGTEX_PRACTICES === "1";
+  const commitments = process.env.CORGTEX_COMMITMENTS === "1";
+  const options = { view, page: pages.page, practices, commitments: commitments && view === "today" };
+  const initial = await getMemberBrief(actor, workspaceId, options);
+  if (initial.memberId !== membership.id) throw new AppError(409, "SOURCE_CHANGED", "Membership changed during the read.");
+  // Read the original authorized action list with status and assignee already
+  // applied. Never pass source proofs, markdown, emails or private drafts to the client.
+  const work = await listActions(actor, workspaceId, {
+    statuses: ["OPEN", "IN_PROGRESS"], sort: "due_asc",
+    assigneeMemberId: view === "today" ? membership.id : undefined,
+    skip: (pages.work - 1) * workPageSize, take: workPageSize,
+  });
+  // An accepted offer disappears and creates an Action in one transaction.
+  // Do not straddle that change and present a gap or a duplicate obligation.
+  // Resolve names only for assignees whose joins the action reader released.
+  const actionOwnerIds = view === "team" ? work.items.flatMap(action =>
+    action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
+  const brief = await getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options);
+  if (brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
+    || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
+    throw new AppError(409, "SOURCE_CHANGED", "The handoff changed during the read.");
+  }
+  const tasks = work.items.map(action => {
+    if (action.isPrivate || (action.status !== "OPEN" && action.status !== "IN_PROGRESS")) {
+      throw new AppError(409, "SOURCE_CHANGED", "Work changed during the read.");
+    }
+    const assignee = action.assigneeMember?.isActive ? action.assigneeMember.id : null;
+    return {
+      id: action.id, title: action.title, version: action.version, status: action.status,
+      owner: assignee && brief.ownerLabels && Object.hasOwn(brief.ownerLabels, assignee) ? brief.ownerLabels[assignee] : null,
+      due: action.dueAt?.toISOString() ?? null,
+    };
+  });
+  const rows = brief.items;
+  const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
+    workMore: pages.work * workPageSize < work.total, practices, commitments };
+  // Check both independently read inventories on focus and before printing.
+  // Nothing from either is serialized in the verification response.
+  const revision = createHash("sha256").update(JSON.stringify([workspaceId, brief.memberId, data])).digest("hex");
+  return { ...data, revision, now: brief.now };
+}
+
+export type MemberDay = Awaited<ReturnType<typeof readMemberDay>>;

@@ -80,7 +80,7 @@ export default async function ActionDetailPage({
     throw error;
   }
   const isArchived = Boolean(action.archivedAt);
-  const [versionHistory, evidence, checklistItems, externalResourceAttachments, deliberationEntries, adviceWindow, archiveRecord, members] = await Promise.all([
+  const [versionHistory, evidence, checklistItems, externalResourceAttachments, deliberationEntries, adviceWindow, archiveRecord, members, agreement] = await Promise.all([
     archivedSafeRead(isArchived, listWorkItemVersions(actor, { workspaceId, entityType: "ACTION", entityId: actionId }), {
       entityType: "Action" as const,
       entityId: actionId,
@@ -96,7 +96,16 @@ export default async function ActionDetailPage({
       ? archivedSafeRead(true, getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Action", entityId: action.id }, archiveRelease), null)
       : Promise.resolve(null),
     isArchived ? Promise.resolve([]) : listHumanMembers(workspaceId),
+    // Compare only an already readable public Action to its publication. No private turns or identities leave the server.
+    process.env.CORGTEX_COMMITMENTS === "1" && !isArchived && !action.isPrivate
+      ? prisma.commitmentTurn.findFirst({
+        where: { workspaceId, actionId: action.id, kind: "ACCEPT" },
+        select: { title: true, terms: true, ownerMemberId: true },
+      })
+      : Promise.resolve(null),
   ]);
+  const changedSinceAgreement = agreement && (agreement.title !== action.title || agreement.terms !== action.bodyMd
+    || agreement.ownerMemberId !== action.assigneeMemberId || action.dueAt !== null);
   const inputRequests = adviceWindow.items;
   const hasEligibleAssignee = hasEligibleActionAssignee(action.assigneeMemberId, new Set(members.map((member) => member.id)));
   const completionEvidence = evidence.filter((row) => row.purpose === "completion_evidence");
@@ -272,7 +281,7 @@ export default async function ActionDetailPage({
           <span>{t("metaCreator", { name: authorName })}</span>
           {assigneeName && <span>{t("metaAssignee", { name: assigneeName })}</span>}
           <span>{priorityText}</span>
-          <span>{new Date(action.createdAt).toLocaleDateString()}</span>
+          <span>{t("createdLabel", { date: format.dateTime(new Date(action.createdAt), { dateStyle: "medium" }) })}</span>
           <span>
             {versionHistory.versions.length > 0 ? (
               <Link href={`/workspaces/${workspaceId}/versions?entityType=ACTION&entityId=${encodeURIComponent(action.id)}`}>v{action.version}</Link>
@@ -359,6 +368,12 @@ export default async function ActionDetailPage({
 
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
+        {agreement && (
+          <p className={changedSinceAgreement ? "form-message bg-[var(--warning-soft)] text-[var(--warning)]" : "nr-item-meta"}>
+            {!action.assigneeMemberId && (action.status === "OPEN" || action.status === "IN_PROGRESS")
+              ? t("commitmentVacant") : changedSinceAgreement ? t("commitmentChanged") : t("commitmentOrigin")}
+          </p>
+        )}
         <div className="nr-item">
           {action.bodyMd ? (
             <MarkdownRenderer markdown={action.bodyMd} variant="document" />

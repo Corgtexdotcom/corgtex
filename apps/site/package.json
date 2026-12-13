@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 3008",
-    "build": "next build",
+    "build:trial": "node ../../scripts/try-corgtex/build.mjs .generated/Try-Corgtex.html",
+    "dev": "npm run build:trial && next dev -p 3008",
+    "build": "npm run build:trial && next build",
     "start": "next start -p 3008"
   },
   "dependencies": {

@@ -265,9 +265,15 @@ jobs:
 
       - run: npm run lint
 
+      # Both checks load the full monorepo. Node 22 exhausted its default
+      # 4 GiB heap here. Keep the larger budget local to these two steps.
       - run: npm run typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
       - run: npm run check:unused:locals
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
       - run: npm run prisma:validate
 

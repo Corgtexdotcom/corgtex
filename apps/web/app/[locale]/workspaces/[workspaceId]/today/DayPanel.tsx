@@ -1,0 +1,225 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useLocale, useTranslations } from "next-intl";
+import { ArrowRight, CalendarClock, CheckCheck, ChevronRight, ClipboardList, HandHeart, LockKeyhole, MessagesSquare, Plus, Printer, RefreshCw, Vote } from "lucide-react";
+import type { MemberBriefRow } from "@corgtex/domain";
+import type { DayPages, MemberDay } from "@/lib/member-day";
+import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
+import { printVerifiedHandoff } from "@/lib/verified-print";
+import styles from "./day.module.css";
+
+const icons = { ADVICE: MessagesSquare, BALLOT: Vote, SHIFT: CalendarClock, CONSENT: CheckCheck };
+const urgent = ["REVIEW", "REVISE", "BLOCKED", "PAUSED"];
+
+function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
+  const t = useTranslations("memberDay");
+  const page = day.pages[section];
+  const more = section === "page" ? day.more : day.workMore;
+  const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
+  if (page === 1 && !more) return null;
+  return (
+    <nav aria-label={t(section === "page" ? "records" : "work")} className={styles.paging}>
+      {page > 1 && <a href={dest(page - 1)}>{t("previous")}</a>}
+      <span>{t("page", { page })}</span>
+      {more && <a href={dest(page + 1)}>{t("next")}</a>}
+    </nav>
+  );
+}
+
+function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
+  const t = useTranslations("memberDay");
+  const practice = useTranslations("practices");
+  const locale = useLocale();
+  const format = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "EUR" });
+  const Icon = row.kind === "practice" ? icons[row.method] : LockKeyhole;
+  const link = row.kind === "practice" ? `${base}/practices?case=${encodeURIComponent(row.id)}`
+    : `${base}/actions/commitments?thread=${encodeURIComponent(row.id)}`;
+  const label = row.kind === "practice" ? practice(`method.${row.method}`) : t(row.offer);
+  const active = row.kind === "practice" && row.phase === "ACTIVE";
+  return (
+    <article className={styles.entry} data-signal={row.signal} data-item={row.id}>
+      <div className={styles.entryHead}>
+        <span className={styles.category}><Icon size={16} aria-hidden="true" />{label}</span>
+        <span className={`tag ${urgent.includes(row.signal) ? "warning" : active ? "success" : ""}`}>{t(`signals.${row.signal}`)}</span>
+      </div>
+      <h3><a href={link}>{row.title}</a></h3>
+      {row.kind === "commitment" ? (
+        <>
+          {row.peer && <p className={styles.sub}>{t("between", { peer: row.peer })}</p>}
+          <p className={styles.terms}>{row.terms}</p>
+          <p className={styles.boundary}>{row.signal === "PAUSED" ? t("onHold")
+            : t(row.isOwner ? "wouldOwn" : "peerWouldOwn", { peer: row.peer ?? t("unknown") })}</p>
+        </>
+      ) : (
+        <>
+          <p className={styles.terms}><b>{practice(active ? "now" : row.phase === "REVIEW" ? "previousTerms" : "proposed")}</b> {row.terms}</p>
+          {row.method === "ADVICE" && row.ceilingCents !== undefined && (
+            <p><b>{practice("quoteLimit")}</b> {row.amountCents === undefined ? practice("noQuote") : money.format(row.amountCents / 100)} / {money.format(row.ceilingCents / 100)}</p>
+          )}
+          {row.method === "SHIFT" && (
+            <p><b>{practice("holder")}</b> {row.owner ?? practice("noOwner")}</p>
+          )}
+          <p className={styles.boundary}><b>{practice(active ? "after" : "fallbackNow")}</b> {row.fallback}</p>
+          <p className={styles.sub}>{practice("lead")} · {row.lead ?? t("unknown")} · {practice("ends")} <time dateTime={row.endsAt}>{format.format(new Date(row.endsAt))} UTC</time></p>
+          <p className={styles.proof}>{practice("source")} · {row.source}</p>
+        </>
+      )}
+      <a className={styles.go} data-open={row.id} href={link}>
+        {row.kind === "commitment" ? t("openOffer") : t("openRecord")} <ArrowRight size={16} aria-hidden="true" />
+      </a>
+    </article>
+  );
+}
+
+function Work({ day, base, checked }: { day: MemberDay; base: string; checked: string }) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
+  const team = day.view === "team";
+  return (
+    <section id="work" data-work-list className={styles.column}>
+      <h2>{t(team ? "sharedTasks" : "myTasks")} <span>{day.workTotal}</span></h2>
+      <div className={styles.sheet}>
+        {day.tasks.length === 0 && <p>{t(day.pages.work > 1 ? "outOfRange" : team ? "noWork" : "myNoWork")}</p>}
+        {day.tasks.map(task => {
+          const overdue = task.due && task.due.slice(0, 10) < checked.slice(0, 10);
+          return (
+            <a key={task.id} data-work={task.id} href={`${base}/actions/${encodeURIComponent(task.id)}`} className={styles.task}>
+              <div>
+                <strong>{task.title}</strong>
+                <p className={styles.sub}>{team && <>{task.owner ?? t("unknown")} · </>}{t(task.status === "OPEN" ? "open" : "progress")}</p>
+                {task.due && <time className={overdue ? styles.late : styles.sub} dateTime={task.due}>
+                  {t(overdue ? "late" : "due", { date: date.format(new Date(task.due)) })}
+                </time>}
+              </div>
+              <ChevronRight size={16} aria-hidden="true" />
+            </a>
+          );
+        })}
+        <Paging day={day} section="work" />
+        <a className={styles.go} href={`${base}/actions?status=OPEN&status=IN_PROGRESS&scope=${team ? "workspace" : "assigned"}&sort=due_asc`}>
+          {t("openWork")} <ArrowRight size={16} aria-hidden="true" />
+        </a>
+      </div>
+      {(team || day.commitments) && <p className={styles.helper}>{t(team ? "teamNote" : "personalNote")}</p>}
+    </section>
+  );
+}
+
+type Props = { day: MemberDay; workspaceId: string; base: string };
+export function DayPanel({ day, workspaceId, base }: Props) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  const team = day.view === "team";
+  const [checked, setChecked] = useState<string | null>(day.now);
+  const [printing, setPrinting] = useState(false);
+  const [ready, setReady] = useState(false);
+  const busy = useRef<AbortController | null>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const verify = useCallback(async (print: boolean) => {
+    if (busy.current && !print) return;
+    busy.current?.abort();
+    const controller = new AbortController();
+    busy.current = controller;
+    if (print) setPrinting(true);
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    const value = await verifyDay(day, workspaceId, controller.signal);
+    clearTimeout(timeout);
+    if (busy.current !== controller) return;
+    busy.current = null;
+    flushSync(() => setChecked(value));
+    try {
+      if (value && print && team && container.current) await printVerifiedHandoff(container.current);
+    } finally {
+      setPrinting(false);
+    }
+  }, [day, workspaceId, team]);
+
+  useEffect(() => {
+    setReady(true);
+    const focus = () => { if (!document.hidden) void verify(false); };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) focus(); };
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", focus);
+    window.addEventListener("pageshow", restore);
+    const deadline = Date.now() + (nextDeadline(day) - Date.parse(day.now));
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const delay = deadline - Date.now();
+      if (delay > 0) timer = setTimeout(tick, Math.min(delay, 2_147_000_000));
+      else {
+        busy.current?.abort();
+        busy.current = null;
+        setChecked(null);
+      }
+    };
+    if (Number.isFinite(deadline)) tick();
+    return () => {
+      clearTimeout(timer);
+      busy.current?.abort();
+      busy.current = null;
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", focus);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [day, verify]);
+
+  const current = `${base}/${day.view}`;
+  if (!checked) return <p className="form-message form-message-error" role="alert">
+    {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
+  </p>;
+  // Use the same compact UTC style as the records. The long Spanish
+  // date/time separator differs across the server and browser ICU releases.
+  const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  return (
+    <div ref={container} data-member-day={day.view} data-ready={ready} className={styles.root}>
+      {team && <p className={styles.printInstructions} data-print-instructions>{t("printInstructions")}</p>}
+      {!team && <p className={styles.printOnly}>{t("privatePrint")}</p>}
+      <div className={team ? styles.shared : styles.personal}>
+        <header className={styles.header}>
+          <div>
+            <h1>{t(day.view)}</h1>
+            <p className={styles.sub}>{t("checked")} <time dateTime={checked}>{date.format(new Date(checked))} UTC</time></p>
+          </div>
+          <div className={styles.commands}>
+            {team ? (
+              <button type="button" onClick={() => void verify(true)} disabled={!ready || printing} data-print-team>
+                <Printer size={16} aria-hidden="true" />{t(printing ? "checking" : "print")}
+              </button>
+            ) : (
+              <>
+                <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
+                {day.commitments && <a className={styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
+              </>
+            )}
+          </div>
+        </header>
+        <nav className={styles.tabs} aria-label={t("views")}>
+          <a aria-current={!team ? "page" : undefined} href={base + "/today"}>{t("today")}</a>
+          <a aria-current={team ? "page" : undefined} href={base + "/team"}>{t("team")}</a>
+          {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
+          {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
+          <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
+        </nav>
+        <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
+        <div className={styles.columns}>
+          <section id="page" className={styles.column}>
+            <h2>{t(team ? "coverage" : "personal")} <span>{day.total}</span></h2>
+            {day.rows.length ? day.rows.map(row => <Summary row={row} key={row.kind + row.id} base={base} />) : (
+              <div className={styles.empty}>
+                <ClipboardList size={24} aria-hidden="true" />
+                <p>{t(day.pages.page > 1 ? "outOfRange" : !day.practices && (team || !day.commitments) ? "notEnabled" : team ? "noRecords" : "nothing")}</p>
+                {day.practices && <a className={styles.go} href={base + "/practices"}>{t("past")} <ArrowRight size={15} aria-hidden="true" /></a>}
+              </div>
+            )}
+            <Paging day={day} section="page" />
+          </section>
+          <Work day={day} base={base} checked={checked} />
+        </div>
+      </div>
+    </div>
+  );
+}

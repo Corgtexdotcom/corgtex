@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { closeRedisClient, env, prisma, logger } from "@corgtex/shared";
 import { captureErrorTelemetry } from "@corgtex/shared/telemetry-node";
 import { resolveNodeReleaseMetadata } from "@corgtex/shared/release-metadata-node";
-import { finalizeExpiredApprovalFlows } from "@corgtex/domain";
+import { finalizeExpiredApprovalFlows, finalizeExpiredPractices } from "@corgtex/domain";
 import { dispatchPendingEvents, renderWorkflowJobMetrics, runPendingJobs, scheduleDailyJobs, schedulePeriodicJobs, scheduleDripCampaigns } from "@corgtex/workflows";
 import * as Sentry from "@sentry/node";
 import { getNextPollIntervalMs, getWorkerPollOutcome, type WorkerPollOutcome } from "./polling";
@@ -99,13 +99,30 @@ const operations: WorkerOperations = {
 
 // --- Worker tick ---
 
+async function runCycle() {
+  const counts = await runWorkerCycle(executionMode, operations);
+  if (executionMode === "queue-only" || process.env.CORGTEX_PRACTICES !== "1") return counts;
+
+  // Readers enforce deadlines independently. Record expiry after the main
+  // work so a failed receipt cannot prevent approvals or queue processing.
+  try {
+    counts.finalized += await finalizeExpiredPractices();
+  } catch {
+    log("warn", { event: "practice_expiry_failed" });
+    // Continuous workers retry next tick. A finite run must never issue a
+    // completion receipt for an incomplete scheduling cycle.
+    if (executionMode === "scheduler-once") throw new Error("Practice expiry failed");
+  }
+  return counts;
+}
+
 async function tick(): Promise<WorkerPollOutcome | null> {
   if (tickInFlight || phase === "stopped") return null;
   tickInFlight = true;
 
   const tickStart = Date.now();
   try {
-    const { finalized, dispatched, processed, scheduled, scheduledPeriodic, scheduledDrip } = await runWorkerCycle(executionMode, operations);
+    const { finalized, dispatched, processed, scheduled, scheduledPeriodic, scheduledDrip } = await runCycle();
 
     tickCount++;
     totalDispatched += dispatched;
@@ -323,7 +340,7 @@ async function main() {
     let skipped = false;
     try {
       assertSchedulerProofRelease(schedulerProofNonce, release);
-      const result = await withSchedulerLock(createSchedulerLock(env.DATABASE_URL), () => runWorkerCycle("scheduler-once", operations));
+      const result = await withSchedulerLock(createSchedulerLock(env.DATABASE_URL), runCycle);
       skipped = result.skipped;
       if (!result.skipped) completed = result.result;
     } catch {

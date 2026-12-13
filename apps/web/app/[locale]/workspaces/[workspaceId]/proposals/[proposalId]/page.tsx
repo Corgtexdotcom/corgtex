@@ -26,7 +26,7 @@ import { getFormatter, getTranslations } from "next-intl/server";
 import { formatWorkItemPriority, type WorkItemPriorityLabels } from "@/lib/work-item-priority";
 import { normalizeWorkItemView, resolveWorkItemFilters } from "@/lib/work-item-view";
 import { parseReviewListQuery, reviewItemHref, reviewListHref, reviewNeighbors } from "@/lib/review-list-navigation";
-import { resolveProposalStatusSearch } from "../view-model";
+import { proposalWindow, resolveProposalStatusSearch } from "../view-model";
 import { ReviewerRoster } from "@/lib/components/ReviewerRoster";
 import { ProposalDecisionButton } from "@/lib/components/ProposalDecisionButton";
 
@@ -92,14 +92,9 @@ export default async function ProposalDetailPage({
   const { statusFilters } = resolveProposalStatusSearch(listSearch.status, listView === "kanban" ? null : "OPEN");
   const { circleIds, memberIds, sort } = resolveWorkItemFilters(listSearch);
   const { items: contextItems } = hasReviewContext && listView !== "kanban"
-    ? await listProposals(actor, workspaceId, { take: 200, circleIds, memberIds, sort })
+    ? await listProposals(actor, workspaceId, { ...proposalWindow(listView, statusFilters, listSearch.page), circleIds, memberIds, sort })
     : { items: [] };
-  const contextIds = statusFilters.length === 0
-    ? contextItems.map((item) => item.id)
-    : statusFilters.flatMap((status) => contextItems
-      .filter((item) => status === (item.archivedAt ? "ARCHIVED" : item.status)
-        && (status === "DRAFT" || status === "ARCHIVED" || !item.isPrivate))
-      .map((item) => item.id));
+  const contextIds = contextItems.map((item) => item.id);
   const { previousId, nextId } = reviewNeighbors(contextIds, proposalId);
   const listHref = reviewListHref(`/workspaces/${workspaceId}/proposals`, listQuery);
 

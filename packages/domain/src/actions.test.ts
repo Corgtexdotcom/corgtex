@@ -728,6 +728,69 @@ describe("action domain lifecycle", () => {
     expect(admissions.map(call => call[3].length)).toEqual([100, 2]);
   });
 
+  function handoff(id: string) {
+    return {
+      id, status: "OPEN",
+      authorUserId: "user", author: { id: "user" },
+      assigneeMemberId: "member", assigneeMember: { id: "member" },
+      circleId: "team", circle: { id: "team" },
+    };
+  }
+
+  it("does not start checklist reads if the advice summary aborts the snapshot", async () => {
+    const { listActionsWithStatusCounts } = await import("./actions");
+    const row = handoff("handoff");
+    prismaMock.action.findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+    const restart = new Error("Initialize missing collection epochs outside the snapshot.");
+    prismaMock.adviceProcess.findMany.mockRejectedValueOnce(restart);
+    await expect(listActionsWithStatusCounts(actor, "workspace-1")).rejects.toBe(restart);
+    expect(prismaMock.actionChecklistItem.findMany).not.toHaveBeenCalled();
+  });
+
+  it("does not start sibling queries when a join requires a new permission snapshot", async () => {
+    const { listActionsWithStatusCounts } = await import("./actions");
+    const row = handoff("handoff");
+    prismaMock.action.findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+    const restart = new Error("Initialize missing collection epochs outside the snapshot.");
+    const started: string[] = [];
+    vi.mocked(captureArtifactInputProof).mockImplementation(async (_actor, _workspaceId, inputs) => {
+      const kind = inputs[0]?.kind;
+      if (kind && kind !== "Action") started.push(kind);
+      if (kind === "User") throw restart;
+      return [];
+    });
+    await expect(listActionsWithStatusCounts(actor, "workspace-1")).rejects.toBe(restart);
+    expect(started).toEqual(["User"]);
+  });
+
+  it("captures each repeated directory join once and redacts denied assignees on every row", async () => {
+    const { listActionsWithStatusCounts } = await import("./actions");
+    const rows = Array.from({ length: 25 }, (_, i) => handoff(`item-${i}`));
+    prismaMock.action.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+    const started: string[] = [];
+    vi.mocked(captureArtifactInputProof).mockImplementation(async (_actor, _workspaceId, inputs) => {
+      const kind = inputs[0]?.kind;
+      if (kind && kind !== "Action") started.push(kind);
+      if (kind === "Member") throw new AppError(409, "SOURCE_RESTRICTED", "Departed member.");
+      return [];
+    });
+    const result = await listActionsWithStatusCounts(actor, "workspace-1", { take: 25 });
+    expect(result.items).toHaveLength(25);
+    for (const row of result.items) {
+      expect(row).toMatchObject({ authorUserId: "user", assigneeMemberId: null, assigneeMember: null, circleId: "team" });
+    }
+    expect(started).toEqual(["User", "Member", "Circle"]);
+  });
+
+  it("refuses conflicting projections of the same author before sharing a proof", async () => {
+    const { listActionsWithStatusCounts } = await import("./actions");
+    const rows = ["Earlier name", "Later name"].map((displayName, i) => ({
+      id: `item-${i}`, status: "OPEN", authorUserId: "user", author: { id: "user", displayName },
+    }));
+    prismaMock.action.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+    await expect(listActionsWithStatusCounts(actor, "workspace-1")).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  });
+
   it("passes other-status Action proofs to final release and propagates withdrawal", async () => {
     const { withArtifactCountReleaseSnapshot } = await import("./source-lineage");
     const { listActionsWithStatusCounts } = await import("./actions");

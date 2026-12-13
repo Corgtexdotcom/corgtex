@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": "../..",
+    "paths": { "lucide-react": ["apps/web/node_modules/lucide-react"] },
+    "noUnusedLocals": true,
+    "incremental": false
+  },
+  "include": ["*.ts", "*.tsx"]
+}

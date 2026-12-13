@@ -158,6 +158,23 @@ describe("agent REST route authorization inventory fence", () => {
     }
   });
 
+  it.each([
+    ["GET", "member-day"],
+    ["GET", "practices"],
+    ["POST", "practices"],
+    ["POST", "practices/search"],
+    ["GET", "practices/case-1/handoff"],
+  ])("reserves %s %s for members even when an agent holds every scope", (method, suffix) => {
+    const actor: AppActor = {
+      kind: "agent", authProvider: "credential", label: "synthetic", workspaceIds: ["workspace-1"],
+      scopes: [...new Set(Object.values(MCP_TOOL_CAPABILITIES).flatMap(tool => [...tool.scopes]))],
+    };
+    const pathname = `/api/workspaces/workspace-1/${suffix}`;
+    expect(getAgentRouteCapability(method, pathname)).toEqual({ operation: null });
+    expect(() => requireAgentRouteCapability(actor, { method, nextUrl: { pathname } }))
+      .toThrow("This operation is unavailable to agent credentials.");
+  });
+
   it("discovers aliased actor imports, wrapper exports, and reexported HTTP methods using syntax", () => {
     const inspected = inspectModule(`
       import { resolveRequestActor as authenticate } from "@/lib/auth";

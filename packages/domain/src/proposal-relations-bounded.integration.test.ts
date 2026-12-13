@@ -21,6 +21,45 @@ async function fixture() {
   return {workspaceId: workspace.id, user, member, actor, proposal};
 }
 
+it("keeps two older open proposals visible behind 201 resolved records without counting other members' drafts", async () => {
+  const f = await fixture();
+  const reader = await prisma.user.create({ data: { email: `${randomUUID()}@example.test`, passwordHash: "fixture" } });
+  await prisma.member.create({ data: { workspaceId: f.workspaceId, userId: reader.id, role: "CONTRIBUTOR" } });
+  const actor: AppActor = { kind: "user", user: reader };
+  const base = { workspaceId: f.workspaceId, authorUserId: f.user.id, bodyMd: "Original", isPrivate: false };
+  const recent = new Date(f.proposal.createdAt.getTime() + 60_000);
+  const old = new Date(f.proposal.createdAt.getTime() - 60_000);
+  const rows = await prisma.proposal.createManyAndReturn({ data: [
+    ...Array.from({ length: 201 }, (_, i) => ({ ...base, title: `Closed ${i}`, status: "RESOLVED" as const, createdAt: recent })),
+    { ...base, title: "Still waiting", status: "OPEN", createdAt: old },
+    { ...base, title: "Private draft", status: "DRAFT", isPrivate: true },
+    { ...base, title: "Archived", status: "RESOLVED", archivedAt: recent },
+  ] });
+  for (const row of rows) {
+    await prisma.$transaction(tx => recordArtifactInputLineage({ tx, actor: f.actor, workspaceId: f.workspaceId,
+      artifact: { kind: "Proposal", id: row.id }, content: row, origin: "HUMAN_ORIGINAL", inputs: [] }));
+  }
+  await prisma.proposal.create({ data: { ...base, title: "Unproved", status: "OPEN" } });
+
+  const options = { archiveFilter: "all" as const, sort: "date" as const };
+  const open = await listProposals(actor, f.workspaceId, { ...options, take: 25, board: { statuses: ["OPEN"] } });
+  expect(open.items.map(row => row.title)).toEqual(["Proposal", "Still waiting"]);
+  expect(open.total).toBe(2);
+  // Source admission excludes archived bodies even if requested by the inventory query.
+  expect(open.statusCounts).toEqual({ ALL: 203, DRAFT: 0, OPEN: 2, RESOLVED: 201, ARCHIVED: 0 });
+  const columns = await listProposals(actor, f.workspaceId, { ...options, take: 40, board: { columnLimit: 10 } });
+  expect(columns.statusCounts).toEqual(open.statusCounts);
+  expect(columns.total).toBe(203);
+  expect(columns.items).toHaveLength(12);
+  expect(columns.items.filter(row => row.status === "OPEN").map(row => row.id)).toEqual(open.items.map(row => row.id));
+  const last = await listProposals(actor, f.workspaceId, { ...options, skip: 200, take: 25, board: { statuses: ["RESOLVED"] } });
+  expect(last.items).toHaveLength(1);
+  expect(last.items[0].archivedAt).toBeNull();
+  expect(last.total).toBe(201);
+  const author = await listProposals(f.actor, f.workspaceId, { ...options, board: { statuses: ["DRAFT", "ARCHIVED"] } });
+  expect(author.items.map(row => row.title)).toEqual(["Private draft"]);
+}, 120_000);
+
 it("transfers only actual latest full heads, never older valid histories or a foreign workspace head", async () => {
   const f = await fixture();
   const original = await prisma.artifactInputLineage.findFirstOrThrow({where: {workspaceId: f.workspaceId, artifactId: f.proposal.id}});

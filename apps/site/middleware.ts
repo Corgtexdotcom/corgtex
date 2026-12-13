@@ -9,6 +9,9 @@ const intlMiddleware = createMiddleware(routing);
 const AI_READINESS_REDIRECT = /^\/(?:(en|es)\/)?ai-readiness\/?$/;
 
 export default function middleware(request: NextRequest) {
+  // The self-contained English exercise has no locale, session or page layout.
+  if (request.nextUrl.pathname === "/try") return NextResponse.next();
+
   const match = request.nextUrl.pathname.match(AI_READINESS_REDIRECT);
   if (match) {
     const locale = match[1];

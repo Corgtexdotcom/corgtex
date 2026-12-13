@@ -1187,7 +1187,7 @@ describe("runPendingJobs", () => {
 
     await expect(runPendingJobs("worker-1", 1)).resolves.toBe(1);
 
-    expect(deliverNotificationDeliveryMock).toHaveBeenCalledWith("delivery-1");
+    expect(deliverNotificationDeliveryMock).toHaveBeenCalledWith("delivery-1", "ws-1");
     expect(prismaMock.workflowJob.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "job-1" }),
       data: expect.objectContaining({

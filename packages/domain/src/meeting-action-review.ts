@@ -866,16 +866,16 @@ async function resolveAssigneeMemberId(workspaceId: string, assigneeHint: string
     where: { workspaceId, isActive: true, ...humanMemberIdentityWhere() },
     include: { user: true },
   });
-  const exact = members.find((member: { id: string; user: { displayName?: string | null; email: string } }) =>
-    member.user.displayName?.toLowerCase() === hint
-    || member.user.email.toLowerCase() === hint
+  const exact = members.filter((member) =>
+    member.user.displayName?.trim().toLowerCase() === hint
+    || member.user.email.trim().toLowerCase() === hint
   );
-  if (exact) return exact.id;
-  const fuzzy = members.find((member: { id: string; user: { displayName?: string | null; email: string } }) =>
+  if (exact.length > 0) return exact.length === 1 ? exact[0].id : null;
+  const fuzzy = members.filter((member) =>
     member.user.displayName?.toLowerCase().includes(hint)
     || member.user.email.toLowerCase().includes(hint)
   );
-  return fuzzy?.id ?? null;
+  return fuzzy.length === 1 ? fuzzy[0].id : null;
 }
 
 async function reviewSourceMessageId(review: ReviewContext["review"]) {

@@ -5,7 +5,7 @@ const TENSION_DATE_KEYS = ["openedFrom", "openedTo", "closedFrom", "closedTo"];
 
 export function reviewListQuery(search: Search, kind: "proposals" | "tensions") {
   const query = new URLSearchParams();
-  const allowed = kind === "tensions" ? [...COMMON_KEYS, ...TENSION_DATE_KEYS] : COMMON_KEYS;
+  const allowed = kind === "tensions" ? [...COMMON_KEYS, ...TENSION_DATE_KEYS] : [...COMMON_KEYS, "page"];
   for (const key of allowed) {
     const values = Array.isArray(search[key]) ? search[key] : search[key] ? [search[key]] : [];
     for (const value of values) {

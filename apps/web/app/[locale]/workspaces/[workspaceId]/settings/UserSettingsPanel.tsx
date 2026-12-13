@@ -257,7 +257,8 @@ export function UserSettingsPanel({
             onChange={handleAvatarUpload}
           />
 
-          <form onSubmit={handleProfileSave} className="stack" style={{ flex: 1, gap: 16 }}>
+          <form onSubmit={handleProfileSave} inert={!isHydrated} data-ready={isHydrated}
+            className="stack" style={{ flex: 1, gap: 16 }}>
             <div>
               <label htmlFor={`${controlId}-display-name`}>{t("labelDisplayName")}</label>
               <input
@@ -323,7 +324,7 @@ export function UserSettingsPanel({
             </div>
 
             <div>
-              <button type="submit" disabled={isSaving}>{t("lblSave") || "Save"}</button>
+              <button type="submit" disabled={!isHydrated || isSaving}>{t("lblSave") || "Save"}</button>
             </div>
           </form>
         </div>

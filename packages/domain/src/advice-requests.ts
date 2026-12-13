@@ -849,6 +849,7 @@ export async function resolveAdviceRequestRecipientUsers(tx: Prisma.TransactionC
         isActive: true,
         roleAssignments: {
           some: {
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
             role: {
               circleId: request.targetCircleId,
               archivedAt: null,
@@ -919,6 +920,9 @@ export async function runAdviceRequestReminderJob(params: {
   }
   if (!request.reminderAt || request.reminderAt.getTime() > Date.now()) {
     return { skipped: true, reason: "not_due" as const };
+  }
+  if (request.deadlineAt && request.deadlineAt.getTime() < Date.now()) {
+    return { skipped: true, reason: "expired" as const };
   }
 
   let subject: AdviceSubject;

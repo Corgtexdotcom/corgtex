@@ -1,0 +1,57 @@
+.thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.thread :is(h2, p, ol) { margin: 0; }
+.thread :is(details, form, button, textarea) { max-width: 100%; min-width: 0; }
+.thread :is(summary, a, button) { white-space: normal; }
+.thread :is(button, summary) { min-height: 44px; }
+.thread summary { padding: 12px 0; }
+.thread summary:hover { text-decoration: underline; }
+
+.label { padding-top: 8px; font-size: var(--text-sm); }
+.step {
+  background: var(--surface);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+.history { list-style: none; padding: 0; }
+.history li {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 16px 0 6px 22px;
+}
+.history li::before {
+  content: "";
+  position: absolute;
+  top: 22px;
+  inset-inline-start: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--muted);
+}
+.history li[aria-current]::before { border-color: var(--accent); background: var(--accent); }
+.history li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 36px;
+  bottom: -18px;
+  inset-inline-start: 4px;
+  width: 2px;
+  background: var(--line);
+}
+.meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: var(--text-sm); }
+.meta time { color: var(--muted); }
+
+@media (min-width: 960px) {
+  .thread { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -1,0 +1,350 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useRouter } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
+import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } from "lucide-react";
+import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
+import type { PracticeBoard, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
+import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
+import { NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
+import { choices, rules } from "./practice-input";
+import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
+import { printVerifiedHandoff } from "@/lib/verified-print";
+import styles from "./practices.module.css";
+
+const icons = { SHIFT: CalendarClock, ADVICE: MessagesSquare, CONSENT: CheckCheck, BALLOT: Vote };
+type Panel = { workspaceId: string; board: PracticeBoard; focused: boolean };
+type Lookup = { person: (id: string) => string; date: (at: string) => string; cost: (amount?: number) => string };
+type Tool = "print" | "txt" | "json";
+
+async function saveFile(record: PracticeRecord, workspaceId: string, locale: string, format: "txt" | "json", signal: AbortSignal) {
+  const params = new URLSearchParams({ format, locale, version: String(record.version), phase: record.state.phase });
+  const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/practices/${encodeURIComponent(record.caseId)}/handoff`;
+  const response = await fetch(`${path}?${params}`, { cache: "no-store", redirect: "error", signal });
+  const expected = format === "json" ? "application/json" : "text/plain";
+  if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== expected) return false;
+  const blob = await response.blob();
+  if (signal.aborted || !blob.size) return false;
+  const anchor = document.createElement("a");
+  anchor.download = `practice-${record.caseId}-v${record.version}.${format}`;
+  anchor.href = URL.createObjectURL(blob);
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+  return true;
+}
+
+function VotePreview({ state }: { state: PracticeState }) {
+  const t = useTranslations("practices");
+  const [rule, setRule] = useState<PracticeRule | undefined>(state.rule);
+  if (!rule || !state.rule) return null;
+  const votes = state.eligibleIds.map(id => state.decisions[id] ?? null);
+  const result = previewRule(rule, votes);
+  return (
+    <div className={styles.ballot}>
+      <h3>{t("bindingRule")} · {t(`rule.${state.rule}`)}</h3>
+      <p>{t(`ruleText.${state.rule}`)}</p>
+      <ul className={styles.counts}>
+        {choices.map(item => <li key={item}>{t(`choice.${item}`)} <b>{votes.filter(vote => vote === item).length}</b></li>)}
+        <li>{t("missing")} <b>{votes.filter(vote => vote === null).length}</b></li>
+      </ul>
+      <div className={styles.interactive}>
+        <label>{t("compare")}
+          <select name="previewRule" value={rule} onChange={e => setRule(e.target.value as PracticeRule)}>
+            {rules.map(item => <option key={item} value={item}>{t(`rule.${item}`)}</option>)}
+          </select>
+        </label>
+        <output aria-live="polite" data-outcome={result}>
+          <b>{t(`result.${result}`)}</b>{" "}
+          {rule !== state.rule && t(`ruleText.${rule}`) + " "}{t("compareHint")}
+        </output>
+      </div>
+    </div>
+  );
+}
+
+function NextStep({ state, person }: { state: PracticeState; person: Lookup["person"] }) {
+  const t = useTranslations("practices");
+  if (state.phase !== "OPEN") {
+    return t(`next.${state.phase}`);
+  }
+  const lead = person(state.leadId);
+  if (state.method === "SHIFT") return t("next.volunteer");
+  if (state.method === "ADVICE" && state.amountCents === undefined) return t("next.quote", { lead });
+  const responses = state.method === "ADVICE" ? state.advice : state.decisions;
+  const missing = state.eligibleIds.filter(id => !Object.hasOwn(responses, id)).length;
+  if (missing) return t("next.wait", { count: missing });
+  if (practiceOutcome(state) === "REVIEW") {
+    return state.method === "CONSENT" ? t("next.revise", { lead }) : t("next.block");
+  }
+  return t("next.decide", { lead });
+}
+
+function Participants({ record, person }: { record: PracticeRecord; person: Lookup["person"] }) {
+  const t = useTranslations("practices");
+  const { state, activeIds } = record;
+  return (
+    <details data-handoff="participants" className={styles.responses} open={state.eligibleIds.length <= 6}>
+      <summary>{t(`participants.${state.method}`)} ({state.eligibleIds.length})</summary>
+      <ul>
+        {state.eligibleIds.map(id => {
+          const choice = state.decisions[id];
+          const status = state.method === "SHIFT"
+            ? state.ownerId === id ? t("holder") : state.passed.includes(id) ? t("passed") : t("noClaim")
+            : state.method === "ADVICE" ? state.advice[id] ?? t("noAdvice") : choice ? t(`choice.${choice}`) : t("missing");
+          return (
+            <li key={id}>
+              <b>{person(id)}{!activeIds.includes(id) && " · " + t("unavailable")}</b>
+              <span className={choice === "BLOCK" ? styles.block : undefined}>{status}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+function History({ record, focused, person, cost, date }: Lookup & { record: PracticeRecord; focused: boolean }) {
+  const t = useTranslations("practices");
+  return (
+    <details data-handoff="history" open={focused} className={styles.history}>
+      <summary>{t("history")} ({record.events.length})</summary>
+      <ol>
+        {record.events.map(({ step, at, actorId, version }) => (
+          <li key={version}>
+            <div className={styles.historyLabel}>
+              <b>{step.kind === "EXPIRE" ? t("automatic") : person(actorId)} · {t(`event.${step.kind}`)}</b>
+              <time dateTime={at}>{date(at)}</time>
+            </div>
+            {"terms" in step && <p>{step.terms}</p>}
+            {step.kind === "QUOTE" && <p>{cost(step.amountCents)}</p>}
+            {step.kind === "RESPOND" && <b>{t(`choice.${step.choice}`)}</b>}
+            {"evidence" in step && <p>{step.evidence}</p>}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...lookup }: Panel & Lookup & {
+  record: PracticeRecord; busy: Tool | null; onUse: (tool: Tool) => void;
+}) {
+  const t = useTranslations("practices");
+  const router = useRouter();
+  const ready = useHydrated();
+  const { person, cost, date } = lookup;
+  const { memberId, isAdmin, now } = board;
+  const { state, activeIds, caseId, version } = record;
+  const { phase, method, leadId, endsAt } = state;
+  const Icon = icons[method];
+  const actions = practiceActions(state, { memberId, isAdmin, activeIds, now });
+  const active = phase === "ACTIVE";
+  const open = phase === "OPEN";
+  const link = `?case=${encodeURIComponent(caseId)}`;
+  const [stale, setStale] = useState(false);
+
+  // Do not continue showing a trial as effective on a tab that stayed open past expiry.
+  useEffect(() => {
+    const remaining = Date.parse(endsAt) - Date.parse(now);
+    if (remaining <= 0 || !(active || open || phase === "REVIEW")) return;
+    const deadline = Date.now() + remaining;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const delay = deadline - Date.now();
+      if (delay > 0) timer = setTimeout(check, Math.min(delay, 2_147_000_000));
+      else {
+        setStale(true);
+        router.refresh();
+      }
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [active, endsAt, now, open, phase, router]);
+
+  if (stale) return <p role="alert">{t("refreshing")} <a className="nr-link" href={link}>{t("reload")}</a></p>;
+
+  return (
+    <article className={styles.card} data-method={method} data-case-id={caseId} data-version={version} data-phase={phase} data-ready={ready}>
+      <header className={styles.head}>
+        <div className={styles.row}>
+          <span className={styles.method}><Icon size={17} aria-hidden="true" />{t(`method.${method}`)}</span>
+          <span className={`tag ${active ? "success" : open ? "" : phase === "REVIEW" ? "warning" : "neutral"}`}>
+            {t(`phase.${phase}`)}
+          </span>
+        </div>
+        <h2>{focused ? state.title : <a href={link}>{state.title}</a>}</h2>
+        <p className={styles.meta}>{t("revision", { number: state.revision })} · {t("ends")} <time dateTime={endsAt}>{date(endsAt)}</time></p>
+      </header>
+      <div className={styles.body}>
+        <div className={styles.summary}>
+          <div className={styles.situation}>
+            <h3>{active ? t("now") : open ? t("proposed") : t("previousTerms")}</h3>
+            <p>{state.terms}</p>
+            <h3>{active ? t("after") : t("fallbackNow")}</h3>
+            <p>{state.fallback}</p>
+            {state.reason && <><h3>{t("reason")}</h3><p>{state.reason}</p></>}
+          </div>
+          <dl className={styles.facts}>
+            {method === "SHIFT" && (
+              <div><dt>{t("holder")}</dt><dd>{state.ownerId ? person(state.ownerId) : t("noOwner")}</dd></div>
+            )}
+            {method === "ADVICE" && (
+              <div>
+                <dt>{t("quoteLimit")}</dt>
+                <dd>{state.amountCents === undefined ? t("noQuote") : cost(state.amountCents)} / {cost(state.ceilingCents)}</dd>
+              </div>
+            )}
+            <div><dt>{t("lead")}</dt><dd>{person(leadId)}{!activeIds.includes(leadId) && " · " + t("unavailable")}</dd></div>
+            <div><dt>{t("source")}</dt><dd>{state.source}</dd></div>
+            <div><dt>{t("issuer")}</dt><dd>{person(state.issuerId)} · {date(state.openedAt)}</dd></div>
+          </dl>
+        </div>
+        <div className={styles.notice}>
+          <b>{t("nextLabel")}</b> <NextStep state={state} person={person} />
+        </div>
+        {method === "BALLOT" && <VotePreview state={state} />}
+        <Participants record={record} person={person} />
+        {actions.length > 0 && <PracticeControls record={record} workspaceId={workspaceId} actions={actions} />}
+        <History record={record} focused={focused} {...lookup} />
+        <div className={styles.tools}>
+          {focused ? (
+            <>
+              <p className={styles.meta}>{t("downloadHint")}</p>
+              {(["txt", "json"] as const).map(format => (
+                <button type="button" className="secondary" data-download={format} key={format}
+                  onClick={() => onUse(format)} disabled={!ready || Boolean(busy)}>
+                  <Download size={16} aria-hidden="true" />
+                  {busy === format ? t("checking") : t(format === "txt" ? "download" : "downloadJson")}
+                </button>
+              ))}
+              <button type="button" className="secondary" onClick={() => onUse("print")} disabled={!ready || Boolean(busy)}>
+                <Printer size={16} aria-hidden="true" />{busy === "print" ? t("checking") : t("print")}
+              </button>
+            </>
+          ) : <a href={link} className="nr-link">{t("open")}</a>}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function PracticePanel({ board, workspaceId, focused }: Panel) {
+  const t = useTranslations("practices");
+  const locale = useLocale();
+  const router = useRouter();
+  const container = useRef<HTMLDivElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  // A fresh server render supersedes the old check. Keep the panel mounted
+  // so only a changed case/version loses its controls, not unrelated drafts.
+  const [check, setCheck] = useState<{
+    source: PracticeBoard; result: Awaited<ReturnType<typeof verifySnapshot>>; downloadError?: boolean;
+  }>();
+  const [checking, setChecking] = useState<{ source: PracticeBoard; tool?: Tool }>();
+  const current = check?.source === board ? check : undefined;
+  const busy = checking?.source === board ? checking : undefined;
+  const checkedAt = current?.result.status === "current" ? current.result.now : board.now;
+  const locked = Boolean(current && current.result.status !== "current");
+  const query = focused ? `?case=${encodeURIComponent(board.items[0].caseId)}` : pageQuery(board.page, board.through);
+  const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/practices${query}`;
+  const verify = useCallback(async (tool?: Tool) => {
+    // Coalesce focus + visibility events. Each tool starts its own check.
+    if (!container.current || (!tool && pending.current)) return;
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    setChecking({ source: board, tool });
+    const timeout = setTimeout(() => request.abort(), 15_000);
+    const result = await verifySnapshot(board, url, request.signal);
+    const file = tool === "txt" || tool === "json";
+    const saved = file && result.status === "current" && pending.current === request
+      ? await saveFile(board.items[0], workspaceId, locale, tool, request.signal).catch(() => false) : false;
+    clearTimeout(timeout);
+    if (pending.current !== request) return;
+    pending.current = null;
+    setChecking(undefined);
+    if (tool === "print" && result.status === "current") {
+      flushSync(() => setCheck({ source: board, result }));
+      if (container.current) await printVerifiedHandoff(container.current);
+    } else {
+      setCheck({
+        source: board, result: file && !saved && result.status === "current" ? { status: "retry" } : result,
+        downloadError: file && !saved,
+      });
+      if (!tool && result.status === "changed") router.refresh();
+    }
+  }, [board, url, locale, workspaceId, router]);
+
+  useEffect(() => {
+    const onFocus = () => { if (!document.hidden) void verify(); };
+    const onRestore = (event: PageTransitionEvent) => { if (event.persisted) onFocus(); };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onRestore);
+    document.addEventListener("visibilitychange", onFocus);
+    const cleanupPrint = expandForPrint(() => container.current?.querySelectorAll<HTMLDetailsElement>("details[data-handoff]") ?? []);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onRestore);
+      document.removeEventListener("visibilitychange", onFocus);
+      cleanupPrint();
+    };
+  }, [verify]);
+
+  if (current?.result.status === "revoked") return (
+    <p className="form-message form-message-error" role="alert">
+      {t("stale")} <a className="nr-link" href={query}>{t("reload")}</a>
+    </p>
+  );
+  const dates = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  const stamp = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "medium" });
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "EUR" });
+  const names = new Map(board.members.map(({ id, name }) => [id, name]));
+  const lookup: Lookup = {
+    person: id => names.get(id) ?? t("unknown"),
+    date: at => dates.format(new Date(at)) + " UTC",
+    cost: amount => amount === undefined ? t("unknown") : money.format(amount / 100),
+  };
+  return (
+    <>
+    {locked && <p className="form-message form-message-error" role="alert">
+      {t(current?.downloadError ? "downloadError" : "stale")}{" "}
+      <button type="button" disabled={Boolean(busy)} onClick={() => void verify()}>{t("reload")}</button>
+    </p>}
+    <div className={locked ? undefined : styles.board} ref={container}
+      hidden={locked} inert={locked || Boolean(busy)}
+      onSubmitCapture={event => {
+        if (locked || pending.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}>
+      <p className={styles.printInstructions} data-print-instructions>{t("printInstructions")}</p>
+      <p className={styles.meta}>
+        {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
+        <span className={styles.printNote}> {t("printNote")}</span>
+      </p>
+      {board.isAdmin && !focused && <NewPractice board={board} workspaceId={workspaceId} />}
+      {board.items.length === 0 && (board.page > 1
+        ? <p className="muted">{t("last")}</p>
+        : <WorkspaceEmptyState title={t("empty")} description={t("emptyDetail")} />)}
+      {board.items.map(record => (
+        <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
+          record={record} board={board} focused={focused} workspaceId={workspaceId}
+          busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
+      ))}
+      {!focused && (board.page > 1 || board.hasMore) && (
+        <nav aria-label={t("pages")} className={styles.row}>
+          <a className="nr-link" href={pageQuery(1)}>{t("latest")}</a>
+          {board.page > 1 && <a className="nr-link" href={pageQuery(board.page - 1, board.through)}>{t("previous")}</a>}
+          {board.hasMore && <a className="nr-link" href={pageQuery(board.page + 1, board.through)}>{t("nextPage")}</a>}
+        </nav>
+      )}
+    </div>
+    </>
+  );
+}

@@ -1,0 +1,28 @@
+# Self-guided trial
+
+`CORGTEX_TRY=1` on the marketing site enables the English exercise at `/try`, the identical HTML download at `/try?download=1` and an introduction on `/demo` and `/es/demo`. Unset the variable or set it to `0` and restart the site to hide the introduction and return 404 on both exercise routes. Previously downloaded files still work. The existing work-email demo stays separate.
+
+From the repository root, `npm run build:site` and `npm run dev:site` both generate the artifact before running Next.js. If the exercise changes during development, run `npm --workspace @corgtex/site run build:trial` again. See [the offline exercise](../../scripts/try-corgtex/README.md) for the decision logic and limitations.
+
+The site serves a fixed file from its private build directory. It does not compile the exercise at request time. A missing artifact returns 503. The hosted exercise runs in a sandbox with no application session, analytics or external resources. The marketing introduction and the live demo retain the site's normal behavior. A direct link such as `/try#repair-desk` opens the exercise without the marketing page. The fragment stays in the browser. Choices reset on reload.
+
+## Check both states locally
+
+Use Node 22, the repository dependencies and Playwright Chromium. Start the same production build on two loopback ports from the repository root.
+
+```sh
+npm run build:site
+(cd apps/site && CORGTEX_TRY=1 exec node ../../node_modules/.bin/next start --hostname localhost --port 3176) &
+TRIAL_PID=$!
+(cd apps/site && CORGTEX_TRY=0 exec node ../../node_modules/.bin/next start --hostname localhost --port 3177) &
+ORIGINAL_PID=$!
+```
+
+After both servers are ready, use the same terminal. Set `CHROMIUM_PATH` if using a system Chromium installation.
+
+```sh
+node scripts/try-site-test.mjs
+kill "$TRIAL_PID" "$ORIGINAL_PID"
+```
+
+The test checks localized desktop and phone entry points, the original live demo destinations, each direct link, download contents, reset behavior and isolation. It saves screenshots under `.artifacts/try-site/` and blocks outbound browser requests.

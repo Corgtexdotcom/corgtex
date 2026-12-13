@@ -142,6 +142,34 @@ describe("Slack meeting action assignee eligibility", () => {
     expect(updateAction.mock.invocationCallOrder[0]).toBeLessThan(publishAction.mock.invocationCallOrder[0]);
   });
 
+  it.each([
+    ["Milan", " MILAN "],
+    ["Milan Hill", "Milan Lee"],
+  ])("leaves an ambiguous owner hint pending for %s and %s in either order", async (first, second) => {
+    const members = [
+      { id: "first", user: { displayName: first, email: "first@example.test" } },
+      { id: "second", user: { displayName: second, email: "second@example.test" } },
+    ];
+    for (const order of [members, [...members].reverse()]) {
+      db.member.findMany.mockResolvedValueOnce(order);
+      const result = await confirmSlackMeetingActionReviewProposal(actor, params);
+      expect(result.responseText).toContain("Assign an active human owner");
+    }
+    expect(createAction).not.toHaveBeenCalled();
+    expect(publishAction).not.toHaveBeenCalled();
+    expect(db.meetingInsight.update).not.toHaveBeenCalled();
+    expect(db.communicationEntityLink.upsert).not.toHaveBeenCalled();
+  });
+
+  it("prefers a unique exact owner over a partial match", async () => {
+    db.member.findMany.mockResolvedValue([
+      { id: "partial", user: { displayName: "Milan Lee", email: "lee@example.test" } },
+      { id: "exact", user: { displayName: "Milan", email: "milan@example.test" } },
+    ]);
+    await confirmSlackMeetingActionReviewProposal(actor, params);
+    expect(createAction).toHaveBeenCalledWith(actor, expect.objectContaining({ assigneeMemberId: "exact" }));
+  });
+
   it("leaves an inactive-only hint pending for human assignment", async () => {
     db.member.findMany.mockImplementation(async ({ where }) => where.isActive === true ? [] : [{ id: "old", user: { displayName: "Milan", email: "old@example.test" } }]);
     const result = await confirmSlackMeetingActionReviewProposal(actor, params);
