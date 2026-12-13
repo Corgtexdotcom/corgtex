@@ -15,6 +15,8 @@ const actions = {
   CONTROL_PLANE_UNAVAILABLE: "Check the protected Ops endpoint and release credential.",
   CONTROL_PLANE_PERMISSION_DENIED: "Check release and deployment access for this Ops credential.",
   CONTROL_PLANE_RESPONSE_INVALID: "Check the Ops release protocol and response format.",
+  MANAGED_RELEASE_INVALID_INPUT: "Check the deployment ID, workload class and registry name and server.",
+  MANAGED_RELEASE_DEPLOYMENT_NOT_FOUND: "Check the deployment ID against the active Ops inventory.",
   MANAGED_RELEASE_LEASE_CONFLICT: "Inspect the current release owner before trying again.",
   MANAGED_RELEASE_LEASE_STATE_CONFLICT: "Reconcile the recorded baseline and lease state with Ops.",
   MANAGED_RELEASE_RECOVERY_REQUIRED: "Keep other writers stopped. Inspect the retained lease and recovery evidence before proceeding.",
@@ -26,11 +28,20 @@ const actions = {
   MANAGED_RELEASE_TARGET_OVERLAP: "Resolve the conflicting deployment mapping in Ops.",
   MANAGED_RELEASE_SCHEMA_APPROVAL_REQUIRED: "Obtain the protected schema approval for this exact release SHA.",
   MANAGED_RELEASE_RECOVERY_PREFLIGHT_FAILED: "Verify the distinct recovery SHA and its incoming-schema approval in Ops.",
-  UNKNOWN: "Inspect the private Ops event for this run. Do not assume a stale lease or retry blindly.",
+  UNKNOWN: "Check private Ops diagnostics for this run. Do not assume a stale lease or retry blindly.",
 };
 class Blocker extends Error {}
+function knownCode(code) {
+  return typeof code === "string" && Object.hasOwn(actions, code) ? code : "UNKNOWN";
+}
 function block(code) {
-  throw new Blocker(typeof code === "string" && Object.hasOwn(actions, code) ? code : "UNKNOWN");
+  throw new Blocker(knownCode(code));
+}
+
+// Baseline verification needs the rejection reason without a second Ops request.
+export function bootstrapFailure(status, errorCode) {
+  const code = [401, 403].includes(status) ? "CONTROL_PLANE_PERMISSION_DENIED" : knownCode(errorCode);
+  return `Managed release target lookup failed. ${code} ${actions[code]}`;
 }
 
 async function call(env, fetchImpl, name, args) {
