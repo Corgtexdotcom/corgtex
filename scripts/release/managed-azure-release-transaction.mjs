@@ -39,6 +39,36 @@ class ManagedAzureReleaseError extends Error {
   }
 }
 
+// FENCING covers several different requests. Keep only public identifiers.
+// Never copy the request, response or server's message into release evidence.
+const opsOperations = new Set([
+  "get_managed_release_inventory", "reconcile_managed_azure_target", "dispatch_managed_release_diagnostic",
+  "auth_preflight", "auth_status", "preflight", "acquire", "get_target", "record_rollback", "begin",
+  "abort", "heartbeat", "heartbeat_recovery", "mark_recovery", "get_recovery", "record_recovery_intent",
+  "finalize_success", "finalize_rollback", "finalize_compatible_recovery",
+]);
+const opsCodes = new Set([
+  "CONTROL_PLANE_SCOPE_REQUIRED", "CONTROL_PLANE_WRITE_ACCESS_REQUIRED", "MANAGED_RELEASE_INVALID_INPUT",
+  "MANAGED_RELEASE_INVENTORY_REJECTED", "MANAGED_RELEASE_ACCOUNT_AUTHORITY_REQUIRED", "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT",
+  "MANAGED_RELEASE_TARGET_INELIGIBLE", "MANAGED_RELEASE_TARGET_OVERLAP", "MANAGED_RELEASE_BASELINE_CONFLICT",
+  "MANAGED_RELEASE_LEASE_EXPIRED", "MANAGED_RELEASE_LEASE_CONFLICT", "MANAGED_RELEASE_LEASE_STATE_CONFLICT",
+  "MANAGED_RELEASE_FORWARD_NOT_ALLOWED", "MANAGED_RELEASE_PROVENANCE_CONFLICT", "MANAGED_RELEASE_RECOVERY_REQUIRED",
+  "MANAGED_RELEASE_AUTH_SCOPE_REQUIRED", "MANAGED_RELEASE_DIAGNOSTIC_CONFLICT", "REMOTE_SUPPORT_OPERATION_FAILED",
+  "REMOTE_SUPPORT_ERROR", "REMOTE_SUPPORT_TIMEOUT", "SERVICE_UNAVAILABLE", "INTERNAL_ERROR",
+]);
+
+function opsRejection(name, args, status, code) {
+  const operation = name === "managed_release_lease" ? args.operation
+    : name === "read_managed_release_auth" ? `auth_${args.mode}` : name;
+  const error = new ManagedAzureReleaseError("MANAGED_RELEASE_CONTROL_PLANE_REJECTED");
+  error.ops = Object.freeze({
+    operation: opsOperations.has(operation) ? operation : "unknown",
+    ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { httpStatus: status } : {}),
+    code: opsCodes.has(code) ? code : "UNKNOWN",
+  });
+  return error;
+}
+
 export function managedAzureFailureDetail(error) {
   const result = { failureClass: "UNCLASSIFIED" };
   if (error instanceof ManagedAzureContainerAppError) result.failureClass = "AZURE_TRANSPORT";
@@ -48,6 +78,7 @@ export function managedAzureFailureDetail(error) {
   else if (error instanceof TypeError) result.failureClass = "TYPE_ERROR";
   if ((error instanceof ManagedAzureContainerAppError || error instanceof ManagedAzureReleaseError)
     && /^[A-Z][A-Z0-9_]{1,127}$/.test(error.code)) result.failureCode = error.code;
+  if (error instanceof ManagedAzureReleaseError && error.ops) result.ops = error.ops;
   if (error instanceof ManagedAzureContainerAppError && ["ACCESS_TOKEN", "FETCH"].includes(error.requestStage)
     && Number.isInteger(error.requestAttempts) && error.requestAttempts >= 0 && error.requestAttempts <= 3
     && typeof error.requestDeadlineExceeded === "boolean") {
@@ -460,6 +491,7 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
       acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
         operationId, workspaceId: recoveryAuth.workspaceId, release: recoveryRelease, reason: input.reason, onProgress: recoveryHeartbeat });
     } catch (error) {
+      if (error instanceof ManagedAzureReleaseError && error.ops) throw error;
       return markRecovery("DIAGNOSTIC", "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN",
         { ...(originatingFailure ?? {}), ...managedAzureFailureDetail(error) });
     }
@@ -694,6 +726,7 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
         acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
           operationId, workspaceId: auth.workspaceId, release: nextRelease, reason: input.reason, onProgress: heartbeat });
       } catch (error) {
+        if (error instanceof ManagedAzureReleaseError && error.ops) throw error;
         return markRecovery("DIAGNOSTIC", "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN",
           { ...(originatingFailure ?? {}), ...managedAzureFailureDetail(error) });
       }
@@ -761,7 +794,7 @@ async function commandText(spawn, command, args, maximum = 16_384) {
 }
 
 export function runtimeDependencies(env = process.env) {
-  const { callControlPlane, authPreflight, acceptanceProbe } = createManagedAzureReleaseControlPlane({ env, fail });
+  const { callControlPlane, authPreflight, acceptanceProbe } = createManagedAzureReleaseControlPlane({ env, fail, opsRejection });
   const hotfixProof = env.MANAGED_HOTFIX_PROOF_FILE
     ? JSON.parse(readFileSync(env.MANAGED_HOTFIX_PROOF_FILE, "utf8")) : null;
   const spawn = createSpawn();

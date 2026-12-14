@@ -35,6 +35,6 @@ runs:
         try {
           schemaAuditConnection(process.env);
         } catch {
-          throw new Error("Check the schema auditor URL, verified TLS and database identity in selfserve-release-validation.");
+          throw new Error("Check the schema auditor URL, verified TLS and database identity in the selected GitHub environment.");
         }
         NODE

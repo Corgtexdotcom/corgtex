@@ -109,6 +109,14 @@ It cannot change the serving apps. Choose `release` to prepare a fresh plan and
 pause once for owner approval. No manual SHA, registry or inventory copying is
 needed. Keep dedicated deployments, site and Ops on their own procedures.
 
+Choose `dedicated` for the single-owner path. If the separate build and validation
+environments are still empty, select `fleet` to use the existing credentials in
+place. The settings check waits for Ops readiness. The check, any missing-image
+build and live validation then require the normal fleet reviews. Confirm a fleet
+reviewer is available through validation before starting. A fleet review cannot
+approve the final plan. A missing credential stops the run without switching
+environments.
+
 ### One-time GitHub setup
 
 Restrict the following environments to the protected main branch. Keep existing
@@ -166,6 +174,22 @@ default `verify` operation to compare both ready revisions with the expected
 live tag, version and registry digests. It leaves the Ops baseline unchanged.
 Check worker activity, schema and application behavior separately. The
 `record` operation writes to Ops and requires separate authorization.
+
+### Inspect an interrupted release
+
+For a retained Selfserve `RECOVERY_REQUIRED` record, keep other writers stopped.
+Run **Actions → Inspect Selfserve recovery** on protected `main`. It accepts no
+inputs. It checks the same expired forward attempt before and after reading the
+original worker receipt, public health, exact web and worker revisions, running
+replicas and registry digests. It never claims the lease or dispatches a new
+diagnostic. A missing receipt leaves the original worker result unverified.
+
+A green inspection leaves the lock in place. Compare the digests with the
+original image proof and verify current worker activity and schema history.
+Treat a changed record or a mismatch as unresolved. The separate recovery
+workflow can replace both running images with the compatible recovery pair,
+even if both forward revisions look healthy. Review the exact recovery target
+and obtain authorization before invoking it.
 
 ## Managed Azure Single-Target Release
 

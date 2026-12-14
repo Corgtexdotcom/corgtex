@@ -7,7 +7,7 @@ const READ_AUTH = "read_managed_release_auth";
 const DISPATCH_TIMEOUT_MS = 45_000;
 const DISPATCH_TIMED_OUT = Symbol("dispatch timed out");
 
-export function createManagedAzureReleaseControlPlane({ env, fail, recovery = false }) {
+export function createManagedAzureReleaseControlPlane({ env, fail, opsRejection, recovery = false }) {
   const prefix = recovery ? "MANAGED_RELEASE_RECOVERY" : "MANAGED_RELEASE";
   const requestId = recovery ? "managed-release-recovery" : "managed-release";
 
@@ -35,7 +35,10 @@ export function createManagedAzureReleaseControlPlane({ env, fail, recovery = fa
     let body; try { body = JSON.parse(text); } catch { fail(`${prefix}_CONTROL_PLANE_INVALID`); }
     if (dispatch && response.status === 504 && body?.error?.code === "REMOTE_SUPPORT_TIMEOUT") return DISPATCH_TIMED_OUT;
     if (recovery && response.status === 409 && body?.error?.code === "MANAGED_RELEASE_FORWARD_NOT_ALLOWED") fail("MANAGED_RELEASE_FORWARD_NOT_ALLOWED");
-    if (!response.ok || body?.error || body?.result?.isError) fail(`${prefix}_CONTROL_PLANE_REJECTED`);
+    if (!response.ok || body?.error || body?.result?.isError) {
+      if (opsRejection) throw opsRejection(name, args, response.status, body?.error?.code);
+      fail(`${prefix}_CONTROL_PLANE_REJECTED`);
+    }
     const payload = body?.result?.content?.find((item) => item?.type === "text")?.text;
     if (typeof payload !== "string") fail(`${prefix}_CONTROL_PLANE_INVALID`);
     try { return JSON.parse(payload); } catch { fail(`${prefix}_CONTROL_PLANE_INVALID`); }
