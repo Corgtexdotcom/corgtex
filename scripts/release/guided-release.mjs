@@ -14,6 +14,11 @@ class Stop extends Error {}
 function requireFact(value, message) {
   if (!value) throw new Stop(message);
 }
+function opsSummary({ ops }) {
+  if (!ops) return "";
+  const status = ops.httpStatus ? `HTTP ${ops.httpStatus}, ` : "";
+  return ` Ops rejected ${ops.operation} (${status}${ops.code}).`;
+}
 
 export function trustedRun(env) {
   requireFact(env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "workflow_dispatch"
@@ -104,7 +109,7 @@ export async function guidedTransaction(env, execute, deps, now = Date.now) {
   if (!execute) verifyPreflight(result, input);
   else requireFact(result.status === "SUCCEEDED" || (result.status === "ALREADY_CURRENT" && result.providerEffects === 0
       && result.verificationEffect === "AUTHENTICATED_DIAGNOSTIC_AND_OBSERVATION"),
-    result.status === "RECOVERY_REQUIRED" ? "RECOVERY_REQUIRED. Stop all writers and inspect the retained V3 recovery record."
+    result.status === "RECOVERY_REQUIRED" ? "RECOVERY_REQUIRED. Stop all writers and inspect the retained V3 recovery record." + opsSummary(result)
       : "Release ended in " + result.status + ". Inspect both roles and the recorded lease before another attempt.");
   return { plan, result, schemaDigest, recoveryDigest };
 }
@@ -139,7 +144,8 @@ async function main(mode, env) {
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main(process.argv[2], process.env).catch(error => {
-    const message = error instanceof Stop ? error.message : (managedAzureFailureDetail(error).failureCode ?? "Managed release check failed.");
+    const detail = managedAzureFailureDetail(error);
+    const message = error instanceof Stop ? error.message : (detail.failureCode ?? "Managed release check failed.") + opsSummary(detail);
     console.error("::error::" + message);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### Stopped\n\n" + message + "\n");
     process.exitCode = 1;

@@ -3,6 +3,9 @@ name: Prepare guided release images
 on:
   workflow_call:
     inputs:
+      use_fleet_credentials:
+        required: true
+        type: boolean
       release_sha:
         required: true
         type: string
@@ -86,7 +89,8 @@ jobs:
     needs: inspect
     if: needs.inspect.outputs.web_digest == '' || needs.inspect.outputs.worker_digest == ''
     runs-on: ubuntu-24.04
-    environment: release-images-main
+    # The inspect job requires the guided main dispatch. Use its original choice.
+    environment: ${{ inputs.use_fleet_credentials && 'fleet-release-production' || 'release-images-main' }}
     timeout-minutes: 40
     permissions:
       contents: read

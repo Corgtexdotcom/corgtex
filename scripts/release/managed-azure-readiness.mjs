@@ -81,6 +81,20 @@ async function call(env, fetchImpl, name, args) {
   try { return JSON.parse(content[0].text); } catch { block("CONTROL_PLANE_RESPONSE_INVALID"); }
 }
 
+// Read only the retained attempt and an already recorded diagnostic. The
+// inspection client has no method to acquire a lease or schedule a job.
+export function recoveryReader(env, fetchImpl = fetch) {
+  const deploymentId = SELFSERVE_RELEASE_HOST_ID;
+  return {
+    status: () => call(env, fetchImpl, "managed_release_lease", {
+      ...targetInput({ ...env, RELEASE_INPUT_DEPLOYMENT_ID: deploymentId }), operation: "get_recovery",
+    }),
+    receipt: (operationId, expectedGitSha) => call(env, fetchImpl, "read_managed_release_auth", {
+      deploymentId, mode: "status", operationId, expectedGitSha,
+    }),
+  };
+}
+
 function targetInput(env) {
   const deploymentId = env.RELEASE_INPUT_DEPLOYMENT_ID;
   const acrName = env.MANAGED_AZURE_ACR_NAME;

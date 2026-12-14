@@ -10,6 +10,7 @@ const TARGET = Object.freeze({
   acrName: "acrcorgtexssstgwus3", acrServer: "acrcorgtexssstgwus3.azurecr.io",
   webAppName: "ca-corgtex-ss-prod-web", workerAppName: "ca-corgtex-ss-prod-worker",
 });
+export { TARGET as SELFSERVE_ARM_TARGET };
 const ORIGINAL = {
   web: {
     revision: "ca-corgtex-ss-prod-web--0000130",

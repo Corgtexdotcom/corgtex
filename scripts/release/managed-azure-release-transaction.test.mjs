@@ -1279,6 +1279,29 @@ describe("authoritative hosted primary release", () => {
 });
 
 
+describe("bounded Ops diagnostics", () => {
+  it.each([
+    ["heartbeat", 409, "MANAGED_RELEASE_LEASE_EXPIRED", { operation: "heartbeat", httpStatus: 409, code: "MANAGED_RELEASE_LEASE_EXPIRED" }],
+    ["finalize_success", 200, "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT", { operation: "finalize_success", httpStatus: 200, code: "MANAGED_RELEASE_TARGET_CONFIG_CONFLICT" }],
+    ["private-operation", 900, "MANAGED_RELEASE_PRIVATE_VALUE", { operation: "unknown", code: "UNKNOWN" }],
+    ["__proto__", 403, ["MANAGED_RELEASE_LEASE_EXPIRED"], { operation: "unknown", httpStatus: 403, code: "UNKNOWN" }],
+  ])("keeps the original rejection and only safe identifiers for %s", async (operation, status, code, ops) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: status === 200, status, text: async () => JSON.stringify({ error: { code, message: "private-response" } }),
+    });
+    try {
+      const runtime = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "private-token" });
+      const error = await runtime.lease(operation, { capability: "private-capability" }).catch(error => error);
+      expect(error.message).toBe("MANAGED_RELEASE_CONTROL_PLANE_REJECTED");
+      expect(managedAzureFailureDetail(error)).toEqual({
+        failureClass: "RELEASE_CONTRACT", failureCode: "MANAGED_RELEASE_CONTROL_PLANE_REJECTED", ops,
+      });
+      expect(JSON.stringify(error)).not.toMatch(/private/i);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally { fetchSpy.mockRestore(); }
+  });
+});
+
 describe("forward CLI ARM pacing lease ownership", () => {
   it.each(["forward", "recovery", "rejected-recovery", "mismatched-recovery"])("renews the actual acquired owner and support reason in %s phase before ARM", async phase => {
     const handle = { deploymentId, leaseId: "123e4567-e89b-42d3-a456-426614174003", capability: "fixture-capability", fence: 9 };
@@ -1331,6 +1354,23 @@ describe("guided Selfserve promotion from a frozen plan", () => {
   };
   const clock = () => Date.parse("2026-01-01");
   const fixture = () => dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" }).deps;
+
+  it("identifies a rejected diagnostic read without leaking its response, redispatching or finalizing", async () => {
+    const { plan } = await guidedTransaction(env, false, fixture(), clock);
+    const live = fixture();
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ result: { content: [{ type: "text", text: JSON.stringify({ status: "COMPLETED", workspaceId: deploymentId }) }] } }))
+      .mockResolvedValueOnce(Response.json({ error: { code: "REMOTE_SUPPORT_TIMEOUT", message: "private response" } }, { status: 504 }));
+    try {
+      live.acceptanceProbe = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "private-token" }).acceptanceProbe;
+      await expect(guidedTransaction({ ...env, APPROVED_PLAN: plan }, true, live, clock)).rejects.toThrow(
+        /^RECOVERY_REQUIRED\. Stop all writers and inspect the retained V3 recovery record\. Ops rejected auth_status \(HTTP 504, REMOTE_SUPPORT_TIMEOUT\)\.$/);
+      expect(fetchSpy.mock.calls.map(([, init]) => JSON.parse(init.body).params.name))
+        .toEqual(["dispatch_managed_release_diagnostic", "read_managed_release_auth"]);
+      expect(live.lease).toHaveBeenCalledWith("mark_recovery", expect.objectContaining({ stage: "FENCING", code: "MANAGED_RELEASE_CONTROL_PLANE_REJECTED" }));
+      expect(live.lease).not.toHaveBeenCalledWith("finalize_success", expect.anything());
+    } finally { fetchSpy.mockRestore(); }
+  });
 
   it("previews with no writes and executes exactly the approved release once", async () => {
     const dry = fixture();

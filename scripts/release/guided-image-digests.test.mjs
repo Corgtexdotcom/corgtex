@@ -39,7 +39,7 @@ describe("guided build", () => {
     expect(inspect.steps[0].run).toContain('test "$GITHUB_SHA" = "$RELEASE_SHA"');
     expect(inspect.steps[2].run).toContain('git merge-base --is-ancestor "$sha" HEAD');
     expect(publish.needs).toBe("inspect");
-    expect(publish.environment).toBe("release-images-main");
+    expect(publish.environment).toBe("${{ inputs.use_fleet_credentials && 'fleet-release-production' || 'release-images-main' }}");
     expect(publish.permissions.packages).toBe("write");
     expect(workflow.permissions).toEqual({ contents: "read", packages: "read" });
     expect(proof.environment).toBeUndefined();

@@ -1,5 +1,5 @@
 name: Release Selfserve
-run-name: Selfserve ${{ inputs.operation }} from ${{ github.ref_name }} by ${{ github.actor }}
+run-name: Selfserve ${{ inputs.operation }} with ${{ inputs.credential_source }} credentials from ${{ github.ref_name }} by ${{ github.actor }}
 
 on:
   workflow_dispatch:
@@ -10,6 +10,12 @@ on:
         type: choice
         options: [preview, release]
         default: preview
+      credential_source:
+        description: Build and validation credentials. Fleet requires separate reviewer approval.
+        required: true
+        type: choice
+        options: [dedicated, fleet]
+        default: dedicated
       reason:
         description: Public-safe reason for this release (8 to 256 characters)
         required: true
@@ -52,10 +58,15 @@ jobs:
           package-manager-cache: false
       - id: check
         env:
+          CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
           GITHUB_TOKEN: ${{ github.token }}
           HOTFIX_SOURCE_ROOT: .
           HOTFIX_SOURCE_SHA: ${{ github.sha }}
         run: |
+          case "$CREDENTIAL_SOURCE" in
+            dedicated|fleet) ;;
+            *) echo "::error::Choose dedicated or fleet credentials for this run."; exit 1 ;;
+          esac
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
           node scripts/release/selfserve-hotfix-gate.mjs release
           node scripts/release/guided-release.mjs ci
@@ -68,10 +79,11 @@ jobs:
       contents: read
 
   acceptance-settings:
-    needs: source
+    # Never request fleet approval while Ops is blocking this release.
+    needs: readiness
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: selfserve-release-validation
+    environment: ${{ inputs.credential_source == 'fleet' && 'fleet-release-production' || 'selfserve-release-validation' }}
     steps:
       - uses: actions/checkout@v5
         with: *checkout
@@ -132,6 +144,7 @@ jobs:
       contents: read
       packages: write
     with:
+      use_fleet_credentials: ${{ inputs.credential_source == 'fleet' }}
       release_sha: ${{ github.sha }}
       recovery_sha: ${{ needs.readiness.outputs.recovery_sha }}
       baseline_sha: ${{ needs.readiness.outputs.baseline_sha }}
@@ -270,6 +283,7 @@ jobs:
       pull-requests: read
       id-token: write
     with:
+      use_fleet_credentials: ${{ inputs.credential_source == 'fleet' }}
       validation_target: selfserve-validation
       expected_git_sha: ${{ github.sha }}
       web_digest: ${{ needs.images.outputs.web_digest }}
