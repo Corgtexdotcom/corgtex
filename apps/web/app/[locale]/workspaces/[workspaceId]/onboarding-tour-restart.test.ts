@@ -11,7 +11,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => window.location.pathname, useSearchParams: () => new URLSearchParams(window.location.search),
   useRouter: () => route.router,
 }));
-vi.mock("next-intl", () => ({ useTranslations: () => route.translate }));
+vi.mock("next-intl", () => ({ useTranslations: () => route.translate, useLocale: () => "en" }));
 vi.mock("driver.js", () => ({ driver: () => ({ drive: route.drive, destroy: vi.fn() }) }));
 vi.mock("@/lib/components/Dialog", () => ({ Dialog: () => null }));
 vi.mock("./OnboardingAiWorkspaceSetup", () => ({ OnboardingAiWorkspaceSetup: () => null }));
