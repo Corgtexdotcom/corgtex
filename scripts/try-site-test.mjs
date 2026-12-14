@@ -66,22 +66,32 @@ try {
     await page.goto(active + (lang === "es" ? "/es/demo" : "/demo"));
     await page.locator("#trial-title").waitFor();
     assert.equal(await page.locator("h1").count(), 1);
-    assert.equal(await page.locator('a[href^="/try#"]').count(), cases.length);
-    for (const slug of cases) {
-      const link = page.locator('a[href="/try#' + slug + '"]');
-      assert.ok(await link.isVisible());
-      assert.ok((await link.boundingBox()).height >= 44);
-    }
+    const section = page.locator("section[aria-labelledby=trial-title]");
+    const start = section.getByRole("link", { name: lang === "es" ? "Iniciar el recorrido" : "Start the walkthrough" });
+    assert.equal(await start.getAttribute("href"), "/try");
+    assert.equal(await start.getAttribute("rel"), "noreferrer");
+    assert.equal(await section.getByRole("link").count(), 1);
+    assert.equal(await section.locator("details[open]").count(), 0);
+    assert.ok((await start.boundingBox()).height >= 44);
     assert.ok(await page.locator("form[data-demo-url]").isVisible());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: folder + "/site-" + lang + ".png" });
-    const intro = await page.locator("section[aria-labelledby=trial-title]").boundingBox();
+    const intro = await section.boundingBox();
     await page.setViewportSize({ width, height: Math.ceil(intro.y + intro.height) });
     await page.screenshot({ path: folder + "/intro-" + lang + ".png" });
     await page.setViewportSize({ width, height: 900 });
+    await section.locator("summary").press("Enter");
+    assert.equal(await section.locator('a[href^="/try#"]').count(), cases.length);
+    for (const slug of cases) {
+      const link = section.locator('a[href="/try#' + slug + '"]');
+      assert.ok(await link.isVisible());
+      assert.equal(await link.getAttribute("rel"), "noreferrer");
+      assert.ok((await link.boundingBox()).height >= 44);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     const [download] = await Promise.all([
-      page.waitForEvent("download"), page.locator("a[download]").click(),
+      page.waitForEvent("download"), section.locator("a[download]").click(),
     ]);
     assert.equal(download.suggestedFilename(), "Try-Corgtex.html");
     assert.ok((await readFile(await download.path())).equals(artifact));
@@ -127,7 +137,7 @@ try {
       await page.locator('[data-state="OFFER"]').waitFor();
     }
   }
-  await page.locator('a[href="#repair-desk"]').press("Enter");
+  await page.getByLabel("Choose a case").selectOption("1");
   await page.locator('article[data-case-slug="repair-desk"]').waitFor();
   await page.getByRole("button", { name: "Take shift" }).click();
   await page.locator('[data-state="ACTIVE"]').waitFor();
