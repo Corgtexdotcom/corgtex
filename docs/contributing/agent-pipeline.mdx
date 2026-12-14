@@ -29,10 +29,13 @@ covers correctness, usability, integration, and affected security/data boundarie
 After fixes, the owner rechecks affected behavior and reuses unchanged evidence.
 Minor imperfections and speculative hardening do not block delivery.
 
-A second agent or reviewer is optional, not a delivery gate. Merge after required
-CI passes and conversations are resolved. No separate approval, handoff, or merge
-queue is required. Only `beepto-codex`, `puncar-dev`, and `Corgtex-builder` may
-merge to `main`. Valid metadata-only edits do not require another complete code review.
+A second agent or reviewer is optional for routine work. The owner reviews the
+current diff while CI runs, then opts into squash auto-merge once acceptance is
+verified and holds are clear. Critical changes and external contributions are
+merged manually after review. Every merge requires green required checks and
+resolved conversations; no merge queue is used. Only `beepto-codex`, `puncar-dev`,
+and `Corgtex-builder` may merge to `main`. Valid metadata-only edits do not require
+another complete code review.
 
 See [pull requests](/contributing/pull-requests) and
 [testing](/contributing/testing) for the short delivery forms and available tools.
