@@ -134,8 +134,12 @@ through GitHub settings. Do not copy them through runners, logs or PRs.
   owner as reviewer and allow the sole owner to approve their own dispatch.
   Execution requires an actual approval on this run. Unprotected or missing
   approval environments cannot authorize a rollout.
-- Reuse the existing `managed-azure-release-production` connection and registry
-  variables listed below. It needs read access to the configured Application
+- Reuse the existing `managed-azure-release-production` connection. Both
+  Selfserve workflows pin this host's registry independently of the shared
+  environment defaults. The registry and serving apps use different resource
+  groups. Ops must confirm the binding before promotion. A registry move
+  requires updating the reviewed host settings and both workflows together.
+  The connection needs read access to the configured Application
   Insights source. Verify existing access without granting additional roles.
   For one approval, keep the review decision on the prepared plan. Do not
   weaken unrelated environment rules.

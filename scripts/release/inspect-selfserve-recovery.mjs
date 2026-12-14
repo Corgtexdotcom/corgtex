@@ -82,8 +82,9 @@ async function inspectRole(role, release, { leaseId, fence }, azure) {
 // Never return raw errors, recovery IDs, template fields or diagnostic responses.
 export async function inspectSelfserveRecovery(env, fetchImpl = fetch, azure = azureReaders(fetchImpl)) {
   const stop = message => ({ ok: false, summary: message + " No recovery action taken." });
-  if (env.AZURE_SUBSCRIPTION_ID !== target.subscriptionId || env.MANAGED_AZURE_ACR_NAME !== target.acrName
-    || env.CONTROL_PLANE_URL?.replace(/\/$/, "") !== "https://ops.corgtex.com") return stop("Check protected Selfserve settings.");
+  if (env.AZURE_SUBSCRIPTION_ID !== target.subscriptionId) return stop("Selfserve subscription mismatch.");
+  if (env.MANAGED_AZURE_ACR_NAME !== target.acrName) return stop("Selfserve registry mismatch.");
+  if (env.CONTROL_PLANE_URL?.replace(/\/$/, "") !== "https://ops.corgtex.com") return stop("Selfserve Ops origin mismatch.");
   const ops = recoveryReader(env, fetchImpl);
   const status = await ops.status().catch(() => null);
   if (!status) return stop("Could not read the retained release. Check Ops access and release status.");

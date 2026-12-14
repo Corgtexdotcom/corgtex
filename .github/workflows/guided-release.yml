@@ -32,6 +32,10 @@ concurrency:
 env:
   RELEASE_INPUT_DEPLOYMENT_ID: e0d34b24-bd86-4cb2-8ccb-f2f84309ca16
   RELEASE_INPUT_WORKLOAD_CLASS: ACTIVE_CLIENT_PRIMARY
+  # The shared managed environment also serves other hosts. This registry
+  # is in a separate resource group from both production Container Apps.
+  MANAGED_AZURE_ACR_NAME: acrcorgtexssstgwus3
+  MANAGED_AZURE_ACR_RESOURCE_GROUP: rg-corgtex-selfserve-staging-wus3
   RELEASE_INPUT_RELEASE_SHA: ${{ github.sha }}
   RELEASE_INPUT_REASON: ${{ inputs.reason }}
 
@@ -118,8 +122,6 @@ jobs:
         env: &ops
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
-          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
-          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
         run: node scripts/release/managed-azure-readiness.mjs prepare
       - name: Stop live promotion on an unverified baseline
         if: inputs.operation == 'release' && steps.ops.outputs.already_current != 'true'
@@ -206,8 +208,6 @@ jobs:
         env:
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
-          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
-          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}
           PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
           INVENTORY_REF: ${{ steps.inventory.outputs.ref }}
@@ -260,8 +260,6 @@ jobs:
         env:
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
-          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
-          MANAGED_AZURE_ACR_RESOURCE_GROUP: ${{ vars.MANAGED_AZURE_ACR_RESOURCE_GROUP }}
           GHCR_IMPORT_USERNAME: ${{ secrets.GHCR_IMPORT_TOKEN && vars.GHCR_IMPORT_USERNAME || github.actor }}
           GHCR_IMPORT_TOKEN: ${{ secrets.GHCR_IMPORT_TOKEN || github.token }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}

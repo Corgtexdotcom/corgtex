@@ -41,7 +41,7 @@ jobs:
       - name: Check retained attempt, web, worker and existing receipt
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          MANAGED_AZURE_ACR_NAME: ${{ vars.MANAGED_AZURE_ACR_NAME }}
+          MANAGED_AZURE_ACR_NAME: acrcorgtexssstgwus3
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
         run: node scripts/release/inspect-selfserve-recovery.mjs
