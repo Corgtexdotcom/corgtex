@@ -717,6 +717,19 @@ describe("managed Azure single-target transaction", () => {
     }
   });
 
+  it("retains both forward revisions under the fence when the diagnostic cannot be proven", async () => {
+    const { deps } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    deps.authPreflight.mockResolvedValue({ ok: true, workspaceId: inventoryRef });
+    deps.acceptanceProbe.mockRejectedValueOnce(new Error("private connector detail"));
+    const result = await runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps);
+    expect(result).toMatchObject({ status: "RECOVERY_REQUIRED", phase: "DIAGNOSTIC", code: "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN" });
+    expect(JSON.stringify(result)).not.toContain("private connector detail");
+    expect(deps.acceptanceProbe).toHaveBeenCalledWith(expect.objectContaining({ operationId: leaseId, workspaceId: inventoryRef }));
+    expect(deps.patchTemplate).toHaveBeenCalledTimes(2);
+    expect(deps.lease).toHaveBeenLastCalledWith("mark_recovery", expect.objectContaining({ stage: "DIAGNOSTIC" }));
+    expect(deps.lease.mock.calls.some(([op]) => op.startsWith("finalize"))).toBe(false);
+  });
+
   it("requires authenticated app/worker acceptance and observation before success recording", async () => {
     for (const options of [{ acceptance: { accepted: false } }, { observation: { verified: false, code: "OBSERVATION_REGRESSION" } }]) {
       const { deps } = dependencies(options);

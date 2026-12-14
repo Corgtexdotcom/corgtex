@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createManagedAzureReleaseControlPlane } from "./managed-azure-release-control-plane.mjs";
 import { selfserveBaselineBinding } from "./managed-azure-selfserve-baseline.mjs";
 import { isSelfserveReleaseHost, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 import { createManagedAzureExclusiveActivation } from "./managed-azure-exclusive-activation.mjs";
@@ -325,9 +326,16 @@ async function verifyRecoveryReleaseAcceptance(deps, { deploymentId, target, ori
   };
   const health = await deps.healthProbe({ origin, release });
   if (!health.ok) await block("OBSERVATION", health.code ?? `${failurePrefix}_HEALTH_FAILED`);
-  try { await deps.authPreflight({ deploymentId, reason, release }); }
+  let auth;
+  try { auth = await deps.authPreflight({ deploymentId, reason, release }); }
   catch { await block("AUTH", `${failurePrefix}_AUTH_FAILED`); }
-  const acceptance = await deps.acceptanceProbe({ deploymentId, origin, operationId, release, reason, onProgress: heartbeat });
+  let acceptance;
+  try {
+    acceptance = await deps.acceptanceProbe({ deploymentId, origin, operationId, workspaceId: auth.workspaceId,
+      release, reason, onProgress: heartbeat });
+  } catch {
+    await block("DIAGNOSTIC", "MANAGED_RELEASE_RECOVERY_DIAGNOSTIC_UNPROVEN");
+  }
   if (!acceptance?.accepted || acceptance.webGitSha !== release.gitSha
     || acceptance.receipt?.workerGitSha !== release.gitSha || acceptance.receipt?.operationId !== operationId) {
     await block("DIAGNOSTIC", `${failurePrefix}_DIAGNOSTIC_FAILED`);
@@ -767,27 +775,6 @@ async function commandText(spawn, command, args, maximum = 16_384) {
   return result.stdout.trim();
 }
 
-async function callControlPlane(name, args, env, fetchImpl = fetch) {
-  const token = env.CONTROL_PLANE_AGENT_API_KEY?.trim();
-  const base = env.CONTROL_PLANE_URL?.trim().replace(/\/$/, "");
-  if (!token || !base) fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_UNAVAILABLE");
-  const response = await fetchImpl(`${base}/api/control-plane/mcp`, {
-    method: "POST",
-    headers: { authorization: `Bearer cp-${token}`, "content-type": "application/json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-    body: JSON.stringify({ jsonrpc: "2.0", id: `managed-release-recovery-${Date.now()}`, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > 192_000) fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_INVALID");
-  let body; try { body = JSON.parse(text); } catch { fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_INVALID"); }
-  if (response.status === 409 && body?.error?.code === "MANAGED_RELEASE_FORWARD_NOT_ALLOWED") fail("MANAGED_RELEASE_FORWARD_NOT_ALLOWED");
-  if (!response.ok || body?.error) fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_REJECTED");
-  const payload = body?.result?.content?.find((item) => item?.type === "text")?.text;
-  if (typeof payload !== "string") fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_INVALID");
-  try { return JSON.parse(payload); } catch { fail("MANAGED_RELEASE_RECOVERY_CONTROL_PLANE_INVALID"); }
-}
-
 // Keep the recovery adapter's public abort diagnostic while sharing the same
 // owned method-boundary pacing with ordinary forward releases.
 export function createManagedAzureRecoveryArmDependencies(dependencies = {}) {
@@ -796,10 +783,11 @@ export function createManagedAzureRecoveryArmDependencies(dependencies = {}) {
 }
 
 export function runtimeDependencies(env = process.env) {
+  const { callControlPlane, authPreflight, acceptanceProbe } = createManagedAzureReleaseControlPlane({ env, fail, recovery: true });
   const spawn = createSpawn();
   let recoveryHandle, recoveryReason;
   const lease = async (operation, args) => {
-    const result = await callControlPlane("managed_release_lease", { operation, ...args }, env);
+    const result = await callControlPlane("managed_release_lease", { operation, ...args });
     if (operation === "claim_recovery") {
       recoveryHandle = { deploymentId: args.deploymentId, leaseId: result.leaseId, capability: result.capability, fence: result.fence };
       recoveryReason = args.reason;
@@ -833,37 +821,8 @@ export function runtimeDependencies(env = process.env) {
     waitForState: apps.waitForState,
     setRevisionActive: apps.setRevisionActive,
     healthProbe,
-    authPreflight: async ({ deploymentId, reason }) => {
-      const result = await callControlPlane("read_managed_release_auth", { deploymentId, mode: "preflight" }, env);
-      if (result?.status !== "READY" || result.effects !== 0) fail("MANAGED_RELEASE_RECOVERY_AUTH_FAILED");
-      return { ok: true };
-    },
-    acceptanceProbe: async ({ deploymentId, operationId, release, reason, onProgress }) => {
-      const start = await callControlPlane("dispatch_managed_release_diagnostic", {
-        deploymentId, operationId, expectedGitSha: release.gitSha, reason,
-      }, env);
-      if (start?.status !== "COMPLETED" || !UUID.test(start.workspaceId)) return { accepted: false };
-      let retryRequested = false;
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        await onProgress();
-        const value = await callControlPlane("read_managed_release_auth", { deploymentId, mode: "status",
-          operationId, expectedGitSha: release.gitSha }, env);
-        if (value?.accepted === true && value.workspaceId === start.workspaceId) return value;
-        if (value?.status === "FAILED") {
-          if (value.attempts !== 1 || retryRequested) return { accepted: false };
-          retryRequested = true;
-          try {
-            const retry = await callControlPlane("dispatch_managed_release_diagnostic", {
-              deploymentId, operationId, expectedGitSha: release.gitSha, reason, retryAttempt: 1,
-            }, env);
-            if (retry?.status !== "COMPLETED" || retry.workspaceId !== start.workspaceId) return { accepted: false };
-          } catch { /* Reconcile an uncertain retry response by status; never issue it twice in this run. */ }
-          continue;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10_000));
-      }
-      return { accepted: false };
-    },
+    authPreflight,
+    acceptanceProbe,
     observeNewRelease: async ({ target, origin, release, imageDigests, durationMs, onProgress }) => {
       const started = Date.now();
       while (Date.now() - started < durationMs) {

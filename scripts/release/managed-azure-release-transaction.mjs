@@ -1,3 +1,4 @@
+import { createManagedAzureReleaseControlPlane } from "./managed-azure-release-control-plane.mjs";
 import { isSelfserveReleaseHost, SELFSERVE_RELEASE_HOST_ID, SELFSERVE_RELEASE_ORIGIN, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 import { createManagedAzureExclusiveActivation, snapshotManagedAzureExclusiveActivation } from "./managed-azure-exclusive-activation.mjs";
 import { selfserveBaselineBinding } from "./managed-azure-selfserve-baseline.mjs";
@@ -318,7 +319,7 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
   await deps.verifyPlan?.({ rollback, baselineRelease, targetDigest: configured.targetDigest });
   const baselineHealth = await deps.healthProbe({ origin: preflight.origin, release: baselineRelease });
   if (!baselineHealth.ok) fail("MANAGED_RELEASE_BASELINE_HEALTH_FAILED");
-  if (protectedRelease) await deps.authPreflight({ deploymentId: input.deploymentId, reason: input.reason, release: baselineRelease });
+  const auth = protectedRelease && await deps.authPreflight({ deploymentId: input.deploymentId, reason: input.reason, release: baselineRelease });
   if (baselineRelease.imageTag === nextRelease.imageTag) {
     if (baselineRelease.version !== nextRelease.version
       || ROLES.some((role) => baselines[role].imageDigest !== releasePlan.roles[role].digest)) fail("MANAGED_RELEASE_ALREADY_CURRENT_DRIFT");
@@ -326,7 +327,7 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
     const operationId = diagnosticOperationId(input.inventoryRef, nextRelease.gitSha, "already-current");
     const noProgress = async () => {};
     const acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
-      operationId, release: nextRelease, reason: input.reason, onProgress: noProgress });
+      operationId, workspaceId: auth.workspaceId, release: nextRelease, reason: input.reason, onProgress: noProgress });
     if (!acceptance?.accepted || acceptance.webGitSha !== input.releaseSha || acceptance.receipt?.workerGitSha !== input.releaseSha
       || acceptance.receipt?.operationId !== operationId) fail("MANAGED_RELEASE_ALREADY_CURRENT_DIAGNOSTIC_FAILED");
     const observed = await deps.observeNewRelease({ deploymentId: input.deploymentId, target: preflight.target, origin: preflight.origin,
@@ -450,11 +451,18 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
       `${role === "web" ? preflight.target.webAppName : preflight.target.workerAppName}--${recoveryTemplates[role].revisionSuffix}`])));
     const health = await deps.healthProbe({ origin: preflight.origin, release: recoveryRelease });
     if (!health.ok) return markRecovery("OBSERVATION", "COMPATIBLE_RECOVERY_HEALTH_FAILED", detail);
-    try { await deps.authPreflight({ deploymentId: input.deploymentId, reason: input.reason, release: recoveryRelease }); }
+    let recoveryAuth;
+    try { recoveryAuth = await deps.authPreflight({ deploymentId: input.deploymentId, reason: input.reason, release: recoveryRelease }); }
     catch { return markRecovery("AUTH", "COMPATIBLE_RECOVERY_AUTH_FAILED", detail); }
     const operationId = diagnosticOperationId(handle.leaseId, recoveryRelease.gitSha, "compatible-recovery");
-    const acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
-      operationId, release: recoveryRelease, reason: input.reason, onProgress: recoveryHeartbeat });
+    let acceptance;
+    try {
+      acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
+        operationId, workspaceId: recoveryAuth.workspaceId, release: recoveryRelease, reason: input.reason, onProgress: recoveryHeartbeat });
+    } catch (error) {
+      return markRecovery("DIAGNOSTIC", "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN",
+        { ...(originatingFailure ?? {}), ...managedAzureFailureDetail(error) });
+    }
     if (!acceptance?.accepted || acceptance.webGitSha !== recoveryRelease.gitSha
       || acceptance.receipt?.workerGitSha !== recoveryRelease.gitSha || acceptance.receipt?.operationId !== operationId) {
       return markRecovery("DIAGNOSTIC", "COMPATIBLE_RECOVERY_DIAGNOSTIC_FAILED", detail);
@@ -681,8 +689,14 @@ export async function runManagedAzureReleaseTransaction(rawInput, dependencies) 
     await heartbeat();
     if (protectedRelease) {
       const operationId = handle.leaseId;
-      const acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
-        operationId, release: nextRelease, reason: input.reason, onProgress: heartbeat });
+      let acceptance;
+      try {
+        acceptance = await deps.acceptanceProbe({ deploymentId: input.deploymentId, origin: preflight.origin,
+          operationId, workspaceId: auth.workspaceId, release: nextRelease, reason: input.reason, onProgress: heartbeat });
+      } catch (error) {
+        return markRecovery("DIAGNOSTIC", "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN",
+          { ...(originatingFailure ?? {}), ...managedAzureFailureDetail(error) });
+      }
       if (!acceptance?.accepted || acceptance.webGitSha !== input.releaseSha || acceptance.receipt?.workerGitSha !== input.releaseSha
         || acceptance.receipt?.operationId !== operationId) return await compensate("DIAGNOSTIC", "AUTHENTICATED_RELEASE_DIAGNOSTIC_FAILED", forwardTemplates);
       await heartbeat();
@@ -746,27 +760,8 @@ async function commandText(spawn, command, args, maximum = 16_384) {
   return result.stdout.trim();
 }
 
-async function callControlPlane(name, args, env, fetchImpl = fetch) {
-  const token = env.CONTROL_PLANE_AGENT_API_KEY?.trim();
-  const base = env.CONTROL_PLANE_URL?.trim().replace(/\/$/, "");
-  if (!token || !base) fail("MANAGED_RELEASE_CONTROL_PLANE_UNAVAILABLE");
-  const response = await fetchImpl(`${base}/api/control-plane/mcp`, {
-    method: "POST",
-    headers: { authorization: `Bearer cp-${token}`, "content-type": "application/json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-    body: JSON.stringify({ jsonrpc: "2.0", id: `managed-release-${Date.now()}`, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > 192_000) fail("MANAGED_RELEASE_CONTROL_PLANE_INVALID");
-  let body; try { body = JSON.parse(text); } catch { fail("MANAGED_RELEASE_CONTROL_PLANE_INVALID"); }
-  if (!response.ok || body?.error) fail("MANAGED_RELEASE_CONTROL_PLANE_REJECTED");
-  const payload = body?.result?.content?.find((item) => item?.type === "text")?.text;
-  if (typeof payload !== "string") fail("MANAGED_RELEASE_CONTROL_PLANE_INVALID");
-  try { return JSON.parse(payload); } catch { fail("MANAGED_RELEASE_CONTROL_PLANE_INVALID"); }
-}
-
 export function runtimeDependencies(env = process.env) {
+  const { callControlPlane, authPreflight, acceptanceProbe } = createManagedAzureReleaseControlPlane({ env, fail });
   const hotfixProof = env.MANAGED_HOTFIX_PROOF_FILE
     ? JSON.parse(readFileSync(env.MANAGED_HOTFIX_PROOF_FILE, "utf8")) : null;
   const spawn = createSpawn();
@@ -790,7 +785,7 @@ export function runtimeDependencies(env = process.env) {
   });
   let pacingHandle, pacingReason, pacingHeartbeat = "heartbeat";
   const lease = async (operation, args) => {
-    const result = await callControlPlane("managed_release_lease", { operation, ...args }, env);
+    const result = await callControlPlane("managed_release_lease", { operation, ...args });
     if (operation === "acquire") {
       pacingHandle = { deploymentId: args.deploymentId, leaseId: result.leaseId, capability: result.capability, fence: result.fence };
       pacingReason = args.reason;
@@ -818,8 +813,8 @@ export function runtimeDependencies(env = process.env) {
       workloadClass: input.workloadClass,
       acrName: input.acrName,
       acrServer: input.acrServer,
-    }, env),
-    targetConfig: ({ deploymentId, reason }) => callControlPlane("reconcile_managed_azure_target", { deploymentId, execute: false, reason }, env),
+    }),
+    targetConfig: ({ deploymentId, reason }) => callControlPlane("reconcile_managed_azure_target", { deploymentId, execute: false, reason }),
     lease,
     readApp: apps.readApp,
     readRevisionState: apps.readRevisionState,
@@ -837,37 +832,8 @@ export function runtimeDependencies(env = process.env) {
         return { ok: managedAzureHealthReady(body, release), code: "HEALTH_RELEASE_MISMATCH" };
       } catch { return { ok: false, code: "HEALTH_PROBE_AMBIGUOUS" }; }
     },
-    authPreflight: async ({ deploymentId, reason }) => {
-      const result = await callControlPlane("read_managed_release_auth", { deploymentId, mode: "preflight" }, env);
-      if (result?.status !== "READY" || result.effects !== 0) fail("MANAGED_RELEASE_AUTH_PREFLIGHT_FAILED");
-      return { ok: true };
-    },
-    acceptanceProbe: async ({ deploymentId, operationId, release, reason, onProgress }) => {
-      const start = await callControlPlane("dispatch_managed_release_diagnostic", {
-        deploymentId, operationId, expectedGitSha: release.gitSha, reason,
-      }, env);
-      if (start?.status !== "COMPLETED" || !UUID.test(start.workspaceId)) return { accepted: false };
-      let retryRequested = false;
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        await onProgress();
-        const value = await callControlPlane("read_managed_release_auth", { deploymentId, mode: "status",
-          operationId, expectedGitSha: release.gitSha }, env);
-        if (value?.accepted === true && value.workspaceId === start.workspaceId) return value;
-        if (value?.status === "FAILED") {
-          if (value.attempts !== 1 || retryRequested) return { accepted: false };
-          retryRequested = true;
-          try {
-            const retry = await callControlPlane("dispatch_managed_release_diagnostic", {
-              deploymentId, operationId, expectedGitSha: release.gitSha, reason, retryAttempt: 1,
-            }, env);
-            if (retry?.status !== "COMPLETED" || retry.workspaceId !== start.workspaceId) return { accepted: false };
-          } catch { /* Reconcile an uncertain retry response by status; never issue it twice in this run. */ }
-          continue;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10_000));
-      }
-      return { accepted: false };
-    },
+    authPreflight,
+    acceptanceProbe,
     observeNewRelease: async ({ target, origin, release, imageDigests, durationMs, onProgress }) => {
       const started = Date.now();
       while (Date.now() - started < durationMs) {
