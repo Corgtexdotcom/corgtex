@@ -171,6 +171,9 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   .fields { gap: 2px; }
   .quote button { margin-top: 10px; }
 }
+@media (max-width: 355px) {
+  .picker select { font-size: .8125rem; padding-right: 22px; }
+}
 @media print {
   @page { margin: 15mm; }
   body { background: white; color: black; font-size: 10pt; }

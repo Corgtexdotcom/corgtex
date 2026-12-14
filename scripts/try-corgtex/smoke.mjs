@@ -68,10 +68,12 @@ async function exercise(width) {
     await state("OFFER");
     await progress(0);
     await simple("Suggest noon");
+    await page.getByRole("article", { name: /you’re bee can friday’s review wait until noon/i }).waitFor();
     assert.equal(await button("Accept").count(), 0);
     await check("offer");
     await click("Suggest noon");
     await state("COUNTER");
+    await page.getByRole("article", { name: /you’re ari does the new time work/i }).and(page.locator(":focus")).waitFor();
     await progress(0);
     await has("No Friday review", "[data-handoff]");
     assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /14:00/);
@@ -149,6 +151,7 @@ async function exercise(width) {
     await click("Give advice");
     await button("Approve €270").waitFor();
     await click("Change quote");
+    await page.getByRole("article", { name: /you’re ari what’s the new quote/i }).and(page.locator(":focus")).waitFor();
     await amount.fill("269.50");
     await click("Submit quote");
     assert.equal(await page.getByRole("button", { name: /Approve/ }).count(), 0);

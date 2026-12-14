@@ -31,9 +31,9 @@ function Decision({ who, title, note, children }: {
   who?: Person; title: string; note: string; children: ReactNode;
 }) {
   return <section className="decision" data-goal data-person={who}>
-    <div className="eyebrow">{who ? "You’re " + who : "Outcome"}</div>
-    <h1>{title}</h1>
-    <p>{note}</p>
+    <div id="actor" className="eyebrow">{who ? "You’re " + who : "Outcome"}</div>
+    <h1 id="question">{title}</h1>
+    <p id="note">{note}</p>
     <div className="actions">{children}</div>
   </section>;
 }
@@ -145,10 +145,10 @@ function Quote({ practice, send }: { practice: Practice; send: Send }) {
       </div>
       {invalid && <p role="alert">Enter an amount with up to two decimal places.</p>}
       <button type="submit" className="primary">Submit quote</button>
-      {editing && <button type="button" onClick={() => setEditing(false)}>Cancel</button>}
+      {editing && <button type="button" onClick={() => { setEditing(false); focusDecision(); }}>Cancel</button>}
     </form>
   </Decision>;
-  const change = <button onClick={() => setEditing(true)}>Change quote</button>;
+  const change = <button onClick={() => { setEditing(true); focusDecision(); }}>Change quote</button>;
   if (!state.advice.Bee) return <Decision who="Bee" title="What should Ari check?"
     note={"Ari wants to spend " + euros(amount) + ". You want to make sure the team can cancel and take its data with it."}>
     <button className="primary" onClick={() => send("Bee", { kind: "ADVISE",
@@ -197,7 +197,7 @@ function Ballot({ practice: { state }, send }: { practice: Practice; send: Send 
     note="Imagine the council opens a step-free side entrance. You’ve checked the route yourself and can now change your vote.">
     <button className="primary" onClick={() => send("Eli", { kind: "RESPOND", choice: "YES",
       evidence: "I checked the newly opened step-free side entrance." })}>Vote yes</button>
-    <button onClick={() => setRevisit(false)}>Keep the block</button>
+    <button onClick={() => { setRevisit(false); focusDecision(); }}>Keep the block</button>
   </Decision>;
   return <Decision who="Ari" title="Can the library use the east room?"
     note={passed ? "Eli confirmed step-free access and changed the vote. The proposal now meets the council’s rule." :
@@ -206,7 +206,7 @@ function Ballot({ practice: { state }, send }: { practice: Practice; send: Send 
       "The council accepted the location after access was confirmed." : "Eli’s objection prevents approval under the adopted rule." })}>
       {passed ? "Record approval" : "Record rejection"}
     </button>
-    {!passed && <button onClick={() => setRevisit(true)}>Check new access</button>}
+    {!passed && <button onClick={() => { setRevisit(true); focusDecision(); }}>Check new access</button>}
   </Decision>;
 }
 
@@ -298,8 +298,8 @@ function History({ entries }: { entries: Entry[] }) {
 function Summary({ book, restart }: { book: Book; restart: () => void }) {
   return <section className="week" data-week>
     <div className="eyebrow">Fieldnote Studio</div>
-    <h1>Team handoff</h1>
-    <p>What the team can count on at the end of each decision.</p>
+    <h1 id="question">Team handoff</h1>
+    <p id="note">What the team can count on at the end of each decision.</p>
     <ol>{cases.map(({ id, title }) => {
       const item = book[id];
       return <li key={id}>
@@ -406,7 +406,7 @@ function App() {
       </div>
     </div></header>
     <main className="wrap">
-      <article tabIndex={-1} aria-label={summary ? "Team handoff" : current.title}
+      <article tabIndex={-1} aria-labelledby={summary ? "question" : "actor question"} aria-describedby="note"
         data-case-slug={summary ? undefined : current.slug}>
         {summary ? <Summary book={book} restart={() => reset(true)}/> : <div key={version} data-state={phase}>
           <div className="spread">
