@@ -717,6 +717,19 @@ describe("managed Azure single-target transaction", () => {
     }
   });
 
+  it("retains both forward revisions under the fence when the diagnostic cannot be proven", async () => {
+    const { deps } = dependencies({ selfserve: true, activationPolicy: "EXCLUSIVE" });
+    deps.authPreflight.mockResolvedValue({ ok: true, workspaceId: inventoryRef });
+    deps.acceptanceProbe.mockRejectedValueOnce(new Error("private connector detail"));
+    const result = await runManagedAzureReleaseTransaction({ ...input, deploymentId: SELFSERVE_RELEASE_HOST_ID, execute: true }, deps);
+    expect(result).toMatchObject({ status: "RECOVERY_REQUIRED", phase: "DIAGNOSTIC", code: "MANAGED_RELEASE_DIAGNOSTIC_UNPROVEN" });
+    expect(JSON.stringify(result)).not.toContain("private connector detail");
+    expect(deps.acceptanceProbe).toHaveBeenCalledWith(expect.objectContaining({ operationId: leaseId, workspaceId: inventoryRef }));
+    expect(deps.patchTemplate).toHaveBeenCalledTimes(2);
+    expect(deps.lease).toHaveBeenLastCalledWith("mark_recovery", expect.objectContaining({ stage: "DIAGNOSTIC" }));
+    expect(deps.lease.mock.calls.some(([op]) => op.startsWith("finalize"))).toBe(false);
+  });
+
   it("requires authenticated app/worker acceptance and observation before success recording", async () => {
     for (const options of [{ acceptance: { accepted: false } }, { observation: { verified: false, code: "OBSERVATION_REGRESSION" } }]) {
       const { deps } = dependencies(options);
@@ -1362,6 +1375,7 @@ describe("guided Selfserve promotion from a frozen plan", () => {
       .mockResolvedValueOnce(Response.json({ result: { content: [{ type: "text", text: JSON.stringify({ status: "COMPLETED", workspaceId: deploymentId }) }] } }))
       .mockResolvedValueOnce(Response.json({ error: { code: "REMOTE_SUPPORT_TIMEOUT", message: "private response" } }, { status: 504 }));
     try {
+      live.authPreflight.mockResolvedValue({ ok: true, workspaceId: deploymentId });
       live.acceptanceProbe = runtimeDependencies({ CONTROL_PLANE_URL: "https://ops.example", CONTROL_PLANE_AGENT_API_KEY: "private-token" }).acceptanceProbe;
       await expect(guidedTransaction({ ...env, APPROVED_PLAN: plan }, true, live, clock)).rejects.toThrow(
         /^RECOVERY_REQUIRED\. Stop all writers and inspect the retained V3 recovery record\. Ops rejected auth_status \(HTTP 504, REMOTE_SUPPORT_TIMEOUT\)\.$/);

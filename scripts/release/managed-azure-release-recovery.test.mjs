@@ -799,6 +799,19 @@ describe("managed Azure release recovery", () => {
     }
   });
 
+  it("records uncertain diagnostic evidence without finalizing the recovery", async () => {
+    const rollbackPayload = compatibleRollbackPayload();
+    const live = resumableSchemaV2State(rollbackPayload);
+    const { deps } = rig({ rollbackPayload, readApp: live.readApp, patchTemplate: live.patchTemplate,
+      authPreflight: vi.fn(async () => ({ ok: true, workspaceId: previousLeaseId })),
+      acceptanceProbe: vi.fn(async () => { throw new Error("private connector detail"); }) });
+    const result = await runManagedAzureReleaseRecovery({ deploymentId, reason: "Prove the compatible recovery.", acrName: "acr12" }, deps);
+    expect(result).toEqual({ status: "RECOVERY_BLOCKED", deploymentId, code: "MANAGED_RELEASE_RECOVERY_DIAGNOSTIC_UNPROVEN" });
+    expect(deps.acceptanceProbe).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: previousLeaseId }));
+    expect(deps.lease).toHaveBeenLastCalledWith("mark_recovery", expect.objectContaining({ stage: "DIAGNOSTIC" }));
+    expect(deps.lease.mock.calls.some(([op]) => op.startsWith("finalize"))).toBe(false);
+  });
+
   it("retains compatible recovery when the worker cannot produce an exact receipt", async () => {
     const recoverySha = "c".repeat(40); const recoveryWeb = `sha256:${"5".repeat(64)}`; const recoveryWorker = `sha256:${"6".repeat(64)}`;
     const rollbackPayload = { ...structuredClone(rollback), schemaVersion: 2,
