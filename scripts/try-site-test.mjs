@@ -66,22 +66,32 @@ try {
     await page.goto(active + (lang === "es" ? "/es/demo" : "/demo"));
     await page.locator("#trial-title").waitFor();
     assert.equal(await page.locator("h1").count(), 1);
-    assert.equal(await page.locator('a[href^="/try#"]').count(), cases.length);
-    for (const slug of cases) {
-      const link = page.locator('a[href="/try#' + slug + '"]');
-      assert.ok(await link.isVisible());
-      assert.ok((await link.boundingBox()).height >= 44);
-    }
+    const section = page.locator("section[aria-labelledby=trial-title]");
+    const start = section.getByRole("link", { name: lang === "es" ? "Iniciar el recorrido" : "Start the walkthrough" });
+    assert.equal(await start.getAttribute("href"), "/try");
+    assert.equal(await start.getAttribute("rel"), "noreferrer");
+    assert.equal(await section.getByRole("link").count(), 1);
+    assert.equal(await section.locator("details[open]").count(), 0);
+    assert.ok((await start.boundingBox()).height >= 44);
     assert.ok(await page.locator("form[data-demo-url]").isVisible());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: folder + "/site-" + lang + ".png" });
-    const intro = await page.locator("section[aria-labelledby=trial-title]").boundingBox();
+    const intro = await section.boundingBox();
     await page.setViewportSize({ width, height: Math.ceil(intro.y + intro.height) });
     await page.screenshot({ path: folder + "/intro-" + lang + ".png" });
     await page.setViewportSize({ width, height: 900 });
+    await section.locator("summary").press("Enter");
+    assert.equal(await section.locator('a[href^="/try#"]').count(), cases.length);
+    for (const slug of cases) {
+      const link = section.locator('a[href="/try#' + slug + '"]');
+      assert.ok(await link.isVisible());
+      assert.equal(await link.getAttribute("rel"), "noreferrer");
+      assert.ok((await link.boundingBox()).height >= 44);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     const [download] = await Promise.all([
-      page.waitForEvent("download"), page.locator("a[download]").click(),
+      page.waitForEvent("download"), section.locator("a[download]").click(),
     ]);
     assert.equal(download.suggestedFilename(), "Try-Corgtex.html");
     assert.ok((await readFile(await download.path())).equals(artifact));
@@ -127,7 +137,7 @@ try {
       await page.locator('[data-state="OFFER"]').waitFor();
     }
   }
-  await page.locator('a[href="#repair-desk"]').press("Enter");
+  await page.getByLabel("Choose a case").selectOption("1");
   await page.locator('article[data-case-slug="repair-desk"]').waitFor();
   await page.getByRole("button", { name: "Take shift" }).click();
   await page.locator('[data-state="ACTIVE"]').waitFor();
@@ -135,10 +145,38 @@ try {
   await page.locator('article[data-case-slug="team-calendar"]').waitFor();
   await page.goBack();
   await page.locator('article[data-case-slug="repair-desk"] [data-state="ACTIVE"]').waitFor();
+  await page.goForward();
+  // Exercise the whole sequence under /try's response sandbox, including
+  // both ways of entering a quote. The hosted page cannot submit forms.
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const quote = page.getByLabel("One-time quote (€)");
+  await click("Submit quote");
+  await click("Give advice");
+  await click("Change quote");
+  await quote.fill("301");
+  await quote.press("Enter");
+  await page.getByRole("alert").waitFor();
+  await quote.fill("295");
+  await quote.press("Enter");
+  await click("Give advice");
+  await click("Approve €295");
+  await click("Next · Collection hours");
+  await click("Offer 17:00–18:30 UTC");
+  await click("Consent as Bee");
+  await click("Consent as Eli");
+  await click("Start trial");
+  await click("Jump to expiry");
+  await click("Next · Tool library");
+  await click("Record rejection");
+  await click("Next · Friday review");
+  await click("Suggest noon");
+  await click("Accept");
+  await click("View team handoff");
+  assert.match(await page.locator("[data-week]").innerText(), /€295/);
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, [active + "/try", active + "/try"]);
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
-  console.log("Five direct links, a claim, next case, history and reset passed. No extra requests, cookies or application storage.");
+  console.log("All five hosted cases, direct links, quote buttons and Enter, history, reset and final handoff passed. No extra requests, cookies or application storage.");
   await context.close();
 } finally {
   await browser.close();

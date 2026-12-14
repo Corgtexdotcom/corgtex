@@ -1,23 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { guideFor, handoffFor } from "./guide";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  ArrowRight, ArrowRightLeft, Check, CircleHelp, Clock3, Coins, Eye, History, LockKeyhole,
-  Printer, RotateCcw, UserRoundCheck, Vote, Users, ChevronRight, MessageSquareText, CalendarDays,
-} from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { practiceActions, practiceOutcome, previewRule } from "../../packages/domain/src/practice-preview";
 import type { PracticeRule } from "../../packages/domain/src/practice-types";
+import { guideFor, handoffFor } from "./guide";
 import {
-  applyMove, asDate, choiceNames, context, euros, firstSlot, labels, nextSlot, offer, openCase, peerReply,
-  previousWork, seats, type Entry, type Move, type Peer, type PeerPhase, type Person, type Practice,
+  applyMove, asDate, choiceNames, context, euros, firstSlot, labels, offer, openCase, peerReply,
+  type Entry, type Move, type Peer, type PeerPhase, type Person, type Practice,
 } from "./simulation";
 
 const cases = [
-  { title: "Friday review", kind: "Peer commitment", icon: ArrowRightLeft, id: "PEER", as: "Bee", slug: "friday-review" },
-  { title: "Repair desk", kind: "Volunteer shift", icon: UserRoundCheck, id: "SHIFT", as: "Bee", slug: "repair-desk" },
-  { title: "Team calendar", kind: "Spending advice", icon: Coins, id: "ADVICE", as: "Ari", slug: "team-calendar" },
-  { title: "Collection hours", kind: "Trial by consent", icon: MessageSquareText, id: "CONSENT", as: "Ari", slug: "collection-hours" },
-  { title: "Tool library", kind: "Council ballot", icon: Vote, id: "BALLOT", as: "Ari", slug: "tool-library" },
+  { title: "Friday review", id: "PEER", slug: "friday-review" },
+  { title: "Repair desk", id: "SHIFT", slug: "repair-desk" },
+  { title: "Team calendar", id: "ADVICE", slug: "team-calendar" },
+  { title: "Collection hours", id: "CONSENT", slug: "collection-hours" },
+  { title: "Tool library", id: "BALLOT", slug: "tool-library" },
 ] as const;
 
 function fresh() {
@@ -26,424 +23,452 @@ function fresh() {
     CONSENT: openCase("CONSENT"), BALLOT: openCase("BALLOT"),
   };
 }
-type Seat = { person: Person; switchTo: (to: Person) => void };
-type RuleNames = Record<PracticeRule, string>;
-const ruleNames: RuleNames = {
-  NO_BLOCK: "75% and no blocks", MAJORITY: "Majority of all seats", ALL_RESPOND: "More yes than no, all respond",
-};
 
-function Artwork() {
-  return <svg className="scene" viewBox="0 0 290 105" aria-hidden>
-    <circle cx="207" cy="38" r="27" fill="#efb369" />
-    <path fill="#c9dfd5" d="M3 93Q44 47 98 62T195 67Q250 42 290 93Z" />
-    <path fill="#79ad9e" d="M2 93Q63 88 95 69T171 69Q215 87 289 93Z"/>
-    <path fill="#fff9ea" stroke="#164c47" strokeWidth="2" d="M95 91V48L128 23L162 48V91Z" />
-    <path fill="#378276" stroke="#164c47" strokeWidth="2" d="M162 48L128 23H179L213 48V91H162Z"/>
-    <path fill="none" stroke="#164c47" strokeWidth="3" d="M87 52L128 21L165 50H219M106 63H118V76H106ZM138 91V62H151V91"/>
-    <circle cx="129" cy="44" r="5" fill="#df9262" />
-    <path fill="#164c47" d="M38 82Q38 26 51 23Q64 26 64 82ZM68 88Q68 51 77 48Q86 51 86 88ZM225 87Q225 44 239 38Q253 44 253 87Z"/>
-    <path fill="none" stroke="#164c47" strokeWidth="2" strokeLinecap="round" d="M13 93H278M51 82V93M77 84V93M239 84V93M71 21q5-1 8 4 4-5 8-4m0-9q4 0 6 3 4-4 7-3" />
-    <path fill="#246d60" d="M64 93Q78 74 110 84Q122 82 135 93ZM130 93Q163 76 186 86Q209 60 240 93Z" />
-  </svg>;
-}
+type Book = ReturnType<typeof fresh>;
+type Send = (person: Person, step: Move) => void;
 
-function Switch({ to, switchTo }: { to: Person; switchTo: Seat["switchTo"] }) {
-  return <button className="main" data-go={to} onClick={() => switchTo(to)}>Continue as {to}<ArrowRight/></button>;
-}
-
-function Timeline({ entries }: { entries: Entry[] }) {
-  return <section className="history"><h3><History/>How we got here</h3>
-    <ol>{entries.slice().reverse().map((item, index) =>
-      <li key={entries.length - index}><b>{item.by}</b> · {item.title}<div>{item.detail}</div></li>
-    )}</ol>
+function Decision({ who, title, note, children }: {
+  who?: Person; title: string; note: string; children: ReactNode;
+}) {
+  return <section className="decision" data-goal data-person={who}>
+    <div id="actor" className="eyebrow">{who ? "You’re " + who : "Outcome"}</div>
+    <h1 id="question">{title}</h1>
+    <p id="note">{note}</p>
+    <div className="actions">{children}</div>
   </section>;
 }
 
-function Handoff({ label, children }: { label: string; children: ReactNode }) {
-  return <section className="effect" data-handoff>
-    <h3><Check/>{label}</h3><div>{children}</div>
+function Sheet({ title, sub, children, caption }: {
+  title: string; sub: string; children: ReactNode; caption?: string;
+}) {
+  return <section className="sheet" data-handoff aria-label={title}>
+    <div className="sheet-head"><h2>{title}</h2><span>{sub}</span></div>
+    {children}
+    {caption && <p className="caption">{caption}</p>}
   </section>;
 }
 
-function PeerCase({ person, switchTo, peer, set }: Seat & { peer: Peer; set: (p: Peer) => void }) {
-  const { slot, phase, by, entries } = peer;
-  const accepted = phase === "ACCEPT";
-  const live = phase === "OFFER" || phase === "COUNTER";
-  const privateView = person !== "Eli";
-  const other = by === "Ari" ? "Bee" : "Ari";
-  function send(move: Exclude<PeerPhase, "OFFER">) {
-    set(peerReply(peer, person, move));
-  }
-  return <div className="columns" data-state={phase}>
-    <section>
-      <div className="private">
-        {privateView && <>
-          <div className="kicker"><LockKeyhole/>Only Ari and Bee</div>
-          <h2>{live ? (phase === "OFFER" ? "Can Ari help on Friday?" : "Do the new hours work?") :
-            accepted ? "Friday is confirmed." : phase === "DECLINE" ? "Friday was declined." : "The offer was withdrawn."}</h2>
-          {live && <>
-            <p>{phase === "OFFER" ? "Ari offered to review the library proposal during this slot." : by + " suggested a new time for Ari to review the library proposal."}</p>
-            <div className="when"><CalendarDays/><div><small>Friday 12 March 2027</small><strong>{slot}</strong></div></div>
-            {person === by ? <>
-              <p>Waiting for {other}. Friday is still unconfirmed.</p>
-              <div className="buttons"><Switch to={other} switchTo={switchTo}/><button onClick={() => send("WITHDRAW")}>Withdraw</button></div>
-            </> : <>
-              <p className="hint">Accepting shares the review and agreed hours with the team. Ari owns the work. You appear as the author.</p>
-              <div className="buttons">
-                <button className="main" onClick={() => send("COUNTER")}>Suggest {slot === firstSlot ? nextSlot : firstSlot}</button>
-                <button onClick={() => send("ACCEPT")}>Accept</button>
-                <button onClick={() => send("DECLINE")}>Decline</button>
-              </div>
-            </>}
-          </>}
-          {!live && <div className="buttons"><Switch to="Eli" switchTo={switchTo}/></div>}
-        </>}
-        {!privateView && <>
-          <div className="kicker"><Eye/>Team view</div><h2>What can Eli count on?</h2>
-          <p>The team sees accepted work. Personal offers and replies stay between the two people involved.</p>
-        </>}
-      </div>
-      <Handoff label="Shared work">
-        <p>{previousWork}</p>
-        {accepted ? <p>Ari reviews the library proposal on Friday 12 March, {slot}. Action author · {by}</p> :
-          <p>No Friday review on the team calendar.</p>}
-      </Handoff>
-    </section>
-    <aside className="private">
-      {privateView ? <Timeline entries={entries}/> : <section><h3><Users/>Team handoff</h3><p>Print the shared work to see the record available to a substitute.</p>
-        <Switch to={live ? other : "Ari"} switchTo={switchTo}/></section>}
-      <p className="hint">This is a simulated two-person exchange. It creates no real assignments.</p>
-    </aside>
+function DateRow({ date, weekday, event, description, vacant }: {
+  date: number; weekday: string; event: string; description: string; vacant?: boolean;
+}) {
+  return <div className={vacant ? "date vacant" : "date"}>
+    <div><span>{weekday}</span><strong>{date}</strong></div>
+    <div><h3>{event}</h3>{description && <p>{description}</p>}</div>
   </div>;
 }
 
-type Player = Seat & { practice: Practice; set: (next: Practice) => void };
-type Controls = { practice: Practice; person: Person; send: (step: Move) => void; switchTo: Seat["switchTo"] };
-function Quote({ practice, person, send, switchTo }: Controls) {
+function Calendar({ peer }: { peer: Peer }) {
+  const agreed = peer.phase === "ACCEPT";
+  return <Sheet title="Team calendar" sub="March 2027"
+    caption={agreed ? "The team sees the agreed time. Earlier replies stay private." : "Offers stay private until both people agree."}>
+    <DateRow date={10} weekday="Wednesday" event="Draft handoff" description="Ari · 10:00–12:00 UTC"/>
+    <DateRow date={12} weekday="Friday" event={agreed ? "Proposal review" : "No Friday review"}
+      description={agreed ? "Ari · " + peer.slot : ""} vacant={!agreed}/>
+  </Sheet>;
+}
+
+function Review({ peer, reply, next }: {
+  peer: Peer; reply: (person: Person, step: Exclude<PeerPhase, "OFFER">) => void; next: ReactNode;
+}) {
+  const [others, setOthers] = useState(false);
+  const recipient = peer.by === "Ari" ? "Bee" : "Ari";
+  const first = peer.phase === "OFFER";
+  const agreed = peer.phase === "ACCEPT";
+  const counter = <button className={first ? "primary" : undefined} onClick={() => reply(recipient, "COUNTER")}>
+    {peer.slot === firstSlot ? "Suggest noon" : "Suggest 10:00"}
+  </button>;
+  const accept = <button className={first ? undefined : "primary"} onClick={() => reply(recipient, "ACCEPT")}>Accept</button>;
+
+  if (guideFor(peer).done) return <Decision title={agreed ? "Friday is confirmed." : "Wednesday still stands."}
+    note={agreed ? "Ari owns the review. The team can now plan around both days." :
+      (peer.phase === "WITHDRAW" ? peer.by + " withdrew the offer." : peer.by + " declined the review.") +
+      " The draft handoff stays in place and nobody owes a Friday review."}>{next}</Decision>;
+
+  return <Decision who={recipient}
+    title={first ? "Can Friday’s review wait until noon?" : "Does the new time work?"}
+    note={first ? "Ari offered to review the proposal at 10:00 on Friday. You need two more hours to finish the draft." :
+      peer.by + " suggested " + peer.slot + " on Friday. If you accept, Ari’s review goes on the team calendar."}>
+    {first ? counter : accept}
+    <button aria-expanded={others} onClick={() => setOthers(!others)}>Other replies</button>
+    {others && <div className="alternatives">{first ? accept : counter}
+      <button onClick={() => reply(recipient, "DECLINE")}>Decline</button>
+    </div>}
+  </Decision>;
+}
+
+function Shift({ practice, send, next }: { practice: Practice; send: Send; next: ReactNode }) {
+  const { state, now, acted } = practice;
+  const owner = state.ownerId;
+  const volunteer = state.passed.includes("Bee") && !state.passed.includes("Eli") ? "Eli" : "Bee";
+  const canPass = practiceActions(state, context(volunteer, now)).includes("PASS");
+  if (owner) return <Decision title="Saturday is covered."
+    note={owner + " covers the repair desk for one morning. Only " + owner + " can release this shift."}>
+    {next}<button onClick={() => send(owner as Person, { kind: "RELEASE" })}>Release shift</button>
+  </Decision>;
+  const claim = <button className={acted ? undefined : "primary"}
+    onClick={() => send(volunteer, { kind: "CLAIM" })}>Take shift</button>;
+  if (acted) return <Decision title="The shift is open again."
+    note={"The desk will stay closed unless a volunteer takes over. " + volunteer + " can still claim it."}>
+    {next}{claim}
+  </Decision>;
+  return <Decision who={volunteer} title="Can you open the repair desk?"
+    note={state.passed.length === 2 ? "Both volunteers passed. Either can still take the shift before Saturday." :
+      (state.passed.length ? "Bee passed. " : "") + "The workshop needs one trained volunteer on Saturday from 09:00 to noon. Taking this shift covers just this week."}>
+    {claim}{canPass && <button onClick={() => send(volunteer, { kind: "PASS" })}>Pass</button>}
+  </Decision>;
+}
+
+function Quote({ practice, send }: { practice: Practice; send: Send }) {
   const { state } = practice;
-  const [amount, setAmount] = useState("301");
-  const [recurring, setRecurring] = useState(false);
+  const amount = state.amountCents;
+  const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const quoted = state.amountCents !== undefined;
-  const quote = <div className="quote">
-    <label>One-time quote (€)
-      <input type="text" inputMode="decimal" maxLength={10} value={amount} onChange={e => setAmount(e.target.value)}/>
-    </label>
-    <label className="check"><input type="checkbox" checked={recurring} onChange={e => setRecurring(e.target.checked)}/>Renews automatically</label>
-    <div className="buttons">
-      <button className="main" onClick={() => {
-        const value = amount.trim().replace(",", ".");
-        const valid = /^\d+(?:\.\d{1,2})?$/.test(value);
-        setInvalid(!valid);
-        if (valid) send({ kind: "QUOTE", recurring, amountCents: Math.round(Number(value) * 100),
-          evidence: "Supplier estimate for a one-month trial." });
-      }}>Submit quote</button>
-      <button onClick={() => { setAmount("270"); setInvalid(false); setRecurring(false); }}>Use €270</button>
+  const price = useRef<HTMLInputElement>(null);
+  const renewal = useRef<HTMLInputElement>(null);
+
+  // The /try sandbox forbids form submissions. Keep both button and keyboard
+  // entry local to the exercise, including in the downloadable copy.
+  function submitQuote() {
+    if (!price.current || !renewal.current) return;
+    const value = price.current.value.trim().replace(",", ".");
+    const valid = /^\d+(?:\.\d{1,2})?$/.test(value);
+    setInvalid(!valid);
+    if (valid) send("Ari", { kind: "QUOTE", recurring: renewal.current.checked,
+      amountCents: Math.round(Number(value) * 100), evidence: "Supplier estimate for a one-month trial." });
+  }
+
+  if (amount === undefined || editing) return <Decision who="Ari"
+    title={editing ? "What’s the new quote?" : "Can we try a scheduling tool?"}
+    note={editing ? "Changing the quote means asking Bee for fresh advice." :
+      "You can spend up to €300 on a one-month trial after asking Bee for advice. The budget covers one payment."}>
+    <div className="quote" role="group" aria-label="Supplier quote">
+      <div className="fields">
+        <label>One-time quote (€)
+          <input ref={price} name="amount" type="text" inputMode="decimal" maxLength={10}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submitQuote();
+              }
+            }}
+            defaultValue={amount === undefined ? "270" : String(amount / 100)} onChange={() => setInvalid(false)}/>
+        </label>
+        <label className="check"><input ref={renewal} name="renewal" type="checkbox"/>Renews automatically</label>
+      </div>
+      {invalid && <p role="alert">Enter an amount with up to two decimal places.</p>}
+      <button type="button" className="primary" onClick={submitQuote}>Submit quote</button>
+      {editing && <button type="button" onClick={() => { setInvalid(false); setEditing(false); focusDecision(); }}>Cancel</button>}
     </div>
-    {invalid && <p role="alert">Use a nonnegative amount with up to two decimal places.</p>}
-  </div>;
-  if (person === "Eli") return <><p>Eli can read this record. Ari proposes the quote and Bee gives advice.</p>
-    <Switch to={quoted && !state.advice.Bee ? "Bee" : "Ari"} switchTo={switchTo}/></>;
-  if (!quoted) return person === "Ari" ? <>
-    <p className="hint">Try €301 first to see how the spending limit works. No money moves.</p>{quote}
-  </> : <><p>Ari needs to enter the quote before Bee can advise.</p><Switch to="Ari" switchTo={switchTo}/></>;
-  return <>
-    {state.advice.Bee ? <div className="buttons">{person === "Ari"
-      ? <button className="main" onClick={() => send({ kind: "DECIDE", evidence: "The supplier confirmed a one-time payment, cancellation and export access." })}>Approve {euros(state.amountCents!)}</button>
-      : <Switch to="Ari" switchTo={switchTo}/>}</div>
-      : person === "Bee"
-        ? <button className="main" onClick={() => send({ kind: "ADVISE", evidence: "Confirm cancellation and export our data before the trial ends." })}>Advise on cancellation and export</button>
-        : <><p>Bee must review the quote before Ari can decide.</p><Switch to="Bee" switchTo={switchTo}/></>}
-    {person === "Ari" && <details><summary>Change the quote</summary><p className="hint">A new quote requires fresh advice.</p>{quote}</details>}
-  </>;
+  </Decision>;
+  const change = <button onClick={() => { setEditing(true); focusDecision(); }}>Change quote</button>;
+  if (!state.advice.Bee) return <Decision who="Bee" title="What should Ari check?"
+    note={"Ari wants to spend " + euros(amount) + ". You want to make sure the team can cancel and take its data with it."}>
+    <button className="primary" onClick={() => send("Bee", { kind: "ADVISE",
+      evidence: "Confirm cancellation and export our data before the trial ends." })}>Give advice</button>
+  </Decision>;
+  return <Decision who="Ari" title="Go ahead with the trial?"
+    note="Bee asked about cancellation and data export. The supplier confirmed both and agreed to a single payment.">
+    <button className="primary" onClick={() => send("Ari", { kind: "DECIDE",
+      evidence: "The supplier confirmed a one-time payment, cancellation and export access." })}>Approve {euros(amount)}</button>
+    {change}
+  </Decision>;
 }
 
-function Consent({ practice: { state }, person, send, switchTo }: Controls) {
-  const blocked = Object.values(state.decisions).includes("BLOCK");
-  const missing = state.eligibleIds.find(id => !state.decisions[id]) as Person | undefined;
-  if (blocked) return <>
-    <p className="notice">Eli objected. The last accessible bus leaves at 17:45 UTC. A later start would exclude some members.</p>
-    {person === "Ari" && state.revision === 1 ? <button className="main" onClick={() => send({
+function Consent({ practice: { state }, send }: { practice: Practice; send: Send }) {
+  if (state.phase === "ACTIVE") return <Decision title="The trial is running."
+    note="The new hours apply for four weeks. Move the clock forward to see what happens when the agreement runs out.">
+    <button className="primary" onClick={() => send("Ari", { kind: "ADVANCE" })}>Jump to expiry</button>
+  </Decision>;
+  if (state.revision === 1) return <Decision who="Ari" title="Can everyone still pick up an order?"
+    note="You proposed moving pickup to 18:00. Eli pointed out that the last accessible bus leaves at 17:45. An earlier start would keep pickup open to everyone.">
+    <button className="primary" onClick={() => send("Ari", {
       kind: "REVISE", terms: "Open from 17:00 to 18:30 UTC for four weeks. Check staffing after two weeks.",
       evidence: "An early option preserves access to the bus.",
-    })}>Offer 17:00–18:30 UTC</button> : <Switch to="Ari" switchTo={switchTo}/>}
-  </>;
-  if (missing) return <><p>Bee and Eli must each approve the new window. Earlier replies stay in the history.</p>
-    {person !== "Ari" && !state.decisions[person]
-      ? <button className="main" onClick={() => send({ kind: "RESPOND", choice: "YES", evidence: person === "Eli"
-        ? "The 17:00 start leaves time to catch the last bus." : "We can staff both ends of this window." })}>Consent as {person}</button>
-      : <Switch to={missing} switchTo={switchTo}/>}</>;
-  return <><p>Both delegates agreed. Ari can now start the four-week trial.</p>
-    {person === "Ari" ? <button className="main" onClick={() => send({ kind: "DECIDE",
-      evidence: "Both delegates consented to the revised hours for the trial only." })}>Start trial</button> : <Switch to="Ari" switchTo={switchTo}/>}</>;
+    })}>Offer 17:00–18:30 UTC</button>
+  </Decision>;
+  const missing = state.eligibleIds.find(id => !state.decisions[id]) as Person | undefined;
+  if (missing) {
+    const evidence = missing === "Bee" ? "We can staff both ends of this window." : "The 17:00 start leaves time to catch the last bus.";
+    return <Decision who={missing} title={missing === "Bee" ? "Can the team cover the full window?" : "Will the earlier start work?"}
+      note={missing === "Bee" ? "The team can staff the full window. Both you and Eli need to agree to the revised hours." :
+        "Bee confirmed staffing. Starting at 17:00 gives people enough time to catch the bus."}>
+      <button className="primary" onClick={() => send(missing, { kind: "RESPOND", choice: "YES", evidence })}>Consent as {missing}</button>
+    </Decision>;
+  }
+  return <Decision who="Ari" title="Try the new hours for four weeks?"
+    note="Bee and Eli agreed to the revised window. At the end of the trial, the regular time returns automatically.">
+    <button className="primary" onClick={() => send("Ari", { kind: "DECIDE",
+      evidence: "Both delegates consented to the revised hours for the trial only." })}>Start trial</button>
+  </Decision>;
 }
 
-function Ballot({ practice: { state }, person, send, switchTo }: Controls) {
+function Ballot({ practice: { state }, send }: { practice: Practice; send: Send }) {
+  const [revisit, setRevisit] = useState(false);
+  const passed = practiceOutcome(state) === "MET";
+  if (revisit) return <Decision who="Eli" title="Does the new entrance help?"
+    note="Imagine the council opens a step-free side entrance. You’ve checked the route yourself and can now change your vote.">
+    <button className="primary" onClick={() => send("Eli", { kind: "RESPOND", choice: "YES",
+      evidence: "I checked the newly opened step-free side entrance." })}>Vote yes</button>
+    <button onClick={() => { setRevisit(false); focusDecision(); }}>Keep the block</button>
+  </Decision>;
+  return <Decision who="Ari" title="Can the library use the east room?"
+    note={passed ? "Eli confirmed step-free access and changed the vote. The proposal now meets the council’s rule." :
+      "Three people voted yes. Eli blocked the proposal because the room has no step-free entrance. Under the council’s rule, one block stops approval."}>
+    <button className="primary" onClick={() => send("Ari", { kind: "DECIDE", evidence: passed ?
+      "The council accepted the location after access was confirmed." : "Eli’s objection prevents approval under the adopted rule." })}>
+      {passed ? "Record approval" : "Record rejection"}
+    </button>
+    {!passed && <button onClick={() => { setRevisit(true); focusDecision(); }}>Check new access</button>}
+  </Decision>;
+}
+
+function RecordSheet({ practice }: { practice: Practice }) {
+  const { state } = practice;
+  const { method, phase, ownerId, amountCents, decisions } = state;
+  const active = phase === "ACTIVE";
+  const ended = !active && phase !== "OPEN";
+  const status = labels[phase];
+  const caption = ended ? state.fallback : undefined;
+  if (method === "SHIFT") return <Sheet title="Repair desk" sub="March 2027"
+    caption={caption ?? (ownerId ? "The regular roster resumes after Saturday." : "Without a volunteer, the desk stays closed.")}>
+    <DateRow date={13} weekday="Saturday" event={ownerId ? ownerId + " covers the desk" : ended ? status : "Unfilled"}
+      description="09:00–12:00 UTC" vacant={!ownerId}/>
+  </Sheet>;
+  if (method === "ADVICE") return <Sheet title="Trial budget" sub={status}
+    caption={caption ?? (active ? "Approved once. No money has moved." : "The current calendar stays in use until Ari decides.")}>
+    <dl>
+      <div><dt>One-time limit</dt><dd>€300</dd></div>
+      <div><dt>Supplier quote</dt><dd>{amountCents === undefined ? "Awaiting quote" : euros(amountCents)}</dd></div>
+      <div><dt>Advice from Bee</dt><dd>{state.advice.Bee ? "Received" : "Pending"}</dd></div>
+    </dl>
+  </Sheet>;
+  const vote = method === "BALLOT";
+  return <Sheet title={vote ? "Council vote" : "Pickup hours"} sub={status}
+    caption={caption ?? (vote ? "All five must reply. At least 75% must vote yes or abstain, with no blocks." :
+      active ? "Regular pickup returns on 5 April." : "Pickup stays at 17:00 until both delegates agree and Ari starts the trial.")}>
+    <dl>
+      {!vote && <div><dt>{active ? "Trial" : ended ? "Regular pickup" : "Proposal"}</dt>
+        <dd>{ended ? "17:00" : state.revision === 1 ? "18:00" : "17:00–18:30"} UTC</dd></div>}
+      {state.eligibleIds.map(id => <div key={id}><dt>{id}</dt>
+        <dd data-choice={decisions[id]}>{choiceNames[decisions[id]] ?? "Pending"}</dd></div>)}
+    </dl>
+  </Sheet>;
+}
+
+function PracticeDecision({ practice, send, next, reset }: {
+  practice: Practice; send: Send; next: ReactNode; reset: () => void;
+}) {
+  const { state } = practice;
+  const { method, phase } = state;
+  if (phase === "EXPIRED" || phase === "STOPPED") {
+    const retry = guideFor(practice).retry;
+    return <Decision title={phase === "STOPPED" ? "Ari ended the arrangement." :
+      method === "CONSENT" && !retry ? "Regular pickup is back." : "The agreement expired."}
+      note={retry ? "The deadline passed before anyone acted. Try again to see how a decision changes the outcome." :
+        method === "CONSENT" ? "The trial didn’t become permanent. Extending the hours requires fresh consent." :
+        "The team is back to its usual arrangement. The original decision stays in the record."}>
+      {retry ? <button className="primary" onClick={reset}>Try this case again</button> : next}
+    </Decision>;
+  }
+  if (method === "SHIFT") return <Shift practice={practice} send={send} next={next}/>;
+  if (method === "CONSENT") return <Consent practice={practice} send={send}/>;
+  if (method === "ADVICE") return phase === "ACTIVE" ?
+    <Decision title="The trial is approved." note={"After hearing Bee’s advice, Ari agreed to pay " +
+      euros(state.amountCents!) + " for a single month. Renewing would need another decision."}>{next}</Decision> :
+    <Quote practice={practice} send={send}/>;
+  return phase === "OPEN" ? <Ballot practice={practice} send={send}/> :
+    phase === "DECLINED" ? <Decision title="The library stays put."
+      note="Eli’s objection stands. The council needs an accessible room before it can move the lending desk.">{next}</Decision> :
+    <Decision title="The east room can open."
+      note="The council agreed to one lending day per month after Eli verified the accessible entrance.">{next}</Decision>;
+}
+
+function RuleComparison({ practice: { state } }: { practice: Practice }) {
   const [rule, setRule] = useState<PracticeRule>("NO_BLOCK");
   const result = previewRule(rule, state.eligibleIds.map(id => state.decisions[id] ?? null));
-  const passed = practiceOutcome(state) === "MET";
-  return <>
+  return <div className="compare">
     <label>Compare a rule
-      <select value={rule} onChange={e => setRule(e.target.value as PracticeRule)}>
-        {Object.entries(ruleNames).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-      </select>
+      <span className="select"><select value={rule} onChange={event => setRule(event.target.value as PracticeRule)}>
+        <option value="NO_BLOCK">75% and no blocks</option>
+        <option value="MAJORITY">Majority of all seats</option>
+        <option value="ALL_RESPOND">More yes than no, all respond</option>
+      </select><ChevronDown aria-hidden size={16}/></span>
     </label>
-    <p className="notice" data-preview={result}>
-      {result === "REVIEW" ? "Review required. This comparison cannot interpret a block." : result === "MET" ?
-        "The threshold is met." : "The block prevents approval."} Comparing rules leaves every vote and the adopted rule intact.
+    <p data-preview={result} role="status">
+      {result === "REVIEW" ? "Review required. This rule doesn’t account for a block." :
+        result === "MET" ? "The vote meets this threshold." : "The block prevents approval."} The council’s adopted rule stays in place.
     </p>
-    <div className="buttons">
-      {person === "Ari" ? <button className="main" onClick={() => send({
-        kind: "DECIDE", evidence: passed ? "The council accepted the location after access was confirmed." :
-          "Eli’s objection prevents approval under the adopted rule.",
-      })}>{passed ? "Record approval" : "Record rejection"}</button> : <Switch to="Ari" switchTo={switchTo}/>}
-      {person === "Eli" && !passed && <button onClick={() => send({ kind: "RESPOND", choice: "YES",
-        evidence: "I checked the newly opened step-free side entrance." })}>Imagine a ramp and vote yes</button>}
-    </div>
-  </>;
-}
-
-function PracticeCase({ person, switchTo, practice, set }: Player) {
-  const { state, now, entries } = practice;
-  const [error, setError] = useState<{ person: Person; message: string }>();
-  const allowed = practiceActions(state, context(person, now));
-  const active = state.phase === "ACTIVE";
-  const open = state.phase === "OPEN";
-  function send(step: Move) {
-    try {
-      set(applyMove(practice, person, step));
-      setError(undefined);
-    } catch (err) {
-      setError({ person, message: err instanceof Error ? err.message : "Cannot record this step." });
-    }
-  }
-  const control = { person, switchTo, practice, send };
-  return <div className="columns" data-state={state.phase}>
-    <section>
-      <div className="kicker">Revision {state.revision} · {labels[state.phase]}</div>
-      <h2>{state.title}</h2>
-      <p>{state.terms}</p>
-      {state.method === "ADVICE" && state.amountCents !== undefined && <>
-        <p className="response"><b>Quote</b> {euros(state.amountCents)} once</p>
-        {state.advice.Bee && <p className="response"><b>Bee’s advice</b> {state.advice.Bee}</p>}
-      </>}
-      {state.method === "SHIFT" && <p className="response"><b>Shift owner</b> {state.ownerId ?? "Unfilled"}</p>}
-      {(state.method === "CONSENT" || state.method === "BALLOT") && <>
-        <ul className="responses">{state.eligibleIds.map(id =>
-          <li key={id} data-choice={state.decisions[id]}><b>{id}</b> {choiceNames[state.decisions[id]] ?? "Pending"}</li>
-        )}</ul>
-        {state.method === "BALLOT" && <p>Adopted rule · {ruleNames[state.rule!]}</p>}
-      </>}
-      <div className="interactive" key={person}>
-        {open && state.method === "ADVICE" && <Quote {...control}/>}
-        {open && state.method === "CONSENT" && <Consent {...control}/>}
-        {open && state.method === "BALLOT" && <Ballot {...control}/>}
-        {open && state.method === "SHIFT" && (allowed.includes("CLAIM")
-          ? <>
-            <p>{state.passed.includes(person) ? "You passed. The shift is still open." : "Passing leaves the shift open for another volunteer."}</p>
-            <div className="buttons">
-              <button className="main" onClick={() => send({ kind: "CLAIM" })}>Take shift</button>
-              {allowed.includes("PASS") && <button onClick={() => send({ kind: "PASS" })}>Pass</button>}
-            </div>
-          </> : <><p>Only a trained volunteer can take the shift.</p><Switch to="Bee" switchTo={switchTo}/></>)}
-        {allowed.includes("RELEASE") && <button onClick={() => send({ kind: "RELEASE" })}>Release shift</button>}
-        {error?.person === person && <p role="alert">{error.message}</p>}
-      </div>
-      <Handoff label={active ? "In effect" : "What applies now"}>
-        {active ? <>
-          <p>{state.method === "SHIFT" ? state.ownerId + " covers the desk. " : ""}{state.terms}</p>
-          <p><b>After expiry</b> · {state.fallback}</p>
-        </> : <p>{state.fallback}</p>}
-        {state.reason && <p><b>Reason</b> · {state.reason}</p>}
-      </Handoff>
-      {(active || open) && <div className="interactive tools">
-        <button onClick={() => send({ kind: "ADVANCE" })}><Clock3/>Jump to expiry</button>
-        {allowed.includes("STOP") && <button onClick={() => send({ kind: "STOP", evidence: "The coordinator ended this arrangement after review." })}>End early</button>}
-      </div>}
-    </section>
-    <aside>
-      <section className="authority"><h3><CircleHelp/>Who can act?</h3>
-        <p>{state.source}</p><div><small>Authority ends</small>{asDate(state.endsAt)}</div></section>
-      <Timeline entries={entries}/>
-    </aside>
   </div>;
 }
 
+function History({ entries }: { entries: Entry[] }) {
+  return <section className="history"><h2>Decision history</h2>
+    <ol>{entries.map(({ by, title, detail }, i) => <li key={i}><b>{by} · {title}</b><p>{detail}</p></li>)}</ol>
+  </section>;
+}
+
+function Summary({ book, restart }: { book: Book; restart: () => void }) {
+  return <section className="week" data-week>
+    <div className="eyebrow">Fieldnote Studio</div>
+    <h1 id="question">Team handoff</h1>
+    <p id="note">What the team can count on at the end of each decision.</p>
+    <ol>{cases.map(({ id, title }) => {
+      const item = book[id];
+      return <li key={id}>
+        <h2>{title}</h2>
+        <div><p>{handoffFor(item)}</p>{"state" in item && <small>{item.state.source}</small>}</div>
+      </li>;
+    })}</ol>
+    <div className="actions">
+      <button className="primary" onClick={() => window.print()}>Print the week</button>
+      <button onClick={restart}>Try a new week</button>
+    </div>
+  </section>;
+}
 
 function route() {
   return Math.max(0, cases.findIndex(c => location.hash === "#" + c.slug));
 }
 
-function Summary({ book, select, restart }: { book: ReturnType<typeof fresh>; select: (index: number) => void; restart: () => void }) {
-  return <div className="summary" data-week>
-    <div className="kicker"><Check/>All five cases complete</div>
-    <h2>Your team handoff</h2>
-    <p>Here’s what a colleague can rely on at the end of each exercise. Each case has its own clock. Revisit a decision to try another outcome.</p>
-    <ol>
-      {cases.map(({ id, title, icon: Icon }, i) => {
-        const entry = book[id];
-        return <li key={id}>
-          <h3><Icon/>{title}</h3>
-          <p>{handoffFor(entry)}</p>
-          {"state" in entry && <small>{entry.state.source}</small>}
-          <button className="plain" aria-label={"Revisit " + title} onClick={() => select(i)}>Revisit<ArrowRight/></button>
-        </li>;
-      })}
-    </ol>
-    <div className="buttons">
-      <button className="main" onClick={() => window.print()}><Printer/>Print the week</button>
-      <button onClick={restart}><RotateCcw/>Try a new week</button>
-    </div>
-  </div>;
+function focusDecision() {
+  requestAnimationFrame(() => {
+    document.querySelector("article")?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  });
 }
 
 function App() {
   const [book, setBook] = useState(fresh);
   const [index, setIndex] = useState(route);
-  const current = cases[index];
-  const [person, setPerson] = useState<Person>(current.as);
-  const [resets, setResets] = useState(0);
   const [summary, setSummary] = useState(false);
-  const article = useRef<HTMLElement>(null);
+  const [resets, setResets] = useState(0);
+  const [error, setError] = useState("");
+  const current = cases[index];
   const entry = book[current.id];
-  const guides = cases.map(c => guideFor(book[c.id], c.id === "PEER" && person === "Eli"));
+  const guides = cases.map(c => guideFor(book[c.id]));
   const done = guides.filter(g => g.done).length;
-  const goal = guides[index];
   const allDone = done === cases.length;
   let nextIndex = (index + 1) % cases.length;
   while (!allDone && guides[nextIndex].done) nextIndex = (nextIndex + 1) % cases.length;
-
-  const focusArticle = useCallback(() => {
-    requestAnimationFrame(() => {
-      article.current?.focus({ preventScroll: true });
-      article.current?.scrollIntoView({ block: "start" });
-    });
-  }, []);
-
-  const show = useCallback((i: number) => {
-    setIndex(i);
-    setSummary(false);
-    setPerson(cases[i].as);
-    focusArticle();
-  }, [focusArticle]);
+  const practice = "state" in entry ? entry : undefined;
+  const phase = practice?.state.phase ?? book.PEER.phase;
 
   useEffect(() => {
-    const navigate = () => show(route());
+    const navigate = () => {
+      setIndex(route());
+      setSummary(false);
+      setError("");
+      focusDecision();
+    };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
-  }, [show]);
+  }, []);
 
   function select(i: number) {
-    const hash = "#" + cases[i].slug;
-    if (location.hash === hash) show(i);
-    else location.hash = hash;
+    if (i === index) {
+      setSummary(false);
+      setError("");
+      focusDecision();
+    } else {
+      location.hash = cases[i].slug;
+    }
   }
 
-  function reset(all: boolean) {
-    setSummary(false);
-    setBook(all ? fresh() : { ...book, [current.id]: fresh()[current.id] });
+  function reset(all = false) {
+    const start = fresh();
+    setBook(all ? start : { ...book, [current.id]: start[current.id] });
     setResets(n => n + 1);
     select(all ? 0 : index);
   }
 
-  function finish() {
-    setSummary(true);
-    focusArticle();
+  function update(changes: Partial<Book>) {
+    setBook({ ...book, ...changes });
+    setError("");
+    focusDecision();
   }
 
-  // Move focus into the updated exercise only when the control disappeared.
-  // Inputs and persistent role buttons keep their natural keyboard focus.
-  function recoverFocus() {
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) article.current?.querySelector<HTMLElement>("[data-goal]")?.focus();
-    });
-  }
-  const seat = { person, switchTo: (who: Person) => { setPerson(who); recoverFocus(); } };
-  const latest = entry.entries.at(-1);
-  const hiddenPeer = current.id === "PEER" && person === "Eli";
-  const message = !latest || hiddenPeer ? "" : latest.by + " · " + latest.title;
-  const progress = done + " of " + cases.length + " complete";
+  const send: Send = (person, step) => {
+    if (!practice || current.id === "PEER") return;
+    try {
+      update({ [current.id]: applyMove(practice, person, step) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record this step.");
+    }
+  };
+  const reply = (by: Person, action: Exclude<PeerPhase, "OFFER">) =>
+    update({ PEER: peerReply(book.PEER, by, action) });
+  const finish = () => { setSummary(true); focusDecision(); };
+  const next = <button className="primary" data-continue onClick={allDone ? finish : () => select(nextIndex)}>
+    {allDone ? "View team handoff" : "Next · " + cases[nextIndex].title}
+  </button>;
+  const version = [index, entry.entries.length, resets].join("-");
+  const canStop = practice && practiceActions(practice.state, context("Ari", practice.now)).includes("STOP");
+
   return <>
     <header><div className="wrap top">
-      <div className="brand"><svg viewBox="0 0 32 32" aria-hidden><circle cx="16" cy="16" r="16" fill="#00665b"/>
-        <path d="M22 10a8 8 0 1 0 0 12" fill="none" stroke="#f7f7ec" strokeWidth="3.2" strokeLinecap="round"/>
-        <circle cx="21" cy="16" r="3.3" fill="#aee0bd"/></svg>Corgtex</div>
-      <span className="offline">Offline demo</span>
-      <button className="plain all" onClick={() => reset(true)}><RotateCcw/>Start over</button>
+      <div className="brand">Corgtex</div><span className="demo">Interactive demo</span>
+      <div className="picker">
+        <span className="select">
+          <select aria-label="Choose a case" value={summary ? "week" : index} onChange={event =>
+            event.target.value === "week" ? finish() : select(Number(event.target.value))}>
+            {cases.map(({ title }, i) => <option key={i} value={i}>{title}{guides[i].done ? " · Done" : ""}</option>)}
+            {allDone && <option value="week">Team handoff</option>}
+          </select><ChevronDown size={18} aria-hidden/>
+        </span>
+      </div>
     </div></header>
     <main className="wrap">
-      <div className="intro">
-        <div><div className="kicker">Fieldnote Studio &nbsp; / &nbsp; March 2027</div>
-        <h1>A week at Fieldnote</h1>
-        <p>Switch members to try five team decisions. Finish the week to print your shared handoff.</p></div>
-        <Artwork/>
-      </div>
-      <div className="layout">
-        <div className="journey">
-          <div className="progress">
-            <h3>Explore the week</h3><span data-progress={done}>{progress}</span>
-            <div className="track" aria-hidden>{cases.map(({ id }, i) => <i key={id} data-checked={guides[i].done}/>)}</div>
+      <article tabIndex={-1} aria-labelledby={summary ? "question" : "actor question"} aria-describedby="note"
+        data-case-slug={summary ? undefined : current.slug}>
+        {summary ? <Summary book={book} restart={() => reset(true)}/> : <div key={version} data-state={phase}>
+          <div className="spread">
+            <div className="prompt" onChange={() => setError("")} onClickCapture={() => setError("")}>
+              {practice ? <PracticeDecision practice={practice} send={send} next={next} reset={() => reset()}/> :
+                <Review peer={book.PEER} reply={reply} next={next}/>}
+              {error && <p role="alert">{error}</p>}
+            </div>
+            <div className="record" aria-live="polite">{practice ? <RecordSheet practice={practice}/> : <Calendar peer={book.PEER}/>}</div>
           </div>
-          <nav aria-label="Fictional cases">
-            {cases.map(({ id, title, kind, icon: Icon, slug }, i) => <a key={id} aria-current={!summary && index === i ? "page" : undefined}
-              data-case={id} href={"#" + slug} onClick={event => {
-                if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && location.hash === "#" + slug) {
-                  event.preventDefault();
-                  show(i);
-                }
-              }}>
-              <Icon/><span>{title}<small>{kind}</small></span>
-              {guides[i].done ? <><Check/><span className="screenReader">Completed</span></> : !summary && index === i && <ChevronRight/>}
-            </a>)}
-            <p className="hint">Fictional people and independent clocks. Reloading resets your decisions. Links open fresh cases.</p>
-          </nav>
-          <label className="mobile">
-            <select aria-label="Choose a case" value={summary ? "week" : index} onChange={event =>
-              event.target.value === "week" ? finish() : select(Number(event.target.value))}>
-              {cases.map(({ title }, i) => <option key={i} value={i}>{i + 1}. {title}{guides[i].done ? " · Done" : ""}</option>)}
-              {allDone && <option value="week">Team handoff</option>}
-            </select>
-          </label>
-        </div>
-        <article ref={article} key={current.id + resets} tabIndex={-1}
-          aria-label={summary ? "Week complete" : current.title} data-case-slug={summary ? undefined : current.slug}>
-          {summary ? <Summary book={book} select={select} restart={() => reset(true)}/> : <>
-            <div className="ribbon">
-              <div className="chapter"><span>{String(index + 1).padStart(2, "0")}</span>{current.kind}</div>
-              <div className="roles" role="group" aria-label="View as member">
-                <span>View as</span>
-                {seats.map(name => <button key={name} data-person={name} aria-pressed={person === name}
-                  onClick={() => setPerson(name)}><i aria-hidden>{name[0]}</i>{name}</button>)}
+          <div className="bottom">
+            <div className="progress" data-progress={done}>
+              <div className="marks" aria-hidden>{guides.map((g, i) =>
+                <span key={i} className={g.done ? "done" : i === index ? "current" : undefined}/>)}</div>
+              <span>{done} of 5 complete</span>
+            </div>
+            <details data-options>
+              <summary>Details &amp; options <ChevronDown size={16} aria-hidden/></summary>
+              <div className="extra">
+                <div>
+                  <h2>{practice ? "Working agreement" : "Private conversation"}</h2>
+                  {practice ? <>
+                    <p>{practice.state.source}</p>
+                    <p>{practice.state.terms}</p>
+                    <p>Ends {asDate(practice.state.endsAt)}. {practice.state.fallback}</p>
+                    {current.id === "BALLOT" && <RuleComparison practice={practice}/>}
+                  </> : <p>Only Ari and Bee see the offers. Their team sees the final agreement. The person who accepts appears as its author.</p>}
+                </div>
+                <History entries={entry.entries}/>
               </div>
-            </div>
-            <div className="goal" tabIndex={-1} data-goal data-done={goal.done}>
-              <div role="status" aria-atomic="true">
-                <span className="screenReader">{person} · {message} · {progress}. </span>
-                <strong>{goal.done ? "Case complete" : goal.retry ? "Try again" : "Your next step"}</strong>
-                <p>{goal.text}</p>
+              <div className="tools">
+                {!practice && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
+                {canStop && <>
+                  {!(current.id === "CONSENT" && phase === "ACTIVE") &&
+                    <button onClick={() => send("Ari", { kind: "ADVANCE" })}>Jump to expiry</button>}
+                  <button onClick={() => send("Ari", { kind: "STOP", evidence: "Ari ended this arrangement after review." })}>End early</button>
+                </>}
+                <button onClick={() => window.print()}>Print handoff</button>
+                <button onClick={() => reset()}>Reset case</button>
+                <button onClick={() => reset(true)}>Start over</button>
               </div>
-              {goal.done && <button className="main" data-continue onClick={allDone ? finish : () => select(nextIndex)}>
-                {allDone ? "View team handoff" : cases[nextIndex].title}<ArrowRight/>
-              </button>}
-              {goal.retry && <button onClick={() => reset(false)}>Try this case again</button>}
-            </div>
-            {current.id === "PEER"
-              ? <PeerCase {...seat} peer={book.PEER} set={newPeer => { setBook({ ...book, PEER: newPeer }); recoverFocus(); }}/>
-              : <PracticeCase {...seat} practice={book[current.id]} set={next => {
-                setBook({ ...book, [current.id]: next });
-                recoverFocus();
-              }}/>}
-            <div className="bottom">
-              <button className="plain" onClick={() => reset(false)}><RotateCcw/>Reset case</button>
-              <button className="plain" onClick={() => window.print()}><Printer/>Print handoff</button>
-              {nextIndex !== index && <button className="next plain" onClick={allDone ? finish : () => select(nextIndex)}>
-                {allDone ? "Finish week" : goal.done ? "Next case" : "Skip for now"}<ArrowRight/>
-              </button>}
-            </div>
-          </>}
-        </article>
-      </div>
-      <footer>Fictional walkthrough · No real sign-ins, messages, purchases or saved changes. Each case starts on 8 March 2027.</footer>
+            </details>
+          </div>
+          <div className="printed">
+            <p>{handoffFor(entry)}</p>
+            {practice && <><p>{practice.state.source}</p><History entries={practice.entries}/></>}
+          </div>
+        </div>}
+      </article>
+      <footer>Fieldnote Studio is a fictional team. Your choices stay in this tab until you reload.</footer>
     </main>
   </>;
 }

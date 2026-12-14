@@ -17,11 +17,28 @@ const bundle = await build({
   define: { "process.env.NODE_ENV": '"production"' },
 });
 const script = bundle.outputFiles[0].text;
-const style = (await readFile(resolve(base, "walkthrough.css"), "utf8")).replaceAll("\r\n", "\n");
+// The same Latin faces as the marketing site, embedded for offline use.
+const fonts = await Promise.all([
+  ["Inter", "100 900", "inter-latin.woff2"],
+  ["Playfair Display", "400 900", "playfair-display-latin.woff2"],
+  ["Montserrat", "900", "montserrat-latin-900.woff2"],
+].map(async ([family, weight, file]) => {
+  const data = await readFile(resolve(base, "fonts", file), "base64");
+  return `@font-face {
+  font-family: "${family}";
+  font-weight: ${weight};
+  font-style: normal;
+  font-display: swap;
+  src: url("data:font/woff2;base64,${data}") format("woff2");
+}`;
+}));
+const css = await readFile(resolve(base, "walkthrough.css"), "utf8");
+const style = [...fonts, css].join("\n").replaceAll("\r\n", "\n");
 const hash = content => "'sha256-" + createHash("sha256").update(content).digest("base64") + "'";
 const notices = await Promise.all([
   "LICENSE", "node_modules/react/LICENSE", "node_modules/react-dom/LICENSE",
   "node_modules/scheduler/LICENSE", "apps/web/node_modules/lucide-react/LICENSE",
+  "scripts/try-corgtex/fonts/OFL.txt",
 ].map(async name => name + "\n" + await readFile(resolve(root, name), "utf8")));
 if (/<\/script/i.test(script) || /<\/style/i.test(style)) throw Error("Unsafe inline content");
 const html = `<!doctype html>
@@ -29,14 +46,14 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${hash(script)}; style-src ${hash(style)}; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${hash(script)}; style-src ${hash(style)}; font-src data:; base-uri 'none'; form-action 'none'">
 <title>Try Corgtex · Fieldnote Studio</title>
 <style>${style}</style>
 </head>
 <body>
 <div id="root"><p>Open this offline walkthrough in a browser with JavaScript enabled.</p></div>
 <script>${script}</script>
-<!-- License notices for Corgtex, React, React DOM, Scheduler and Lucide
+<!-- License notices for Corgtex, React, React DOM, Scheduler, Lucide and fonts
 ${notices.join("\n\n").replaceAll("-->", "-- >")} -->
 </body></html>`;
 await mkdir(dirname(destination), { recursive: true });

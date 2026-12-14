@@ -6,6 +6,10 @@ From the repository root, `npm run build:site` and `npm run dev:site` both gener
 
 The site serves a fixed file from its private build directory. It does not compile the exercise at request time. A missing artifact returns 503. The hosted exercise runs in a sandbox with no application session, analytics or external resources. The marketing introduction and the live demo retain the site's normal behavior. A direct link such as `/try#repair-desk` opens the exercise without the marketing page. The fragment stays in the browser. Choices reset on reload.
 
+The canonical public destination is `https://corgtex.com/try` when enabled. Both demo pages have one primary walkthrough link. The optional case menu and offline download are under the disclosure. A separately hosted review copy is independent of the official site.
+
+The exercise embeds the site's Latin fonts from `scripts/try-corgtex/fonts` and includes the license in its output. The file permits embedded font data only. When refreshing the fonts, keep the license and attribution with the unmodified files.
+
 ## Check both states locally
 
 Use Node 22, the repository dependencies and Playwright Chromium. Start the same production build on two loopback ports from the repository root.
