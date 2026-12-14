@@ -40,6 +40,7 @@ export type MemberBrief = {
   hasMore: boolean;
   items: MemberBriefRow[];
   ownerLabels?: Record<string, string>;
+  hasPeer?: boolean;
 };
 
 type Options = { view: View; practices: boolean; commitments: boolean; page?: number; actionOwnerIds?: string[] };
@@ -187,8 +188,10 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
     const offers = view === "today" && opts.commitments;
     const ownerIds = view === "team" ? opts.actionOwnerIds : undefined;
     let ownerLabels: Record<string, string> | undefined;
+    let hasPeer: boolean | undefined;
     if (offers || opts.practices || ownerIds?.length) {
       const people = await memberRoster(tx, practiceMemberWhere(workspaceId));
+      if (view === "today") hasPeer = people.size > 1;
       if (ownerIds?.length) {
         ownerLabels = Object.fromEntries(ownerIds.flatMap(id => {
           const person = people.get(id);
@@ -200,6 +203,7 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
       if (opts.practices) await collectPractices(reader, view);
     }
     const items = Array.from(groups).sort(([a], [b]) => a - b).flatMap(([, rows]) => rows).slice(end - pageSize, end);
-    return { view, memberId, now, page, total, hasMore: total > end, items, ...(ownerLabels && { ownerLabels }) };
+    return { view, memberId, now, page, total, hasMore: total > end, items, ...(ownerLabels && { ownerLabels }),
+      ...(hasPeer !== undefined && { hasPeer }) };
   }, { isolationLevel: "RepeatableRead" });
 }

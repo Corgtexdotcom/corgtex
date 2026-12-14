@@ -1,0 +1,75 @@
+"use server";
+
+import { z } from "zod";
+import {
+  AppError, actionRequestSource, createAction, humanMemberIdentityWhere, isGlobalOperator,
+  requireWorkspaceMembership, resolveSingleModuleAccess,
+} from "@corgtex/domain";
+import { getModuleByKey } from "@corgtex/domain/modules";
+import { getMcpOrigin, getSupportAuthorizationContext, prisma } from "@corgtex/shared";
+import { requirePageActor } from "@/lib/auth";
+import { checkApiDemoGuard } from "@/lib/demo-guard";
+
+const id = z.string().trim().min(1).max(191);
+const input = z.strictObject({
+  workspaceId: id, memberId: id, requestId: z.uuid(),
+  title: z.string().trim().min(1).max(160),
+  bodyMd: z.string().trim().min(1).max(2000),
+  dueAt: z.union([z.literal(""), z.iso.date().refine(date => !date.startsWith("0000"))]),
+});
+
+export type OwnWorkInput = z.infer<typeof input>;
+export type OwnWorkResult =
+  | { status: "saved"; actionId: string }
+  | { status: "invalid" | "conflict" | "unavailable" | "failed" };
+
+export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult> {
+  if (process.env.CORGTEX_MEMBER_HOME !== "1") return { status: "unavailable" };
+  const parsed = input.safeParse(value);
+  if (!parsed.success) return { status: "invalid" };
+  const { workspaceId, memberId, requestId, title, bodyMd, dueAt } = parsed.data;
+  const actor = await requirePageActor();
+  if (actor.kind !== "user" || actor.user.isSupportAccount || isGlobalOperator(actor) || getMcpOrigin()) {
+    return { status: "unavailable" };
+  }
+
+  try {
+    await checkApiDemoGuard(workspaceId);
+    const actionId = await prisma.$transaction(async tx => {
+      const member = await requireWorkspaceMembership({ actor, workspaceId, tx });
+      if (!member?.isActive || member.id !== memberId || member.id === "global-operator"
+        || getSupportAuthorizationContext()?.origin) return null;
+      const human = await tx.member.findFirst({
+        where: {
+          id: member.id, userId: actor.user.id, workspaceId, isActive: true,
+          mergedIntoMemberId: null, ...humanMemberIdentityWhere(),
+          user: {
+            isSupportAccount: false, workspaceSupportGrants: { none: { workspaceId } },
+            displayName: { not: null }, email: { not: "demo@jnj-demo.corgtex.app", mode: "insensitive" },
+          },
+        },
+        select: { id: true },
+      });
+      // Actions defaults to navigation "read" for every role. createAction checks write authority.
+      const actions = getModuleByKey("actions");
+      if (!human || !actions || await resolveSingleModuleAccess({
+        workspaceId, memberId: member.id, role: member.role, module: actions, db: tx,
+      }) === "none") return null;
+      const action = await createAction(actor, {
+        workspaceId, title, bodyMd, assigneeMemberId: member.id, isPrivate: false,
+        dueAt: dueAt ? new Date(dueAt) : null,
+        source: actionRequestSource("WEB_REQUEST", actor.user.id, "own-work:" + requestId),
+        _tx: tx,
+      });
+      return action.id;
+    }, { isolationLevel: "Serializable" });
+    return actionId ? { status: "saved", actionId } : { status: "unavailable" };
+  } catch (error) {
+    if (error instanceof AppError) {
+      if (error.status === 400 || error.status === 422) return { status: "invalid" };
+      if (error.status === 409) return { status: "conflict" };
+      if ([401, 403, 404].includes(error.status)) return { status: "unavailable" };
+    }
+    return { status: "failed" };
+  }
+}

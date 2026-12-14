@@ -191,8 +191,9 @@ export function DayPanel({ day, workspaceId, base }: Props) {
               </button>
             ) : (
               <>
+                {day.starter && <a className={styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
                 <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
-                {day.commitments && <a className={styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
+                {day.commitments && <a className={day.starter ? styles.secondary : styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
               </>
             )}
           </div>

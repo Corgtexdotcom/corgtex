@@ -5,6 +5,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowRight, BookOpen, CircleAlert, RefreshCw, Search, X } from "lucide-react";
 import type { PracticeSearchItem, PracticeSearchResult } from "@corgtex/domain";
 import { readSearchPage, nextChange, type SearchRequest } from "./search-response";
+import { Spending } from "./SpendingPanel";
+import { spendingCopy } from "./spending-copy";
+import { sameSpendingRecord, type SpendingCheck } from "./spending";
 import styles from "./finder.module.css";
 
 type Props = { workspaceId: string; base: string; initial: PracticeSearchResult | null };
@@ -15,7 +18,15 @@ function Stamp({ when }: { when: string }) {
   return <time dateTime={when}>{date.format(new Date(when))} UTC</time>;
 }
 
-function Match({ item, base }: { item: PracticeSearchItem; base: string }) {
+type MatchProps = {
+  item: PracticeSearchItem;
+  base: string;
+  check: SpendingCheck | null;
+  update: (check: SpendingCheck | null) => void;
+  verify: (check: SpendingCheck) => void;
+};
+
+function Match({ item, base, check, update, verify }: MatchProps) {
   const t = useTranslations("practiceFinder");
   const p = useTranslations("practices");
   const day = useTranslations("memberDay");
@@ -52,6 +63,9 @@ function Match({ item, base }: { item: PracticeSearchItem; base: string }) {
           <div><dt>{p("holder")}</dt><dd>{item.owner ?? p("noOwner")}</dd></div>}
         <div><dt>{t("deadline")}</dt><dd><Stamp when={item.endsAt} /></dd></div>
       </dl>
+      {item.method === "ADVICE" && (
+        <Spending item={item} href={href} check={check} update={update} verify={verify} />
+      )}
       <div className={styles.end}>
         {item.signal && item.signal !== "REVIEW" && <span className={styles.signal}>{day("signals." + item.signal)}</span>}
         <a href={href} aria-label={t("detailFor", { title: item.title })}>{t("detail")} <ArrowRight size={16} aria-hidden /></a>
@@ -65,10 +79,13 @@ const emptySearch = { query: "", page: 1 };
 export function PracticeFinder({ workspaceId, base, initial }: Props) {
   const t = useTranslations("practiceFinder");
   const day = useTranslations("memberDay");
+  const locale = useLocale();
   const [value, setValue] = useState("");
   const [ready, setReady] = useState(false);
+  const [check, setCheck] = useState<SpendingCheck | null>(null);
   const [state, setState] = useState<{
     status: "loading" | "error" | "ready"; result: PracticeSearchResult | null; request: SearchRequest; restarted?: boolean;
+    changed?: boolean;
   }>({
     status: initial ? "ready" : "error", result: initial, request: emptySearch,
   });
@@ -78,20 +95,25 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
   const pending = useRef<AbortController | null>(null);
   const heading = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const search = useCallback(async (request: SearchRequest, moveFocus = false) => {
+  const search = useCallback(async (request: SearchRequest, moveFocus = false, proposal?: SpendingCheck) => {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
     last.current = request;
+    setCheck(null);
     setState({ status: "loading", result: null, request });
     if (moveFocus) heading.current?.focus();
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
     try {
       const fresh = await readSearchPage(workspaceId, request, controller.signal, revision.current);
       if (pending.current !== controller) return;
+      // The proposed cost stays in this tab. Verify the reader and the displayed
+      // record with the original query before comparing it to the new result.
+      const changed = !!proposal && !sameSpendingRecord(revision.current, fresh.result, proposal.caseId);
+      if (proposal && !changed) setCheck({ ...proposal, verified: true });
       revision.current = fresh.result.revision;
       last.current = { query: fresh.result.query, page: fresh.result.page };
-      setState({ status: "ready", ...fresh, request: last.current });
+      setState({ status: "ready", ...fresh, changed, request: last.current });
     } catch {
       if (pending.current === controller) setState({ status: "error", result: null, request });
     } finally {
@@ -151,7 +173,10 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
           <div className={styles.field}>
             <Search size={19} aria-hidden />
             <input id="practice-terms" aria-describedby="practice-hint" ref={input} type="text" value={value}
-              maxLength={160} disabled={!ready} onChange={event => setValue(event.target.value)}
+              maxLength={160} disabled={!ready} onChange={event => {
+                setCheck(null);
+                setValue(event.target.value);
+              }}
               placeholder={t("placeholder")} enterKeyHint="search" spellCheck={false} />
             {value && <button className={styles.clear} type="button" aria-label={t("clear")} onClick={clear}><X size={18} aria-hidden /></button>}
           </div>
@@ -163,6 +188,7 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
         {editing ? t("submitHint") : status === "loading" ? t("checking") : result && (
           <>
             {state.restarted && <span data-search-restarted>{t("restarted")}</span>}
+            {state.changed && <span data-spending-changed>{spendingCopy(locale)("changed")}</span>}
             <strong>{t("counts", { count: result.total, active: result.activeTotal })}</strong>
             <span className={styles.muted}>{day("checked")} <Stamp when={result.now} /></span>
           </>
@@ -185,7 +211,9 @@ export function PracticeFinder({ workspaceId, base, initial }: Props) {
             {(result.query || result.page > 1) && <button type="button" onClick={clear}>{t("all")}</button>}
           </div>}
           <div className={styles.cards}>
-            {result.items.map(item => <Match key={item.caseId} item={item} base={base} />)}
+            {result.items.map(item => <Match key={item.caseId} item={item} base={base}
+              check={check?.caseId === item.caseId ? check : null} update={setCheck}
+              verify={proposal => void search(state.request, true, proposal)} />)}
           </div>
           {(result.page > 1 || result.hasMore) && (
             <nav className={styles.pages} aria-label={t("pages")}>

@@ -24,7 +24,49 @@
     "deadline": "Scheduled end",
     "checkLead": "Check who has authority"
   },
+  "startWork": {
+    "title": "What needs to happen?",
+    "intro": "Take responsibility for one next step or choose how to involve others.",
+    "today": "Back to Today",
+    "own": "I’ll take this on",
+    "other": "Other ways to start",
+    "find": {
+      "title": "What can I do already?",
+      "hint": "Find a working agreement or check a proposed cost against a limit."
+    },
+    "offer": {
+      "title": "I need someone’s agreement",
+      "hint": "Offer work privately. The two of you can change the terms before it becomes an action."
+    },
+    "SHIFT": {
+      "title": "We need someone to cover a shift",
+      "hint": "Name the eligible volunteers and what happens if nobody steps forward."
+    },
+    "ADVICE": {
+      "title": "We need to make a purchase",
+      "hint": "Record a one-time limit and whose advice the lead needs."
+    },
+    "CONSENT": {
+      "title": "We want to try a change",
+      "hint": "Set an end date and name the people whose consent is needed."
+    },
+    "BALLOT": {
+      "title": "We need a group decision",
+      "hint": "Record who votes and which rule the group has adopted."
+    },
+    "team": {
+      "title": "Who is responsible?",
+      "hint": "See shared work, coverage and decisions the team can act on."
+    },
+    "members": {
+      "title": "Bring in a teammate",
+      "hint": "Manage members to make a private offer or involve others in a decision."
+    },
+    "alone": "A teammate needs to join before you can work on an agreement together.",
+    "authority": "An administrator can record a new rule. You can still find existing agreements and take part when you’re eligible."
+  },
   "memberDay": {
+    "start": "Start here",
     "nameTitle": "Choose a display name",
     "nameHint": "Choose a name your teammates will recognize on shared work. Save it in your profile, then return here and reload.",
     "nameEdit": "Edit my profile",
@@ -105,6 +147,24 @@
     "leaveWarning": "Open {name}? Any unsaved changes or drafts in this workspace will be lost. Cancel to save them first."
   },
   "practices": {
+    "starter": {
+      "SHIFT": {
+        "title": "Saturday repair desk",
+        "terms": "One volunteer covers the desk from 09:00 to 12:00 UTC on the agreed date."
+      },
+      "ADVICE": {
+        "title": "Choose a scheduling tool",
+        "terms": "Get a one-time quote and consult the people who maintain the calendar."
+      },
+      "CONSENT": {
+        "title": "Try a later collection time",
+        "terms": "Keep early access and extend the window for four weeks."
+      },
+      "BALLOT": {
+        "title": "Choose a library location",
+        "terms": "Use the east room one day a month during the pilot."
+      }
+    },
     "title": "How we work",
     "description": "See who can act, what applies now and what happens when a trial ends. Everyone in the workspace can read these records and replies.",
     "back": "All practices",
@@ -3839,6 +3899,11 @@
       "integrationsDescription": "Connect Read.ai, Fathom, or Fireflies, or upload transcript exports so Corgtex can extract proposals, action items, and Brain context.",
       "assistantTitle": "Ask Corgtex for help",
       "assistantDescription": "The assistant can use workspace context and enabled tools while respecting the current plan and AI budget.",
+      "workTitle": "Start with one real task",
+      "workDescription": "You can get started on your own. No files, integrations or invitations required.",
+      "workStart": "Skip the tour and start work",
+      "workWait": "Opening Today…",
+      "workError": "We couldn’t save your choice. Try again or take the tour.",
       "setupTitle": "Set up your workspace",
       "setupDescription": "Add initial context before the workspace opens up, or start the tour first if you want to look around.",
       "setupReturnTitle": "Add your first workspace context",

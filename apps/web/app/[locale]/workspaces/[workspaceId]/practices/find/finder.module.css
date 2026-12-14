@@ -10,7 +10,7 @@
 }
 .root :is(p, h2, h3, dl, dd) { margin: 0; }
 .root svg { flex: none; }
-.root :is(button, input, a):focus-visible, .status:focus-visible {
+.root :is(button, input, a, output):focus-visible, .status:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 4px;
 }
@@ -96,6 +96,16 @@
 .kind, .signal { color: var(--accent); font-weight: 600; }
 .match dl { display: grid; gap: 8px; border-top: var(--edge); padding-top: 14px; }
 .match dl > div { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); }
+.spending form, .spending output { display: grid; gap: 10px; font-size: var(--text-sm); }
+.spending form { margin-top: 14px; }
+.spending label { font-weight: 600; }
+.spending .field { flex-basis: 130px; padding-right: 12px; }
+.spending output {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+.spending output a { color: var(--accent); text-underline-offset: 3px; }
 .end { border-top: var(--edge); padding-top: 6px; margin-bottom: -8px; }
 .end a { border: 0; padding: 0; text-decoration: none; }
 .notice { background: var(--accent-soft); padding: 16px; border-radius: var(--radius-md); }
@@ -108,7 +118,7 @@
   .match { gap: 12px; }
 }
 @media print {
-  .form, .pages, .notice button, .end a { display: none; }
+  .form, .pages, .notice button, .end a, .spending { display: none; }
   .root, .cards { display: block; }
   .match { break-inside: avoid; box-shadow: none; margin: 10px 0; }
 }

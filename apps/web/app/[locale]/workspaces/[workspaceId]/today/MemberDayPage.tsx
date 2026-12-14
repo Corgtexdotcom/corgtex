@@ -5,10 +5,11 @@ import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
 import { ProfileName } from "./ProfileName";
+import { StartWork } from "./StartWork";
 
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ page?: string; work?: string }>;
+  searchParams: Promise<{ page?: string; work?: string; start?: string }>;
 };
 
 export async function MemberDayPage({ params, searchParams }: DayProps, view: DayView) {
@@ -23,6 +24,10 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   try {
     const pages = dayPages(search.page, search.work);
     const day = await readMemberDay(actor, workspaceId, view, pages);
+    if (view === "today" && day.starter && search.start === "1") {
+      return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
+        {...day.starter} commitments={day.commitments} practices={day.practices} />;
+    }
     return <DayPanel key={day.revision} workspaceId={workspaceId} base={base} day={day} />;
   } catch (e) {
     if (e instanceof AppError && [400, 403, 404].includes(e.status)) notFound();
