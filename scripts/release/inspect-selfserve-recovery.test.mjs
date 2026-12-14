@@ -41,6 +41,28 @@ function fixture() {
 }
 
 describe("read-only Selfserve recovery inspection", () => {
+  it("uses the original host registry for inspection, readiness, preview and execution despite shared defaults", async () => {
+    const workflow = file => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
+    const inspect = workflow("inspect-selfserve-recovery").jobs.inspect.steps.at(-1);
+    const guided = workflow("guided-release");
+    expect(inspect.env.MANAGED_AZURE_ACR_NAME).toBe(target.acrName);
+    expect(guided.env).toMatchObject({
+      RELEASE_INPUT_DEPLOYMENT_ID: deploymentId, MANAGED_AZURE_ACR_NAME: target.acrName,
+      MANAGED_AZURE_ACR_RESOURCE_GROUP: "rg-corgtex-selfserve-staging-wus3",
+    });
+    for (const name of ["readiness", "preview", "execute"]) {
+      const job = guided.jobs[name];
+      for (const scope of [job, ...job.steps]) {
+        expect(scope.env?.MANAGED_AZURE_ACR_NAME).toBeUndefined();
+        expect(scope.env?.MANAGED_AZURE_ACR_RESOURCE_GROUP).toBeUndefined();
+      }
+    }
+    const f = fixture();
+    const settings = { ...env, MANAGED_AZURE_ACR_NAME: inspect.env.MANAGED_AZURE_ACR_NAME };
+    expect((await f.run(settings)).ok).toBe(true);
+    expect(f.requests[0].params.arguments.acrServer).toBe(target.acrServer);
+  });
+
   it("uses only status reads and binds each forward revision, image and original receipt across a renewed fence", async () => {
     const f = fixture();
     const report = await f.run();
@@ -62,8 +84,11 @@ describe("read-only Selfserve recovery inspection", () => {
 
   it("stops before Ops for unbound settings", async () => {
     const f = fixture();
-    for (const key of ["AZURE_SUBSCRIPTION_ID", "MANAGED_AZURE_ACR_NAME", "CONTROL_PLANE_URL"]) {
-      expect((await f.run({ ...env, [key]: "https://other.test" })).ok).toBe(false);
+    for (const [key, label] of [["AZURE_SUBSCRIPTION_ID", "subscription"], ["MANAGED_AZURE_ACR_NAME", "registry"], ["CONTROL_PLANE_URL", "Ops origin"]]) {
+      const report = await f.run({ ...env, [key]: "https://other.test" });
+      expect(report.ok).toBe(false);
+      expect(report.summary).toContain(label + " mismatch");
+      expect(report.summary).not.toContain("other.test");
     }
     expect(f.requests).toHaveLength(0);
   });
