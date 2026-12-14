@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
@@ -5,6 +6,7 @@ import { approved, fullCiRun, trustedRun } from "./guided-release.mjs";
 import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs";
 
 const repo = "Corgtexdotcom/corgtex";
+const read = name => parse(readFileSync(".github/workflows/" + name + ".yml", "utf8"));
 const sha = "a".repeat(40);
 const env = {
   GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_ACTOR: "puncar-dev",
@@ -51,8 +53,36 @@ describe("guided main-only release", () => {
     expect(await check(run, checks.slice(0, -1))).toBeNull();
   });
 
+  it("only offers protected fleet credentials by explicit choice after the readiness check", () => {
+    const { on, jobs } = read("guided-release");
+    expect(on.workflow_dispatch.inputs.credential_source).toMatchObject({
+      type: "choice", required: true, options: ["dedicated", "fleet"], default: "dedicated",
+    });
+    const check = jobs.source.steps.find(step => step.id === "check");
+    expect(check.env.CREDENTIAL_SOURCE).toBe("${{ inputs.credential_source }}");
+    // Stub checkout and CI evidence, then exercise the actual dispatch validation.
+    const run = source => spawnSync("bash", ["-ec", `git() { echo "$GITHUB_SHA"; }
+      node() { :; }
+      ${check.run}`], { env: { GITHUB_SHA: sha, CREDENTIAL_SOURCE: source } });
+    for (const source of ["dedicated", "fleet"]) expect(run(source).status).toBe(0);
+    for (const source of ["", "FLEET", "fleet-release-production", "other"]) expect(run(source).status).toBe(1);
+    expect(jobs.readiness.needs).toBe("source");
+    const settings = jobs["acceptance-settings"];
+    expect(settings.needs).toBe("readiness");
+    expect(settings.if).toBeUndefined();
+    expect(settings.environment).toBe("${{ inputs.credential_source == 'fleet' && 'fleet-release-production' || 'selfserve-release-validation' }}");
+    expect(jobs.images.if).toContain("needs.acceptance-settings.result == 'success'");
+    for (const job of [jobs.images, jobs.validation]) {
+      expect(job.secrets).toBeUndefined();
+      expect(job.with.use_fleet_credentials).toBe("${{ inputs.credential_source == 'fleet' }}");
+      const called = parse(readFileSync(job.uses, "utf8"));
+      expect(called.on.workflow_call.inputs.use_fleet_credentials).toEqual({ type: "boolean", required: true });
+      expect(called.on.workflow_dispatch?.inputs.use_fleet_credentials).toBeUndefined();
+    }
+    for (const job of [jobs.readiness, jobs.preview, jobs.execute]) expect(job.environment).toBe("managed-azure-release-production");
+  });
+
   it("uses one dispatch, one frozen inventory and an approval before the existing transaction", () => {
-    const read = name => parse(readFileSync(".github/workflows/" + name + ".yml", "utf8"));
     const workflow = read("guided-release");
     const { jobs } = workflow;
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);

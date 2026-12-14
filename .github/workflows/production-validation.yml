@@ -3,6 +3,9 @@ name: Production Validation
 on:
   workflow_call:
     inputs:
+      use_fleet_credentials:
+        required: true
+        type: boolean
       validation_target:
         type: string
         required: true
@@ -172,7 +175,8 @@ jobs:
     if: needs.validation-context.outputs.target == 'selfserve-validation' && needs.validation-context.outputs.enabled == 'true'
     # Playwright 1.60.0 supports Ubuntu 24.04; ubuntu-latest can select unsupported 26.04.
     runs-on: ubuntu-24.04
-    environment: ${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && 'selfserve-release-validation' || 'fleet-release-production' }}
+    # Manual validation always uses fleet. Only the guided dispatch can select dedicated credentials.
+    environment: ${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && !inputs.use_fleet_credentials && 'selfserve-release-validation' || 'fleet-release-production' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
