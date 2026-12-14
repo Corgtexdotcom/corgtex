@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ChevronDown } from "lucide-react";
 import { practiceActions, practiceOutcome, previewRule } from "../../packages/domain/src/practice-preview";
@@ -123,30 +123,42 @@ function Quote({ practice, send }: { practice: Practice; send: Send }) {
   const amount = state.amountCents;
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const price = useRef<HTMLInputElement>(null);
+  const renewal = useRef<HTMLInputElement>(null);
+
+  // The /try sandbox forbids form submissions. Keep both button and keyboard
+  // entry local to the exercise, including in the downloadable copy.
+  function submitQuote() {
+    if (!price.current || !renewal.current) return;
+    const value = price.current.value.trim().replace(",", ".");
+    const valid = /^\d+(?:\.\d{1,2})?$/.test(value);
+    setInvalid(!valid);
+    if (valid) send("Ari", { kind: "QUOTE", recurring: renewal.current.checked,
+      amountCents: Math.round(Number(value) * 100), evidence: "Supplier estimate for a one-month trial." });
+  }
+
   if (amount === undefined || editing) return <Decision who="Ari"
     title={editing ? "What’s the new quote?" : "Can we try a scheduling tool?"}
     note={editing ? "Changing the quote means asking Bee for fresh advice." :
       "You can spend up to €300 on a one-month trial after asking Bee for advice. The budget covers one payment."}>
-    <form className="quote" onSubmit={e => {
-      e.preventDefault();
-      const data = new FormData(e.currentTarget);
-      const value = String(data.get("amount")).trim().replace(",", ".");
-      const valid = /^\d+(?:\.\d{1,2})?$/.test(value);
-      setInvalid(!valid);
-      if (valid) send("Ari", { kind: "QUOTE", recurring: data.has("renewal"), amountCents: Math.round(Number(value) * 100),
-        evidence: "Supplier estimate for a one-month trial." });
-    }}>
+    <div className="quote" role="group" aria-label="Supplier quote">
       <div className="fields">
         <label>One-time quote (€)
-          <input name="amount" type="text" inputMode="decimal" maxLength={10}
+          <input ref={price} name="amount" type="text" inputMode="decimal" maxLength={10}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submitQuote();
+              }
+            }}
             defaultValue={amount === undefined ? "270" : String(amount / 100)} onChange={() => setInvalid(false)}/>
         </label>
-        <label className="check"><input name="renewal" type="checkbox"/>Renews automatically</label>
+        <label className="check"><input ref={renewal} name="renewal" type="checkbox"/>Renews automatically</label>
       </div>
       {invalid && <p role="alert">Enter an amount with up to two decimal places.</p>}
-      <button type="submit" className="primary">Submit quote</button>
-      {editing && <button type="button" onClick={() => { setEditing(false); focusDecision(); }}>Cancel</button>}
-    </form>
+      <button type="button" className="primary" onClick={submitQuote}>Submit quote</button>
+      {editing && <button type="button" onClick={() => { setInvalid(false); setEditing(false); focusDecision(); }}>Cancel</button>}
+    </div>
   </Decision>;
   const change = <button onClick={() => { setEditing(true); focusDecision(); }}>Change quote</button>;
   if (!state.advice.Bee) return <Decision who="Bee" title="What should Ari check?"

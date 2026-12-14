@@ -145,10 +145,38 @@ try {
   await page.locator('article[data-case-slug="team-calendar"]').waitFor();
   await page.goBack();
   await page.locator('article[data-case-slug="repair-desk"] [data-state="ACTIVE"]').waitFor();
+  await page.goForward();
+  // Exercise the whole sequence under /try's response sandbox, including
+  // both ways of entering a quote. The hosted page cannot submit forms.
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const quote = page.getByLabel("One-time quote (€)");
+  await click("Submit quote");
+  await click("Give advice");
+  await click("Change quote");
+  await quote.fill("301");
+  await quote.press("Enter");
+  await page.getByRole("alert").waitFor();
+  await quote.fill("295");
+  await quote.press("Enter");
+  await click("Give advice");
+  await click("Approve €295");
+  await click("Next · Collection hours");
+  await click("Offer 17:00–18:30 UTC");
+  await click("Consent as Bee");
+  await click("Consent as Eli");
+  await click("Start trial");
+  await click("Jump to expiry");
+  await click("Next · Tool library");
+  await click("Record rejection");
+  await click("Next · Friday review");
+  await click("Suggest noon");
+  await click("Accept");
+  await click("View team handoff");
+  assert.match(await page.locator("[data-week]").innerText(), /€295/);
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, [active + "/try", active + "/try"]);
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
-  console.log("Five direct links, a claim, next case, history and reset passed. No extra requests, cookies or application storage.");
+  console.log("All five hosted cases, direct links, quote buttons and Enter, history, reset and final handoff passed. No extra requests, cookies or application storage.");
   await context.close();
 } finally {
   await browser.close();
