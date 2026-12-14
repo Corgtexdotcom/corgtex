@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } from "lucide-react";
 import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
-import type { PracticeBoard, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
+import type { PracticeBoard, PracticeMethod, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
 import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
 import { NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
 import { choices, rules } from "./practice-input";
@@ -15,7 +15,7 @@ import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./practices.module.css";
 
 const icons = { SHIFT: CalendarClock, ADVICE: MessagesSquare, CONSENT: CheckCheck, BALLOT: Vote };
-type Panel = { workspaceId: string; board: PracticeBoard; focused: boolean };
+type Panel = { workspaceId: string; board: PracticeBoard; focused: boolean; preset?: PracticeMethod };
 type Lookup = { person: (id: string) => string; date: (at: string) => string; cost: (amount?: number) => string };
 type Tool = "print" | "txt" | "json";
 
@@ -232,7 +232,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
   );
 }
 
-export function PracticePanel({ board, workspaceId, focused }: Panel) {
+export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
   const t = useTranslations("practices");
   const locale = useLocale();
   const router = useRouter();
@@ -328,7 +328,7 @@ export function PracticePanel({ board, workspaceId, focused }: Panel) {
         {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
         <span className={styles.printNote}> {t("printNote")}</span>
       </p>
-      {board.isAdmin && !focused && <NewPractice board={board} workspaceId={workspaceId} />}
+      {board.isAdmin && !focused && <NewPractice board={board} workspaceId={workspaceId} preset={preset} />}
       {board.items.length === 0 && (board.page > 1
         ? <p className="muted">{t("last")}</p>
         : <WorkspaceEmptyState title={t("empty")} description={t("emptyDetail")} />)}

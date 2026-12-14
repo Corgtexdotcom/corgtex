@@ -29,7 +29,21 @@ npm run prisma:migrate:deploy
 WEB_PID=$!
 ```
 
+## Start with a single member
+
+Once the server reports ready, run the following command against the local app.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-start.ts --built
+```
+
+For a production build, replace the development server command above with `(cd apps/web && env -u DATABASE_URL ../../node_modules/.bin/next build && exec node ../../node_modules/.bin/next start --hostname 127.0.0.1 --port 3174) &` before setting `WEB_PID`. Keep the same flags and database for the running server.
+
+The check starts with an authenticated founder in a new fictional workspace. It skips the tour, publishes one shared task and checks the owner, notes and deadline. It activates a fictional colleague without sending an invitation. The colleague opens Team on a 320-pixel Spanish screen. The founder opens a shift and a spending decision. In a separate workspace a member compares two proposed prices against one record. The browser checks that the comparison sends only the original search and page to the server. Screenshots go to `.artifacts/first-week/`. Timings measure the script on this machine. Signup and human completion time are outside this check.
+
 ## Check six organizations
+
+For changes across a quarter, including a departure, a new volunteer and an overdue task, see [Rehearse 90 days of work](practices-quarter.md).
 
 With the test database migrated and all three feature flags enabled, run the following command. It does not require a web server, browser or worker.
 

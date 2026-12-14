@@ -332,6 +332,7 @@ export default async function WorkspaceLayout({
       {showSelfServeOnboarding && (
         <Suspense fallback={null}>
           <OnboardingTourAfterKnowledge
+            workFirst={Boolean(memberHome && !showPlatformAdmin)}
             workspaceId={workspaceId}
             tourKey={SELF_SERVE_WORKSPACE_TOUR_KEY}
             tourVersion={SELF_SERVE_WORKSPACE_TOUR_VERSION}

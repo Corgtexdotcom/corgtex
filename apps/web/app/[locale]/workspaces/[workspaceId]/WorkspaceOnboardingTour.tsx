@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { driver } from "driver.js";
 import "driver.js/dist/driver.css";
 import "../../../demo-tour-theme.css";
@@ -43,6 +43,7 @@ function parseApiError(value: unknown, fallback: string) {
 }
 
 export function WorkspaceOnboardingTour({
+  workFirst,
   workspaceId,
   tourKey,
   tourVersion,
@@ -55,6 +56,7 @@ export function WorkspaceOnboardingTour({
   connectorUrl,
   origin,
 }: {
+  workFirst?: boolean;
   workspaceId: string;
   tourKey: string;
   tourVersion: string;
@@ -79,6 +81,9 @@ export function WorkspaceOnboardingTour({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const t = useTranslations("onboarding.tour");
+  const locale = useLocale();
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState(false);
   const driverRef = useRef<ReturnType<typeof driver> | null>(null);
   const targetStepIndexRef = useRef<number | null>(null);
   const autoStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -248,6 +253,25 @@ export function WorkspaceOnboardingTour({
     driverRef.current?.drive(0);
   }, [router, workspaceId]);
 
+  async function startWork() {
+    if (starting) return;
+    setStarting(true);
+    setStartError(false);
+    try {
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/onboarding`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tourKey, tourVersion }), redirect: "error", signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error("Could not finish setup");
+      completedRef.current = true;
+      setCompleted(true);
+      window.location.assign(`/${locale}/workspaces/${encodeURIComponent(workspaceId)}/today?start=1`);
+    } catch {
+      setStartError(true);
+      setStarting(false);
+    }
+  }
+
   const finishTour = useCallback((driverObj: ReturnType<typeof driver>) => {
     driverObj.destroy();
     void markCompleted().finally(() => {
@@ -351,7 +375,7 @@ export function WorkspaceOnboardingTour({
   }, [router, t]);
 
   const handleSetupClose = useCallback(() => {
-    if (!setupMode) return;
+    if (!setupMode || starting) return;
 
     if (setupMode === "setup") {
       startTour();
@@ -360,7 +384,7 @@ export function WorkspaceOnboardingTour({
 
     setSetupMode(null);
     router.refresh();
-  }, [router, setupMode, startTour]);
+  }, [router, setupMode, startTour, starting]);
 
   useEffect(() => {
     completedRef.current = completed;
@@ -423,13 +447,23 @@ export function WorkspaceOnboardingTour({
       title={setupMode === "setupReturn" ? t("setupReturnTitle") : t("setupTitle")}
     >
       <div className="onboarding-setup stack">
+        {workFirst && !openGoogleDrivePicker && (
+          <section className="onboarding-setup-panel stack" data-work-first>
+            <h3>{t("workTitle")}</h3>
+            <p className="nr-item-meta">{t("workDescription")}</p>
+            <div><button type="button" onClick={startWork} disabled={starting}>
+              {t(starting ? "workWait" : "workStart")}
+            </button></div>
+            {startError && <p role="alert" className="form-message form-message-error">{t("workError")}</p>}
+          </section>
+        )}
         <p className="demo-tour-briefing-copy">
           {setupMode === "setupReturn" ? t("setupReturnDescription") : t("setupDescription")}
         </p>
 
         {setupMessage && <p className="form-message form-message-success">{setupMessage}</p>}
 
-        <div className="onboarding-setup-grid">
+        <div className="onboarding-setup-grid" inert={starting}>
           <SourceIntakePanel
             workspaceId={workspaceId}
             uploadDefaultSource="onboarding-upload"
@@ -475,7 +509,7 @@ export function WorkspaceOnboardingTour({
           </section>
         </div>
 
-        <div className="demo-tour-briefing-actions onboarding-setup-actions">
+        <div className="demo-tour-briefing-actions onboarding-setup-actions" inert={starting}>
           <button type="button" className="secondary" onClick={startTour}>
             {t("setupSkipTour")}
           </button>

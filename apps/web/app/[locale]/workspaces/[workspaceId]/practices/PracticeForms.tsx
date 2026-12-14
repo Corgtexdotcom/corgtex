@@ -115,14 +115,15 @@ function Participants({ members, method, lead }: { members: PracticeBoard["membe
   );
 }
 
-export function NewPractice({ workspaceId, board }: { workspaceId: string; board: PracticeBoard }) {
+export function NewPractice({ workspaceId, board, preset }: { workspaceId: string; board: PracticeBoard; preset?: PracticeMethod }) {
   const t = useTranslations("practices");
-  const [method, setMethod] = useState<PracticeMethod>("SHIFT");
+  const [method, setMethod] = useState<PracticeMethod>(preset ?? "SHIFT");
+  const [expanded, setExpanded] = useState(Boolean(preset));
   const [lead, setLead] = useState("");
   const [rule, setRule] = useState<PracticeRule>("ALL_RESPOND");
 
   return (
-    <details className={styles.new}>
+    <details className={styles.new} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary data-new-practice="true">{t("new")}</summary>
       <PracticeForm workspaceId={workspaceId} kind="OPEN">
         <p className={styles.notice}>{t("openHint")}</p>
@@ -146,8 +147,8 @@ export function NewPractice({ workspaceId, board }: { workspaceId: string; board
           </>
         )}
         {method === "ADVICE" && <label>{t("ceilingEUR")}<input name="ceiling" inputMode="decimal" required /></label>}
-        <label>{t("name")}<input name="title" maxLength={160} required /></label>
-        <label>{t("terms")}<textarea name="terms" maxLength={2000} required /></label>
+        <label>{t("name")}<input name="title" maxLength={160} placeholder={preset ? t(`starter.${method}.title`) : undefined} required /></label>
+        <label>{t("terms")}<textarea name="terms" maxLength={2000} placeholder={preset ? t(`starter.${method}.terms`) : undefined} required /></label>
         <label>{t("source")}<textarea name="source" maxLength={2000} required /></label>
         <label>{t("fallback")}<textarea name="fallback" maxLength={2000} required /></label>
         <label>{t("lead")}

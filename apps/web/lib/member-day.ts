@@ -43,7 +43,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
   const brief = await getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options);
   if (brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
-    || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
+    || brief.hasPeer !== initial.hasPeer || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
     throw new AppError(409, "SOURCE_CHANGED", "The handoff changed during the read.");
   }
   const tasks = work.items.map(action => {
@@ -58,8 +58,11 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     };
   });
   const rows = brief.items;
+  const starter = view === "today" && actor.user.globalRole !== "OPERATOR"
+    ? { memberId: membership.id, admin: membership.role === "ADMIN", hasPeer: Boolean(brief.hasPeer) }
+    : undefined;
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
-    workMore: pages.work * workPageSize < work.total, practices, commitments };
+    workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }) };
   // Check both independently read inventories on focus and before printing.
   // Nothing from either is serialized in the verification response.
   const revision = createHash("sha256").update(JSON.stringify([workspaceId, brief.memberId, data])).digest("hex");

@@ -58,6 +58,21 @@ describe("member day paging", () => {
 });
 
 describe("member day combined reads", () => {
+  it("only offers a start path to a human on Today, using the current roster and role", async () => {
+    mocks.membership.mockResolvedValue({ id: "member", role: "ADMIN" });
+    mocks.brief.mockResolvedValue({ ...brief, hasPeer: true, items: [], total: 0 });
+    expect((await read()).starter).toEqual({ memberId: "member", admin: true, hasPeer: true });
+    expect((await readMemberDay(actor, "studio", "team", first)).starter).toBeUndefined();
+    expect((await readMemberDay({ ...actor, user: { ...actor.user, globalRole: "OPERATOR" } },
+      "studio", "today", first)).starter).toBeUndefined();
+  });
+
+  it("does not suggest a shared workflow when the last peer leaves during the read", async () => {
+    mocks.brief.mockResolvedValueOnce({ ...brief, hasPeer: true }).mockResolvedValue({ ...brief, hasPeer: false });
+    await expect(read()).rejects.toMatchObject(changed);
+    expect((await read()).starter).toEqual({ memberId: "member", admin: false, hasPeer: false });
+  });
+
   it("denies disabled, support, operator and non-member requests before loading any work", async () => {
     vi.stubEnv("CORGTEX_MEMBER_HOME", undefined);
     await expect(read()).rejects.toMatchObject({ status: 404 });
