@@ -119,9 +119,40 @@ async function main() {
       await page.locator("button[data-submit-task]").click();
       await page.locator('[data-focus-notice="' + intent + '"]').waitFor();
     }
-    async function move(page: Page, placement: string) {
-      await page.locator("button[data-organize]").click();
-      await page.locator('button[data-move="' + placement + '"]').click();
+    async function checkActions(page: Page, placement = "NORMAL") {
+      const toolbar = page.locator('[data-queue-actions][role="group"]');
+      const buttons = toolbar.locator("button[data-move]");
+      const active = placement !== "REMIND" && placement !== "BACKLOG";
+      assert.ok(await toolbar.isVisible());
+      assert.equal(await page.locator("[data-organize]").count(), 0);
+      const expected = [
+        ...(active ? ["skip"] : []),
+        placement === "REMIND" ? "NORMAL" : "REMIND",
+        placement === "BACKLOG" ? "NORMAL" : "BACKLOG",
+        placement === "PRIORITY" ? "NORMAL" : "PRIORITY",
+      ];
+      assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(el => el.getAttribute("data-move"))), expected);
+      const labels = new Set<string>();
+      for (const button of await buttons.all()) {
+        assert.equal(await button.getAttribute("type"), "button");
+        const label = await button.getAttribute("aria-label");
+        assert.ok(label?.trim());
+        assert.equal(await button.getAttribute("title"), label);
+        labels.add(label!);
+        assert.equal((await button.innerText()).trim(), "");
+        assert.ok(await button.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const title = el.closest("article")!.querySelector("h1")!.getBoundingClientRect();
+          return box.width >= 44 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth && box.bottom <= title.top;
+        }), "Queue icons must fit above the title with a full touch target");
+      }
+      assert.equal(labels.size, expected.length);
+      assert.equal(await toolbar.locator("[aria-pressed]").getAttribute("aria-pressed"), String(placement === "PRIORITY"));
+    }
+    async function move(page: Page, placement: string, key?: "Space" | "Enter") {
+      const button = page.locator('[data-queue-actions] button[data-move="' + placement + '"]');
+      if (key) await button.press(key);
+      else await button.click();
       await page.locator('[data-focus-notice="' + placement + '"]').waitFor();
     }
     const action = () => prisma.action.findUniqueOrThrow({ where: { id: first.id } });
@@ -135,6 +166,7 @@ async function main() {
     assert.equal(await card.locator("h1").innerText(), first.title);
     assert.equal(await card.locator("[data-suggest]").count(), 0, "Fake provider must not offer AI");
     assert.equal(await intent(card), "question");
+    await checkActions(desktop);
     await checkReplies(desktop);
     assert.ok(await answer(desktop, "question").isChecked());
     assert.doesNotMatch(await card.innerText(), /Recommended/);
@@ -170,6 +202,7 @@ async function main() {
     assert.equal(await message(desktop).inputValue(), question);
     await desktop.setViewportSize({ width: 320, height: 640 });
     await checkReplies(desktop);
+    await checkActions(desktop);
     await capture(desktop, "02-question-phone");
     await desktop.setViewportSize({ width: 1280, height: 860 });
     assert.deepEqual(await discussion(), []);
@@ -209,13 +242,16 @@ async function main() {
     });
     let finishSuggestion!: () => void;
     const delayed = new Promise<void>(resolve => { finishSuggestion = resolve; });
+    let finishMoveSuggestion!: () => void;
+    const delayedMove = new Promise<void>(resolve => { finishMoveSuggestion = resolve; });
     await desktop.route(endpoint + "/suggest", async route => {
       requests.push({ method: route.request().method(), body: route.request().postDataJSON() });
       if (requests.length === 3) await delayed;
+      if (requests.length === 4) await delayedMove;
       return requests.length === 2 ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: suggestion });
     });
     await desktop.route(taskUrl(third.id) + "/suggest", route => route.fulfill({ json: plan }));
-    await move(desktop, "skip");
+    await move(desktop, "skip", "Space");
     const next = task(desktop, second.id);
     await next.waitFor();
     assert.equal(await prisma.actionFocus.count({ where: { workspaceId } }), 0);
@@ -292,16 +328,51 @@ async function main() {
     await next.waitFor();
     assert.equal(await message(desktop).inputValue(), privateDraft, "Restore this task's draft after a skip");
     assert.deepEqual(await discussion(second.id), [], "Preview, editing and skipping must not post a reply");
-    await move(desktop, "PRIORITY");
+    const movePending = desktop.waitForRequest(endpoint + "/suggest");
+    const moveAborted = desktop.waitForEvent("requestfailed", request => request.url() === endpoint + "/suggest");
+    await next.locator("[data-suggest]").click();
+    await movePending;
+    await move(desktop, "PRIORITY", "Enter");
+    await moveAborted;
+    finishMoveSuggestion();
+    await checkActions(desktop, "PRIORITY");
+    assert.equal(await message(desktop).inputValue(), privateDraft);
+    assert.deepEqual(await discussion(second.id), []);
     // A fresh signed-in browser must see personal ordering, but the same shared deadlines.
     const phone = await open("es", 320, "actions");
     await task(phone, second.id).waitFor();
+    await checkActions(phone, "PRIORITY");
     assert.equal(await phone.locator("[data-replies]").count(), 0);
     await capture(phone, "03-priority-es");
     await phone.locator("[data-open-reply]").click();
     await checkReplies(phone);
     await capture(phone, "03-replies-es");
+    const pendingReply = "Comprobaré el enlace con el cliente.";
+    await message(phone).fill(pendingReply);
     await move(phone, "NORMAL");
+    await checkActions(phone);
+    // A reminder is available even when the primary action is a team reply.
+    await move(phone, "REMIND");
+    await task(phone, first.id).waitFor();
+    await phone.locator("button[data-queue]").click();
+    const pick = (id: string, placement: string) => phone.locator('button[data-pick="' + id + '"][data-placement="' + placement + '"]');
+    await pick(second.id, "REMIND").click();
+    await task(phone, second.id).waitFor();
+    await checkActions(phone, "REMIND");
+    assert.equal(await message(phone).inputValue(), pendingReply);
+    assert.deepEqual(await discussion(second.id), []);
+    // Once it comes back, the bell can snooze it again or the reminder can be dismissed.
+    const matured = await prisma.actionFocus.updateMany({
+      where: { workspaceId, memberId, actionId: second.id, placement: "REMIND" },
+      data: { remindAt: new Date(Date.now() - 1000) },
+    });
+    assert.equal(matured.count, 1);
+    await phone.reload();
+    await task(phone, second.id).waitFor();
+    await checkActions(phone);
+    await phone.locator("[data-dismiss-reminder]").click();
+    await phone.locator('[data-focus-notice="NORMAL"]').waitFor();
+    assert.equal(await phone.locator("[data-dismiss-reminder]").count(), 0);
     await phone.reload();
     await task(phone, first.id).waitFor();
     assert.equal(await intent(task(phone, first.id)), "wait");
@@ -316,7 +387,6 @@ async function main() {
     await phone.reload();
     await task(phone, third.id).waitFor();
     await phone.locator("button[data-queue]").click();
-    const pick = (id: string, placement: string) => phone.locator('button[data-pick="' + id + '"][data-placement="' + placement + '"]');
     await pick(first.id, "REMIND").waitFor();
     await pick(second.id, "BACKLOG").waitFor();
     const leftEdges = await phone.locator("[data-pick] strong").evaluateAll(items =>
@@ -325,14 +395,13 @@ async function main() {
     await capture(phone, "04-queue-es");
     await pick(second.id, "BACKLOG").click();
     await task(phone, second.id).waitFor();
+    await checkActions(phone, "BACKLOG");
     await move(phone, "NORMAL");
     await phone.locator("button[data-queue]").click();
     await pick(first.id, "REMIND").click();
     await task(phone, first.id).waitFor();
-    await phone.locator("button[data-organize]").click();
-    assert.equal(await phone.locator('button[data-move="skip"]').count(), 0);
-    await phone.locator('button[data-move="NORMAL"]').click();
-    await phone.locator('[data-focus-notice="NORMAL"]').waitFor();
+    await checkActions(phone, "REMIND");
+    await move(phone, "NORMAL");
     assert.equal(await prisma.actionFocus.count({ where: { workspaceId } }), 0);
     for (const original of [first, second, third]) {
       const saved = await prisma.action.findUniqueOrThrow({ where: { id: original.id } });
@@ -394,6 +463,7 @@ async function main() {
     await phone.locator("[data-task-focus] [role=alert]").waitFor();
     assert.ok(await phone.locator("[data-queue]").isDisabled());
     assert.ok(await phone.locator("[data-submit-task]").isDisabled());
+    assert.equal(await phone.locator("[data-queue-actions] button:enabled").count(), 0);
     assert.deepEqual((await discussion(second.id)).map(entry => entry.bodyMd), ["I tested the web form."]);
 
     // New tasks arrive in due-date order. Use the same session and the real
@@ -488,7 +558,7 @@ async function main() {
     assert.equal(await choice(desktop, "note").count(), 0, "A saved note must not be offered again");
     assert.equal(aiCalls.length, callsBefore, "Local preparations must not send discussion or checklist content to AI");
     assert.deepEqual(errors, []);
-    console.log("Two sessions, private queue, draft recovery, simulated AI, checklist progress, stale replies and completion passed.");
+    console.log("Two sessions, direct queue actions, draft recovery, simulated AI, checklist progress, stale replies and completion passed.");
   } finally {
     await browser.close().catch(() => undefined);
     await prisma.$transaction([

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
+import { QueueActions } from "@/components/QueueActions";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, orderTasks, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
@@ -11,30 +12,9 @@ import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
-type Panel = "card" | "organize" | "queue";
+type Panel = "card" | "queue";
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof orderTasks>; current: { item: FocusItem; detail: FocusDetail } | null };
-
-function Organize({ item, t, canOrganize, active, move, close }: {
-  item: FocusItem; t: FocusCopy; canOrganize: boolean; active: boolean; move: (action: Move) => void; close: () => void;
-}) {
-  const option = (action: Move, text: string, description: string) =>
-    <button type="button" data-move={action} className={styles.choice} onClick={() => move(action)}>
-      <strong>{text}</strong><span>{description}</span>
-    </button>;
-  return <div className={styles.options}>
-    <p className={styles.meta}>{t.personal}</p>
-    {canOrganize && item.placement !== "NORMAL" &&
-      option("NORMAL", item.placement === "PRIORITY" ? t.remove : t.restore, t.normalNote)}
-    {active && option("skip", t.skip, t.skipNote)}
-    {canOrganize && <>
-      {option("REMIND", t.remind, t.remindNote)}
-      {item.placement !== "PRIORITY" && option("PRIORITY", t.priority, t.priorityNote)}
-      {item.placement !== "BACKLOG" && option("BACKLOG", t.backlog, t.backlogNote)}
-    </>}
-    <button type="button" className={styles.link} onClick={close}>{t.cancel}</button>
-  </div>;
-}
 
 function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   const body = detail.body?.trim();
@@ -219,7 +199,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     setNotice(undefined);
     setError(undefined);
     requestAnimationFrame(() => {
-      const target = viewport.current?.querySelector<HTMLElement>("[data-replies] input:checked, [data-move], [data-pick], [data-organize]");
+      const target = viewport.current?.querySelector<HTMLElement>("[data-pick], [data-focus-task] h1");
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "nearest" });
     });
@@ -233,10 +213,9 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
   const count = snapshot?.queue.items.length ?? 0;
   const item = current?.item;
   const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
-  const close = () => show("card");
-  const organize = <button type="button" className={styles.link} data-organize onClick={() => show("organize")}>
-    {t.later} <ChevronDown size={16} aria-hidden/>
-  </button>;
+  const due = item?.due;
+  const overdue = due && snapshot && due.slice(0, 10) < snapshot.queue.now.slice(0, 10);
+  const dueLabel = due ? (overdue ? t.late : t.due) + " " + date(due) : "";
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
       <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>
@@ -268,34 +247,41 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
             </button>)}
           </section>)}
       </div> : item && current && hold ? <article key={item.id + "-" + item.version} data-focus-task={item.id}>
-        <div className={styles.info}>
-          <span>{item.status === "OPEN" ? t.open : t.progress}</span>
-          {hold !== "NORMAL" && <span>{t.groups[hold]}</span>}
-          {item.due && <time dateTime={item.due}>
-            {item.due.slice(0, 10) < snapshot.queue.now.slice(0, 10) ? t.late : t.due} {date(item.due)}
-          </time>}
+        <div className={styles.toolbar}>
+          <div className={styles.info}>
+            <span>{item.status === "OPEN" ? t.open : t.progress}</span>
+            {hold !== "NORMAL" && hold !== "PRIORITY" && <span>{t.groups[hold]}</span>}
+            {due && <time dateTime={due} title={dueLabel} aria-label={dueLabel}>
+              <span className={styles.longDate}>{dueLabel}</span>
+              <span className={styles.shortDate} aria-hidden>
+                {overdue && t.late + " "}
+                {new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(due))}
+              </span>
+            </time>}
+          </div>
+          <QueueActions labels={t} placement={item.placement} canOrganize={snapshot.queue.canOrganize}
+            active={hold !== "REMIND" && hold !== "BACKLOG"} onMove={move}/>
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
         {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
-        {panel === "organize" ? <Organize item={item} t={t} canOrganize={snapshot.queue.canOrganize}
-          active={hold !== "REMIND" && hold !== "BACKLOG"} move={move} close={close}/> : <>
-          <TaskNotes detail={current.detail} t={t}/>
-          {current.detail.canEdit || current.detail.canDiscuss ?
-            <FocusComposer key={revision(item) + current.detail.discussionRevision + String(current.detail.canSuggest)}
-              item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
-              remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
-                && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
-                () => move("REMIND") : undefined}
-              draft={drafts[revision(item)] ?? {}} save={save} invalidate={invalidate}
-              change={draft => {
-                setNotice(undefined);
-                setDrafts(previous => ({ ...previous, [revision(item)]: draft }));
-              }}>
-              {organize}
-            </FocusComposer> : organize}
-        </>}
+        <TaskNotes detail={current.detail} t={t}/>
+        {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
+        {(current.detail.canEdit || current.detail.canDiscuss) &&
+          <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.canSuggest, busy].join("/")}
+            item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
+            remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
+              && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
+              () => move("REMIND") : undefined}
+            draft={drafts[revision(item)] ?? {}} save={save} invalidate={invalidate}
+            change={draft => {
+              setNotice(undefined);
+              setDrafts(previous => ({ ...previous, [revision(item)]: draft }));
+            }}/>}
         <footer>
-          <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>
+          {hold === "RETURNED" && snapshot.queue.canOrganize ?
+            <button type="button" className={styles.link} data-dismiss-reminder onClick={() => move("NORMAL")}>
+              {t.dismissReminder}
+            </button> : <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>}
           <a href={base + "/actions/" + encodeURIComponent(item.id)}>
             {current.detail.checklist.total > 0 && t.checklist + " " + current.detail.checklist.done + "/" + current.detail.checklist.total + " · "}
             {t.view} <ChevronRight size={15} aria-hidden/>

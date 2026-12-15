@@ -43,6 +43,7 @@ jobs:
           tags: ${{ steps.image.outputs.site }}
           build-args: |
             CORGTEX_RELEASE_GIT_SHA=${{ github.sha }}
+            CORGTEX_TRY=1
             NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL || 'https://corgtex.com' }}
             NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL || 'https://selfserve.corgtex.com' }}
             NEXT_PUBLIC_DEMO_URL=${{ vars.NEXT_PUBLIC_DEMO_URL || 'https://selfserve.corgtex.com/demo' }}

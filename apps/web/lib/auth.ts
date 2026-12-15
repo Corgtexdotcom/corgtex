@@ -10,6 +10,7 @@ import { AppError } from "@corgtex/domain";
 import { getWorkspaceSupportGrant, requireWorkspaceMembership } from "@corgtex/domain";
 import { isWorkspaceAuthorizedProviderRoute, requireSupportRequestAccess, workspaceIdFromPath } from "./support-request-access";
 import { requireAgentRouteCapability } from "./agent-route-capabilities";
+import { sessionCookieAttributes } from "./session-cookie";
 
 const SESSION_UNAVAILABLE_REDIRECT = "/login?error=session-unavailable";
 const SESSION_RESOLUTION_TIMEOUT_MS = 15_000;
@@ -194,13 +195,7 @@ export async function requirePageActor() {
 
 export async function setSessionCookie(token: string, expiresAt: Date) {
   const cookieStore = await cookies();
-  cookieStore.set(sessionCookieName(), token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    expires: expiresAt,
-  });
+  cookieStore.set({ ...sessionCookieAttributes(), value: token, expires: expiresAt });
 }
 
 export async function logoutAction() {
@@ -211,6 +206,6 @@ export async function logoutAction() {
   if (token) {
     await clearSession(token);
   }
-  cookieStore.delete(sessionCookieName());
+  cookieStore.delete(sessionCookieAttributes());
   redirect("/login");
 }

@@ -41,6 +41,16 @@ For a production build, replace the development server command above with `(cd a
 
 The check starts with an authenticated founder in a new fictional workspace. It skips the tour, publishes one shared task and checks the owner, notes and deadline. It activates a fictional colleague without sending an invitation. The colleague opens Team on a 320-pixel Spanish screen. The founder opens a shift and a spending decision. In a separate workspace a member compares two proposed prices against one record. The browser checks that the comparison sends only the original search and page to the server. Screenshots go to `.artifacts/first-week/`. Timings measure the script on this machine. Signup and human completion time are outside this check.
 
+## Check login and logout
+
+Run this against the local production build with the test settings above. The app and `APP_URL` must use the same loopback port, either 3174 or 3175.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/login-focus-local-smoke.ts
+```
+
+Chromium submits a wrong password and then signs in through the actual form, using fresh fictional accounts on an English desktop and a Spanish phone. It reloads the workspace, opens Focus from Today and Actions, exercises the queue icons and checks that signing out blocks a protected link. After another login, it signs out through the API. Both exits must remove the browser cookie and revoke the server session. Screenshots go to `.artifacts/release-auth/`.
+
 ## Work through assigned tasks
 
 With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. A task without instructions opens with two editable replies. Select a question or a call proposal, or type directly into **Other**. Confirm to post just the selected reply to the team discussion. A call proposal leaves scheduling to the participants. If the card opens on a checklist step, reminder or task note, **Reply** opens the same choices. **More task actions** (the three dots) includes editing and completion.
@@ -53,7 +63,7 @@ On tasks with a checklist, **Check off step** marks only the next visible item. 
 
 On eligible tasks **Prepare next step** asks the configured model for one missing detail or a concrete instruction from the saved title and notes. This uses the workspace's model budget. The suggestion shows its source and provides an editable question or proposed update. **Dismiss** restores your original wording. Only **Post question** or **Post update** shares it. Focus handles checklist and discussion context locally. It keeps both out of model requests. The local fake model keeps the option hidden. The browser test simulates availability and the model selection.
 
-**Organize** changes your personal order. Skip lasts for this pass. Priorities, 48-hour reminders and backlog choices follow you across devices. Reminders return in Focus without email or push notifications. Open **Queue** to recover a task early. Changes to the underlying task or membership invalidate the saved position so updated work can resurface. Team deadlines and shared priorities stay unchanged.
+The icons above the task title change only your queue. Skip lasts for this pass. The clock brings the task back to Focus in 48 hours, without sending email or push notifications. The archive box moves it to your backlog. The star toggles priority. Reminders, backlog choices and priorities follow you across devices. Open **Queue** to restore a task early with its clock or archive icon. Changes to the task or membership can reset your saved position. Team deadlines stay unchanged.
 
 Run this check against the production build of the local test app. Omit `--built` for the development server.
 
@@ -143,7 +153,7 @@ NODE_ENV=test node_modules/.bin/tsx scripts/practices-demo.ts --built --member-d
 
 Drop `--measure` to skip timings. Omit `--built` on a development server. This walkthrough opens a private proposal by keyboard, checks access as two outsiders to the conversation and accepts the counteroffer. It verifies that an older Team page refuses to print until refreshed. On a phone, a volunteer passes and then reconsiders. Another member verifies coverage. Finally the script checks that the application rejects a stale download and exports a single authorized record in English JSON and Spanish text. Screen captures, two PDFs, both exports and optional timings go to `.artifacts/member-day`. Timing waits for both open Actions and the blocked ballot on a hydrated page plus one animation frame.
 
-The server flag `CORGTEX_MEMBER_HOME=1` enables Today and Team for eligible members who can read Actions. Restart with it unset to restore the original navigation. The existing Actions page, work records and direct links to enabled practices and commitments remain available. Team is specific to the viewer's permissions. Print only for an appropriate audience. A printout shows the current page and can go stale. Private negotiations are excluded from Team. Downloaded records may contain sensitive free text and no longer have live access controls.
+The server flag `CORGTEX_MEMBER_HOME=1` enables Today and Team for eligible members who can read Actions. The Azure Selfserve web app defaults to `CORGTEX_MEMBER_HOME=1` and `CORGTEX_COMMITMENTS=1` when its container name and configured origin both match production. Other deployments remain opt-in. Set the respective switch to `0` and restart to turn a feature off. The existing Actions page, work records and direct links to enabled practices and commitments remain available. Team is specific to the viewer's permissions. Print only for an appropriate audience. A printout shows the current page and can go stale. Private negotiations are excluded from Team. Downloaded records may contain sensitive free text and no longer have live access controls.
 
 Use **Print handoff** on Team or an individual practice. The button rechecks access and the latest revision before showing the print dialog. Opening the browser's print dialog directly gives instructions only. Both replay scripts check the print layout before, during and after a verified print attempt.
 

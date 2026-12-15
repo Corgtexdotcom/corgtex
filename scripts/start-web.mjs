@@ -160,7 +160,17 @@ function runSeeds() {
   }
 }
 
+// Only the shared Azure web app gets the new member views by default.
+// Explicit runtime settings (including a rollback to "0") always win.
+export function configureMemberViews(env) {
+  if (env.CONTAINER_APP_NAME !== "ca-corgtex-ss-prod-web" ||
+      !/^https:\/\/selfserve\.corgtex\.com\/?$/.test(env.APP_URL ?? "")) return;
+  env.CORGTEX_MEMBER_HOME ??= "1";
+  env.CORGTEX_COMMITMENTS ??= "1";
+}
+
 function startWeb() {
+  configureMemberViews(process.env);
   const port = process.env.PORT || "3000";
   console.log(`[start-web] Step 3: Starting Next.js Web Server on 0.0.0.0:${port}...`);
   run(process.execPath, [nextBin, "start", "-H", "0.0.0.0", "-p", port], { cwd: path.join(rootDir, "apps", "web") });

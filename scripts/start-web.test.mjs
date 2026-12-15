@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  configureMemberViews,
   configuredSeedScripts,
   flagEnabled,
   localMigrationNames,
@@ -25,6 +26,26 @@ vi.mock("@prisma/client", () => ({
     };
   }),
 }));
+
+describe("member views on the shared web host", () => {
+  const shared = { CONTAINER_APP_NAME: "ca-corgtex-ss-prod-web", APP_URL: "https://selfserve.corgtex.com" };
+  it("enables Focus and private commitments while preserving explicit overrides", () => {
+    const env = { ...shared };
+    configureMemberViews(env);
+    expect(env).toEqual({ ...shared, CORGTEX_MEMBER_HOME: "1", CORGTEX_COMMITMENTS: "1" });
+    const disabled = { ...shared, CORGTEX_MEMBER_HOME: "0", CORGTEX_COMMITMENTS: "0" };
+    const original = { ...disabled };
+    configureMemberViews(disabled);
+    expect(disabled).toEqual(original);
+  });
+  it.each([{}, { ...shared, CONTAINER_APP_NAME: "test" }, { ...shared, APP_URL: "https://selfserve.corgtex.com.example.org" }])(
+    "keeps all other targets opt-in", settings => {
+      const env = { ...settings };
+      configureMemberViews(env);
+      expect(env).toEqual(settings);
+    },
+  );
+});
 
 describe("start-web startup modes", () => {
   beforeEach(() => {
