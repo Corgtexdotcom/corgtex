@@ -171,6 +171,15 @@ async function main() {
     assert.ok(preview.replace(notes, "").includes(suggestion.quote), "Show the supporting excerpt with the draft");
     assert.equal(await message(desktop).inputValue(), suggestion.draft);
     await capture(desktop, "07-assist");
+    const viewport = desktop.viewportSize()!;
+    await desktop.setViewportSize({ width: 320, height: 640 });
+    const button = next.locator("[data-submit-task]");
+    await button.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const bottom = document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 1);
+      if (rect.bottom > innerHeight || !el.contains(bottom)) throw new Error("Task action obscured on small phones");
+    });
+    await desktop.setViewportSize(viewport);
     await message(desktop).fill("Which platform should we test first?");
     await desktop.locator("button[data-queue]").click();
     await desktop.locator("button[data-queue]").click();
