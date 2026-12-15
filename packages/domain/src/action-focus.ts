@@ -1,12 +1,15 @@
-import type { Action, FocusPlacement, Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
+import type { Action, DeliberationEntry, FocusPlacement, Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
+import { updateActionChecklistItem } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
+import { captureReadableDigestInputs } from "./digest-lineage";
 import { invariant } from "./errors";
 import { resolveSingleModuleAccess } from "./module-access";
 import { getModuleByKey } from "./modules";
 import { practiceMemberWhere } from "./practices";
-import { readableArtifactIds } from "./source-lineage";
+import { lineageContentFingerprint, readableArtifactIds } from "./source-lineage";
 import { readableWorkItemPage, readWorkItemListSnapshot } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 
@@ -114,12 +117,59 @@ export async function requireFocusedActionForWrite(
   return { member, action };
 }
 
+// Use the same order and visibility as listActionChecklistItems inside the
+// assignment lock. The ordinary writer still checks checklist permissions.
+export async function completeFocusStep(
+  tx: Tx, actor: AppActor, workspaceId: string, actionId: string,
+  input: { checklistItemId: string; expectedVersion: number; expectedUpdatedAt: string },
+) {
+  const { checklistItemId, expectedVersion, expectedUpdatedAt } = input;
+  await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, expectedUpdatedAt);
+  const pending = await tx.actionChecklistItem.findMany({
+    where: { workspaceId, actionId, completedAt: null },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+  const { records } = await captureReadableDigestInputs({
+    actor, workspaceId, db: tx, kind: "ActionChecklistItem", records: pending, firstReadableOnly: true,
+  });
+  invariant(records[0]?.id === checklistItemId,
+    409, "SOURCE_CHANGED", "The next step changed. Refresh the task.");
+  await updateActionChecklistItem(actor, { workspaceId, checklistItemId, completed: true }, tx);
+}
+
+// Replies do not advance the task version. Bind a draft to the exact visible
+// conversation and member epoch, including when the thread was empty.
+type FocusMember = Awaited<ReturnType<typeof requireFocusMember>>;
+export function focusDiscussion<T extends DeliberationEntry>(member: FocusMember, actionId: string, readable: T[]) {
+  const recent = readable.filter(entry => !entry.adviceRequestId && !entry.targetMemberId &&
+    !entry.targetCircleId && entry.bodyMd?.trim())
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).slice(-3);
+  const evidence = recent.map(entry => [entry.id, lineageContentFingerprint("DeliberationEntry", entry)]);
+  const revision = createHash("sha256").update(JSON.stringify([member.id, member.practiceEpoch, actionId, evidence])).digest("hex");
+  return { recent, revision };
+}
+
+export async function requireFocusDiscussion(
+  tx: Tx, actor: AppActor, workspaceId: string, member: FocusMember, actionId: string, expected: string,
+) {
+  const entries = await tx.deliberationEntry.findMany({
+    where: { workspaceId, parentType: "ACTION", parentId: actionId, adviceRequestId: null, targetMemberId: null, targetCircleId: null },
+  });
+  const { records } = await captureReadableDigestInputs({ actor, workspaceId, db: tx, kind: "DeliberationEntry", records: entries });
+  const { revision } = focusDiscussion(member, actionId, records);
+  invariant(revision === expected, 409, "SOURCE_CHANGED", "The discussion changed. Review the latest reply.");
+}
+
 export function setActionFocus(actor: AppActor, workspaceId: string, input: {
   actionId: string; expectedVersion: number; expectedUpdatedAt: string; placement: Placement;
+  expectedDiscussionRevision?: string;
 }) {
   const { actionId, expectedVersion, placement } = input;
   return prisma.$transaction(async tx => {
     const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, input.expectedUpdatedAt);
+    if (input.expectedDiscussionRevision) {
+      await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, input.expectedDiscussionRevision);
+    }
     const key = { workspaceId, memberId: member.id, actionId };
     const now = new Date();
     const remindAt = placement === "REMIND" ? new Date(now.getTime() + 48 * 60 * 60 * 1000) : null;

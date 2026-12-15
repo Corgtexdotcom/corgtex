@@ -10,7 +10,7 @@ import { FocusComposer, type FocusDraft } from "./FocusComposer";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
-type Outcome = Move | Intent;
+type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "organize" | "queue";
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof orderTasks>; current: { item: FocusItem; detail: FocusDetail } | null };
@@ -40,7 +40,7 @@ function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   const body = detail.body?.trim();
   const last = detail.discussion.at(-1);
   return <>
-    {!body ? !last && !detail.checklist.next && <p>{t.noNotes}</p> :
+    {!body ? !last && !detail.checklist.total && <p>{t.noNotes}</p> :
       body.length <= 200 && body.split("\n").length <= 4 ? <p className={styles.note}>{body}</p> :
       <details><summary>{body.slice(0, 140)}… <span>{t.more}</span></summary>
         <p className={styles.note}>{body}</p></details>}
@@ -102,8 +102,16 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
       const allowed = new Set(queue.items.map(revision));
       setDrafts(previous => {
         const retained = Object.fromEntries(Object.entries(previous).filter(([key]) => allowed.has(key)));
-        if (item && !detail?.canSuggest && retained[revision(item)]?.preview) {
-          retained[revision(item)] = { ...retained[revision(item)], preview: undefined };
+        if (item && detail) {
+          const key = revision(item);
+          const saved = retained[key];
+          if (saved?.basis && saved.basis !== detail.discussionRevision) {
+            // A newer answer invalidates a draft based on the previous reply.
+            const messages = { ...saved.messages };
+            if (saved.prepared) delete messages[saved.prepared];
+            retained[key] = { ...saved, messages, preview: undefined, basis: undefined, prepared: undefined,
+              intent: saved.prepared === saved.intent ? undefined : saved.intent };
+          } else if (saved?.preview && !detail.canSuggest) retained[key] = { ...saved, preview: undefined };
         }
         return retained;
       });
@@ -202,7 +210,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     const { item } = current;
     void save(action, async () => {
       if (action === "skip") skipped.current.set(item.id, item.updatedAt);
-      else await placeTask(workspaceId, item, action);
+      else await placeTask(workspaceId, item, action, action === "REMIND" ? current.detail.discussionRevision : undefined);
     });
   }
 
@@ -273,8 +281,11 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
           active={hold !== "REMIND" && hold !== "BACKLOG"} move={move} close={close}/> : <>
           <TaskNotes detail={current.detail} t={t}/>
           {current.detail.canEdit || current.detail.canDiscuss ?
-            <FocusComposer key={revision(item) + String(current.detail.canSuggest)}
+            <FocusComposer key={revision(item) + current.detail.discussionRevision + String(current.detail.canSuggest)}
               item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
+              remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
+                && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
+                () => move("REMIND") : undefined}
               draft={drafts[revision(item)] ?? {}} save={save} invalidate={invalidate}
               change={draft => {
                 setNotice(undefined);

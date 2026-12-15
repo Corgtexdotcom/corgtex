@@ -13,6 +13,7 @@ const move = z.strictObject({
   actionId: z.string().trim().min(1).max(191),
   expectedVersion: z.number().int().positive().max(2147483647),
   expectedUpdatedAt: z.iso.datetime(),
+  expectedDiscussionRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   placement: z.enum(["NORMAL", "PRIORITY", "REMIND", "BACKLOG"]),
 });
 

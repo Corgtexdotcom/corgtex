@@ -448,7 +448,7 @@ function App() {
               </div>
               <div className="tools">
                 {plan && plan.update && !plan.done && !draft.step &&
-                  <button onClick={() => draft.open("details")}>Ask Ari</button>}
+                  <button onClick={() => draft.open(plan.lastReply?.kind === "access" ? "space" : "details")}>Ask Ari</button>}
                 {current.id === "PEER" && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
                 {canStop && <>
                   {!(current.id === "CONSENT" && phase === "ACTIVE") &&
