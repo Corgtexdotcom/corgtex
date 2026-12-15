@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { ReplyChoices } from "../../apps/web/components/ReplyChoices";
 import { ChevronDown } from "lucide-react";
 import { practiceActions, practiceOutcome, previewRule } from "../../packages/domain/src/practice-preview";
 import type { PracticeRule } from "../../packages/domain/src/practice-types";
@@ -9,7 +10,7 @@ import { newPlan } from "./plan";
 import { PlanCard, PlanSheet, followUp, useDraft } from "./plan-card";
 import { cases, Later, Notice, useQueue } from "./queue";
 import {
-  applyMove, asDate, choiceNames, context, euros, firstSlot, labels, offer, openCase, peerReply,
+  applyMove, asDate, choiceNames, context, euros, firstSlot, nextSlot, labels, offer, openCase, peerReply,
   type Entry, type Move, type Peer, type PeerPhase, type Person, type Practice,
 } from "./simulation";
 
@@ -32,43 +33,60 @@ function DateRow({ date, weekday, event, description, vacant }: {
   </div>;
 }
 
-function Calendar({ peer }: { peer: Peer }) {
+function ReviewRecord({ peer }: { peer: Peer }) {
   const agreed = peer.phase === "ACCEPT";
-  return <Sheet title="Team calendar" sub="March 2027"
-    caption={agreed ? "The team sees the agreed time. Earlier replies stay private." : "Offers stay private until both people agree."}>
+  return <Sheet title="Team commitments" sub="March 2027">
     <DateRow date={10} weekday="Wednesday" event="Draft handoff" description="Ari · 10:00–12:00 UTC"/>
-    <DateRow date={12} weekday="Friday" event={agreed ? "Proposal review" : "No Friday review"}
-      description={agreed ? "Ari · " + peer.slot : ""} vacant={!agreed}/>
+    <div className="caption agreement">
+      <strong>{agreed ? "Agreed review" : "No Friday review is confirmed"}</strong>
+      {agreed && <p>{peer.terms}</p>}
+    </div>
   </Sheet>;
 }
 
-function Review({ peer, reply, next }: {
-  peer: Peer; reply: (person: Person, step: Exclude<PeerPhase, "OFFER">) => void; next: ReactNode;
+type ReviewDraft = { choice: string; other: string };
+type Respond = (person: Person, step: Exclude<PeerPhase, "OFFER">, terms?: string) => void;
+function Review({ peer, reply, next, draft, change }: {
+  peer: Peer; reply: Respond; next: ReactNode; draft: ReviewDraft; change: (value: ReviewDraft) => void;
 }) {
-  const [others, setOthers] = useState(false);
   const recipient = peer.by === "Ari" ? "Bee" : "Ari";
   const first = peer.phase === "OFFER";
   const agreed = peer.phase === "ACCEPT";
-  const counter = <button className={first ? "primary" : undefined} onClick={() => reply(recipient, "COUNTER")}>
-    {peer.slot === firstSlot ? "Suggest noon" : "Suggest 10:00"}
-  </button>;
-  const accept = <button className={first ? undefined : "primary"} onClick={() => reply(recipient, "ACCEPT")}>Accept</button>;
+  if (guideFor(peer).done) return <Decision title={agreed ? "Review agreed" : "Wednesday still stands"}
+    note={agreed ? peer.terms : (peer.phase === "WITHDRAW" ? peer.by + " withdrew the offer." :
+      peer.by + " declined the review.") + " The draft handoff stays in place."}>{next}</Decision>;
 
-  if (guideFor(peer).done) return <Decision title={agreed ? "Friday is confirmed." : "Wednesday still stands."}
-    note={agreed ? "Ari owns the review. The team can now plan around both days." :
-      (peer.phase === "WITHDRAW" ? peer.by + " withdrew the offer." : peer.by + " declined the review.") +
-      " The draft handoff stays in place and nobody owes a Friday review."}>{next}</Decision>;
-
-  return <Decision who={recipient}
-    title={first ? "Can Friday’s review wait until noon?" : "Does the new time work?"}
-    note={first ? "Ari offered a Friday review at 10:00. You need two more hours to finish. Suggesting noon asks Ari before changing the calendar." :
-      peer.by + " suggested " + peer.slot + " on Friday. If you accept, Ari’s review goes on the team calendar."}>
-    {first ? counter : accept}
-    <button aria-expanded={others} onClick={() => setOthers(!others)}>Other replies</button>
-    {others && <div className="alternatives">{first ? accept : counter}
-      <button onClick={() => reply(recipient, "DECLINE")}>Decline</button>
-    </div>}
-  </Decision>;
+  const { choice, other } = draft;
+  const submit = choice === "accept" ? "Accept" : choice === "decline" ? "Decline" :
+    choice === "later" ? "Propose time" : choice === "other" ? "Propose change" : "Confirm";
+  const accept = { value: "accept", label: first ? "Keep " + firstSlot : "Accept this proposal" };
+  return <section className="decision review" data-goal data-person={recipient}>
+    <div className="eyebrow" id="actor">{recipient} · Northstar proposal</div>
+    <h1 id="question">{first ? "When should we review the proposal?" : "Does this change work for you?"}</h1>
+    <p id="note">{first ? "Ari suggested Friday at 10:00 UTC. Finance sends the final numbers at 11:30." :
+      <><strong>{peer.by} proposed</strong><span className="terms">{peer.terms}</span></>}</p>
+    <div className="composer">
+      <ReplyChoices name="reply" label="Review options" value={choice} text={other}
+        options={first ? [
+          { value: "later", label: "Move it to " + nextSlot, recommended: "Recommended" }, accept,
+        ] : [accept, { value: "decline", label: "Decline this proposal" }]}
+        otherLabel="Other" otherName="other" placeholder="Type a proposal…"
+        onSelect={value => change({ ...draft, choice: value })}
+        onText={value => change({ choice: "other", other: value })}/>
+      <div className="actions">
+        <button type="button" className="primary" disabled={!choice || (choice === "other" && !other.trim())}
+          onClick={event => {
+            if (event.detail > 1) return;
+            if (choice === "accept") reply(recipient, "ACCEPT");
+            else if (choice === "decline") reply(recipient, "DECLINE");
+            else reply(recipient, "COUNTER", choice === "later" ?
+              "Review the Northstar proposal on Friday, " + nextSlot + "." : other);
+          }}>{submit}</button>
+        <span className="effect" role="status">{choice === "accept" ? "Adds to team handoff" :
+          choice === "decline" ? "Closes this offer" : "Private until agreed"}</span>
+      </div>
+    </div>
+  </section>;
 }
 
 function Shift({ practice, send, next }: { practice: Practice; send: Send; next: ReactNode }) {
@@ -76,19 +94,19 @@ function Shift({ practice, send, next }: { practice: Practice; send: Send; next:
   const owner = state.ownerId;
   const volunteer = state.passed.includes("Bee") && !state.passed.includes("Eli") ? "Eli" : "Bee";
   const canPass = practiceActions(state, context(volunteer, now)).includes("PASS");
-  if (owner) return <Decision title="Saturday is covered."
-    note={owner + " covers the repair desk for one morning. Only " + owner + " can release this shift."}>
+  if (owner) return <Decision title="Launch support is covered."
+    note={owner + " will handle Northstar’s tickets on Saturday from 09:00 to 12:00 UTC. Only " + owner + " can release this shift."}>
     {next}<button onClick={() => send(owner as Person, { kind: "RELEASE" })}>Release shift</button>
   </Decision>;
   const claim = <button className={acted ? undefined : "primary"}
     onClick={() => send(volunteer, { kind: "CLAIM" })}>Take shift</button>;
   if (acted) return <Decision title="The shift is open again."
-    note={"The desk will stay closed unless a volunteer takes over. " + volunteer + " can still claim it."}>
+    note={"Northstar still needs launch support. " + volunteer + " can take the Saturday shift."}>
     {next}{claim}
   </Decision>;
-  return <Decision who={volunteer} title="Can you open the repair desk?"
-    note={state.passed.length === 2 ? "Both volunteers passed. Either can still take the shift before Saturday." :
-      (state.passed.length ? "Bee passed. " : "") + "The desk needs one volunteer on Saturday from 09:00 to noon. Take it for this week, or pass to leave it open."}>
+  return <Decision who={volunteer} title="Can you cover launch support?"
+    note={state.passed.length === 2 ? "Bee and Eli both passed. Either can still take Northstar’s Saturday shift." :
+      (state.passed.length ? "Bee passed. " : "") + "Northstar needs one person to handle support tickets this Saturday, 09:00–12:00 UTC."}>
     {claim}{canPass && <button onClick={() => send(volunteer, { kind: "PASS" })}>Pass</button>}
   </Decision>;
 }
@@ -114,9 +132,9 @@ function Quote({ practice, send, editor }: { practice: Practice; send: Send; edi
   }
 
   if (amount === undefined || editing) return <Decision who="Ari"
-    title={editing ? "What’s the new quote?" : "Can we try a scheduling tool?"}
+    title={editing ? "What’s the new quote?" : "Can we trial a shift scheduler?"}
     note={editing ? "Changing the quote means asking Bee for fresh advice." :
-      "You can spend up to €300 on a one-month trial after asking Bee for advice. The budget covers one payment."}>
+      "Operations has €300 to test scheduling software for one month. Get Bee’s advice before approving a one-time payment."}>
     <div className="quote" role="group" aria-label="Supplier quote">
       <div className="fields">
         <label>One-time quote (€)
@@ -142,9 +160,9 @@ function Quote({ practice, send, editor }: { practice: Practice; send: Send; edi
     focusDecision();
   }}>Change quote</button>;
   if (!state.advice.Bee) return <Decision who="Bee" title="What should Ari check?"
-    note={"Ari wants to spend " + euros(amount) + ". Advise Ari to confirm cancellation and data export first. Ari still decides."}>
+    note={"The scheduler costs " + euros(amount) + ". Ask Ari to verify that the team can export the rota and cancel after one month."}>
     <button className="primary" onClick={() => send("Bee", { kind: "ADVISE",
-      evidence: "Confirm cancellation and export our data before the trial ends." })}>Give advice</button>
+      evidence: "Check how to export the rota and cancel after one month." })}>Give advice</button>
   </Decision>;
   return <Decision who="Ari" title="Go ahead with the trial?"
     note="Bee asked about cancellation and data export. The supplier confirmed both and agreed to a single payment.">
@@ -155,28 +173,28 @@ function Quote({ practice, send, editor }: { practice: Practice; send: Send; edi
 }
 
 function Consent({ practice: { state }, send }: { practice: Practice; send: Send }) {
-  if (state.phase === "ACTIVE") return <Decision title="The trial is running."
-    note="The new hours apply for four weeks. Move the clock forward to see what happens when the agreement runs out.">
+  if (state.phase === "ACTIVE") return <Decision title="Extended support is live."
+    note="Northstar has weekday support until 18:30 UTC for four weeks. The standard hours resume on 5 April.">
     <button className="primary" onClick={() => send("Ari", { kind: "ADVANCE" })}>Jump to expiry</button>
   </Decision>;
-  if (state.revision === 1) return <Decision who="Ari" title="Can everyone still pick up an order?"
-    note="You proposed moving pickup to 18:00. Eli pointed out that the last accessible bus leaves at 17:45. An earlier start would keep pickup open to everyone.">
+  if (state.revision === 1) return <Decision who="Ari" title="Can we extend support hours?"
+    note="Northstar needs support until 18:00 UTC. Eli signs off at 17:45. Bee can take over at 17:30 and cover the last hour.">
     <button className="primary" onClick={() => send("Ari", {
-      kind: "REVISE", terms: "Open from 17:00 to 18:30 UTC for four weeks. Check staffing after two weeks.",
-      evidence: "An early option preserves access to the bus.",
+      kind: "REVISE", terms: "Extend weekday support for four weeks. Eli covers 17:00–17:45 and Bee covers 17:30–18:30 UTC.",
+      evidence: "The shifts overlap by 15 minutes for the handoff.",
     })}>Offer 17:00–18:30 UTC</button>
   </Decision>;
   const missing = state.eligibleIds.find(id => !state.decisions[id]) as Person | undefined;
   if (missing) {
-    const evidence = missing === "Bee" ? "We can staff both ends of this window." : "The 17:00 start leaves time to catch the last bus.";
-    return <Decision who={missing} title={missing === "Bee" ? "Can the team cover the full window?" : "Will the earlier start work?"}
-      note={missing === "Bee" ? "The team can staff the full window. Both you and Eli need to agree to the revised hours." :
-        "Bee confirmed staffing. Starting at 17:00 gives people enough time to catch the bus."}>
+    const evidence = missing === "Bee" ? "I can cover 17:30–18:30 UTC." : "I can hand over open tickets before 17:45 UTC.";
+    return <Decision who={missing} title={missing === "Bee" ? "Can you cover the last hour?" : "Does the handoff work?"}
+      note={missing === "Bee" ? "Your shift would run from 17:30 to 18:30 UTC on weekdays for four weeks. You and Eli both need to agree." :
+        "Bee can start at 17:30 UTC. That gives you 15 minutes to hand over open tickets before your shift ends."}>
       <button className="primary" onClick={() => send(missing, { kind: "RESPOND", choice: "YES", evidence })}>Consent as {missing}</button>
     </Decision>;
   }
   return <Decision who="Ari" title="Try the new hours for four weeks?"
-    note="Bee and Eli agreed to the revised window. At the end of the trial, the regular time returns automatically.">
+    note="Bee and Eli agreed to cover support until 18:30 UTC. The regular 17:00 cutoff returns after four weeks.">
     <button className="primary" onClick={() => send("Ari", { kind: "DECIDE",
       evidence: "Both delegates consented to the revised hours for the trial only." })}>Start trial</button>
   </Decision>;
@@ -185,20 +203,20 @@ function Consent({ practice: { state }, send }: { practice: Practice; send: Send
 function Ballot({ practice: { state }, send }: { practice: Practice; send: Send }) {
   const [revisit, setRevisit] = useState(false);
   const passed = practiceOutcome(state) === "MET";
-  if (revisit) return <Decision who="Eli" title="Does the new entrance help?"
-    note="Imagine the council opens a step-free side entrance. You’ve checked the route yourself and can now change your vote.">
+  if (revisit) return <Decision who="Eli" title="Does the export pass?"
+    note="Engineering fixed the export. Your test shows an account ID on every row, so billing can match each invoice.">
     <button className="primary" onClick={() => send("Eli", { kind: "RESPOND", choice: "YES",
-      evidence: "I checked the newly opened step-free side entrance." })}>Vote yes</button>
+      evidence: "I verified that every exported account has an ID for billing." })}>Vote yes</button>
     <button onClick={() => { setRevisit(false); focusDecision(); }}>Keep the block</button>
   </Decision>;
-  return <Decision who="Ari" title="Can the library use the east room?"
-    note={passed ? "Eli confirmed step-free access and changed the vote. The proposal now meets the council’s rule." :
-      "Three people voted yes. Eli blocked the proposal because the room has no step-free entrance. Under the council’s rule, one block stops approval."}>
+  return <Decision who="Ari" title="Can we roll out the new CRM?"
+    note={passed ? "Eli verified the account IDs and changed the vote to yes. The rollout now meets the team’s approval rule." :
+      "Eli blocked the pilot because the export lacks account IDs for Northstar’s billing team. A single block stops approval."}>
     <button className="primary" onClick={() => send("Ari", { kind: "DECIDE", evidence: passed ?
-      "The council accepted the location after access was confirmed." : "Eli’s objection prevents approval under the adopted rule." })}>
+      "The team approved rollout after Eli verified the export." : "Eli’s objection prevents approval under the adopted rule." })}>
       {passed ? "Record approval" : "Record rejection"}
     </button>
-    {!passed && <button onClick={() => { setRevisit(true); focusDecision(); }}>Check new access</button>}
+    {!passed && <button onClick={() => { setRevisit(true); focusDecision(); }}>Verify export</button>}
   </Decision>;
 }
 
@@ -209,9 +227,9 @@ function RecordSheet({ practice }: { practice: Practice }) {
   const ended = !active && phase !== "OPEN";
   const status = labels[phase];
   const caption = ended ? state.fallback : undefined;
-  if (method === "SHIFT") return <Sheet title="Repair desk" sub="March 2027"
-    caption={caption ?? (ownerId ? "The regular roster resumes after Saturday." : "Without a volunteer, the desk stays closed.")}>
-    <DateRow date={13} weekday="Saturday" event={ownerId ? ownerId + " covers the desk" : ended ? status : "Unfilled"}
+  if (method === "SHIFT") return <Sheet title="Launch support" sub="March 2027"
+    caption={caption ?? (ownerId ? "The regular rota resumes after Saturday." : "Bee or Eli can take the shift.")}>
+    <DateRow date={13} weekday="Saturday" event={ownerId ? ownerId + " covers support" : ended ? status : "Unfilled"}
       description="09:00–12:00 UTC" vacant={!ownerId}/>
   </Sheet>;
   if (method === "ADVICE") return <Sheet title="Trial budget" sub={status}
@@ -223,12 +241,12 @@ function RecordSheet({ practice }: { practice: Practice }) {
     </dl>
   </Sheet>;
   const vote = method === "BALLOT";
-  return <Sheet title={vote ? "Council vote" : "Pickup hours"} sub={status}
+  return <Sheet title={vote ? "Rollout vote" : "Support hours"} sub={status}
     caption={caption ?? (vote ? "All five must reply. At least 75% must vote yes or abstain, with no blocks." :
-      active ? "Regular pickup returns on 5 April." : "Pickup stays at 17:00 until both delegates agree and Ari starts the trial.")}>
+      active ? "Regular hours return on 5 April." : "Support ends at 17:00 until Bee and Eli agree and Ari starts the trial.")}>
     <dl>
-      {!vote && <div><dt>{active ? "Trial" : ended ? "Regular pickup" : "Proposal"}</dt>
-        <dd>{ended ? "17:00" : state.revision === 1 ? "18:00" : "17:00–18:30"} UTC</dd></div>}
+      {!vote && <div><dt>{active ? "Trial cutoff" : ended ? "Regular cutoff" : "Proposed cutoff"}</dt>
+        <dd>{ended ? "17:00" : state.revision === 1 ? "18:00" : "18:30"} UTC</dd></div>}
       {state.eligibleIds.map(id => <div key={id}><dt>{id}</dt>
         <dd data-choice={decisions[id]}>{choiceNames[decisions[id]] ?? "Pending"}</dd></div>)}
     </dl>
@@ -243,7 +261,7 @@ function PracticeDecision({ practice, send, next, reset, quote }: {
   if (phase === "EXPIRED" || phase === "STOPPED") {
     const retry = guideFor(practice).retry;
     return <Decision title={phase === "STOPPED" ? "Ari ended the arrangement." :
-      method === "CONSENT" && !retry ? "Regular pickup is back." : "The agreement expired."}
+      method === "CONSENT" && !retry ? "Regular support hours are back." : "The agreement expired."}
       note={retry ? "The deadline passed before anyone acted. Try again to see how a decision changes the outcome." :
         method === "CONSENT" ? "The trial didn’t become permanent. Extending the hours requires fresh consent." :
         "The team is back to its usual arrangement. The original decision stays in the record."}>
@@ -257,10 +275,10 @@ function PracticeDecision({ practice, send, next, reset, quote }: {
       euros(state.amountCents!) + " for a single month. Renewing would need another decision."}>{next}</Decision> :
     <Quote practice={practice} send={send} editor={quote}/>;
   return phase === "OPEN" ? <Ballot practice={practice} send={send}/> :
-    phase === "DECLINED" ? <Decision title="The library stays put."
-      note="Eli’s objection stands. The council needs an accessible room before it can move the lending desk.">{next}</Decision> :
-    <Decision title="The east room can open."
-      note="The council agreed to one lending day per month after Eli verified the accessible entrance.">{next}</Decision>;
+    phase === "DECLINED" ? <Decision title="The rollout is on hold."
+      note="Northstar will keep its current CRM until the team can export account IDs for billing.">{next}</Decision> :
+    <Decision title="The rollout is approved."
+      note="Northstar’s sales team can start the one-month pilot. Eli verified that billing has the account IDs it needs.">{next}</Decision>;
 }
 
 function RuleComparison({ practice: { state } }: { practice: Practice }) {
@@ -276,7 +294,7 @@ function RuleComparison({ practice: { state } }: { practice: Practice }) {
     </label>
     <p data-preview={result} role="status">
       {result === "REVIEW" ? "Review required. This rule doesn’t account for a block." :
-        result === "MET" ? "The vote meets this threshold." : "The block prevents approval."} The council’s adopted rule stays in place.
+        result === "MET" ? "The vote meets this threshold." : "The block prevents approval."} The launch team’s rule still applies.
     </p>
   </div>;
 }
@@ -324,6 +342,7 @@ function App() {
   const queue = useQueue(index, guides, select);
   const { next: nextIndex, paused, setPaused } = queue;
   const draft = useDraft();
+  const [review, setReview] = useState<ReviewDraft>({ choice: "later", other: "" });
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const practice = "state" in entry ? entry : undefined;
   const plan = "done" in entry ? entry : undefined;
@@ -356,6 +375,7 @@ function App() {
     const start = fresh();
     queue.clear(all ? "all" : "current");
     if (all || plan) draft.reset();
+    if (all || current.id === "PEER") setReview({ choice: "later", other: "" });
     if (all || current.id === "ADVICE") setQuoteDraft(null);
     setBook(all ? start : { ...book, [current.id]: start[current.id] });
     setResets(n => n + 1);
@@ -379,8 +399,10 @@ function App() {
       setError(err instanceof Error ? err.message : "Could not record this step.");
     }
   };
-  const reply = (by: Person, action: Exclude<PeerPhase, "OFFER">) =>
-    update({ PEER: peerReply(book.PEER, by, action) });
+  const reply: Respond = (by, action, terms) => {
+    update({ PEER: peerReply(book.PEER, by, action, terms) });
+    setReview({ choice: "", other: "" });
+  };
   const finish = () => { setSummary(true); focusDecision(); };
   const next = <button className="primary" data-continue
     onClick={allDone ? finish : nextIndex === undefined ? queue.review : () => select(nextIndex)}>
@@ -391,7 +413,7 @@ function App() {
 
   return <>
     <header><div className="wrap top">
-      <div className="brand">Corgtex</div><span className="demo">One card at a time · Interactive demo</span>
+      <div className="brand">Corgtex</div><span className="demo">Fieldnote Studio · Demo</span>
       <div className="picker">
         {!summary && !paused && <span className="case-index">{index + 1} / {cases.length}</span>}
         <span className="select">
@@ -421,11 +443,11 @@ function App() {
               {plan ? <PlanCard plan={plan} draft={draft} change={value => update({ PLAN: value })} next={next}/> :
                 practice ? <PracticeDecision practice={practice} send={send} next={next} reset={() => reset()}
                   quote={{ draft: quoteDraft, change: value => { setQuoteDraft(value); setError(""); } }}/> :
-                <Review peer={book.PEER} reply={reply} next={next}/>}
+                <Review peer={book.PEER} reply={reply} next={next} draft={review} change={setReview}/>}
               {error && <p role="alert">{error}</p>}
             </div>
             <div className="record" aria-live="polite">{plan ? <PlanSheet plan={plan}/> :
-              practice ? <RecordSheet practice={practice}/> : <Calendar peer={book.PEER}/>}</div>
+              practice ? <RecordSheet practice={practice}/> : <ReviewRecord peer={book.PEER}/>}</div>
           </div>
           <div className="bottom">
             <div className="progress" data-progress={done}>
@@ -438,18 +460,19 @@ function App() {
               <div className="extra">
                 <div>
                   <h2>{plan ? "Task and replies" : practice ? "Working agreement" : "Private conversation"}</h2>
-                  {plan ? <p>Bee owns the room plan. Only the latest saved team update appears in the handoff. Ari’s example replies follow the selected suggestion and stay here.</p> : practice ? <>
+                  {plan ? <p>Only the latest saved update reaches the team handoff. Ari’s example replies are scripted and stay in this demo.</p> : practice ? <>
                     <p>{practice.state.source}</p>
                     <p>{practice.state.terms}</p>
                     <p>Ends {asDate(practice.state.endsAt)}. {practice.state.fallback}</p>
                     {current.id === "BALLOT" && <RuleComparison practice={practice}/>}
-                  </> : <p>Only Ari and Bee see the offers. Their team sees the final agreement. The person who accepts appears as its author.</p>}
+                  </> : <p>Only the agreed terms appear in the team handoff. This demo never sends calendar invitations.</p>}
                 </div>
                 <History entries={entry.entries}/>
               </div>
               <div className="tools">
                 {plan && plan.update && !plan.done && !draft.step &&
-                  <button onClick={() => draft.open(followUp(plan.lastReply?.kind))}>Ask Ari</button>}
+                  <button onClick={() => draft.open(followUp(plan.lastReply))}>Ask Ari</button>}
+                {current.id === "PEER" && phase === "OFFER" && <button onClick={() => reply("Bee", "DECLINE")}>Decline offer</button>}
                 {current.id === "PEER" && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
                 {canStop && <>
                   {!(current.id === "CONSENT" && phase === "ACTIVE") &&
@@ -462,13 +485,13 @@ function App() {
               </div>
             </details>
           </div>
-          <div className="printed">
+          {current.id !== "PEER" && <div className="printed">
             <p>{handoffFor(entry)}</p>
             {practice && <><p>{practice.state.source}</p><History entries={practice.entries}/></>}
-          </div>
+          </div>}
         </div>}
       </article>
-      <footer>Fieldnote Studio is a fictional team. Your choices stay in this tab until you reload.</footer>
+      <footer>Fictional workspace · Nothing is sent or booked.</footer>
     </main>
   </>;
 }

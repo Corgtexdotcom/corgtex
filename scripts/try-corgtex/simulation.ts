@@ -46,33 +46,33 @@ export function asDate(iso: string) {
 const setups: Record<PracticeMethod, Extract<PracticeStep, { kind: "OPEN" }>> = {
   SHIFT: {
     kind: "OPEN", method: "SHIFT", leadId, eligibleIds: delegates, endsAt: "2027-03-13T12:00:00Z",
-    title: "Who can open the repair desk?",
-    terms: "One volunteer for Saturday 13 March, 09:00–12:00 UTC. Just this shift.",
-    source: "Workshop roster 3 lets Bee or Eli claim and release a session.",
-    fallback: "The repair desk stays closed without a volunteer. The normal roster resumes after Saturday.",
+    title: "Who can cover Northstar’s launch?",
+    terms: "Cover Northstar’s support queue on Saturday 13 March, 09:00–12:00 UTC.",
+    source: "The support rota lets Bee or Eli claim this shift. Only the person who takes it can release it.",
+    fallback: "Standard weekday support applies outside this shift.",
   },
   ADVICE: {
     kind: "OPEN", method: "ADVICE", leadId, eligibleIds: ["Bee"], endsAt: "2027-04-08T09:00:00Z",
-    title: "Can we try a scheduling tool?",
+    title: "Can we trial a shift scheduler?",
     terms: "One month, one payment of up to €300. No subscription or automatic renewal.",
-    source: "Studio budget agreement 7 lets Ari decide after consulting Bee.",
+    source: "The operations budget lets Ari approve the trial after consulting Bee.",
     fallback: "Keep the team calendar. Any additional purchase needs a new decision.",
     ceilingCents: 30_000,
   },
   CONSENT: {
     kind: "OPEN", method: "CONSENT", leadId, eligibleIds: delegates, endsAt: "2027-04-05T09:00:00Z",
-    title: "Could we collect orders later?",
-    terms: "Move collection from 17:00 to 18:00 UTC for four weeks.",
-    source: "Delivery agreement 4 requires fresh consent from Bee and Eli for each revision.",
-    fallback: "Keep the regular 17:00 UTC collection. Any extension needs fresh consent.",
+    title: "Can we extend client support?",
+    terms: "Extend Northstar’s weekday support from 17:00 to 18:00 UTC for four weeks.",
+    source: "The support agreement requires Bee and Eli to consent to each revision.",
+    fallback: "Keep the regular 17:00 UTC cutoff for support. Any extension needs fresh consent.",
   },
   BALLOT: {
     kind: "OPEN", method: "BALLOT", leadId, eligibleIds: ["Bee", "Cleo", "Dara", "Eli", "Finn"],
     endsAt: "2027-04-08T09:00:00Z", rule: "NO_BLOCK",
-    title: "Can we use the east room?",
-    terms: "Try one tool-library lending day per month in the east room.",
-    source: "Council charter 2 requires all five replies, at least 75% yes or abstain, and no blocks.",
-    fallback: "Keep the current lending desk while the council considers an accessible location.",
+    title: "Can we roll out Northstar’s new CRM?",
+    terms: "Roll out the new CRM to Northstar’s sales team for a one-month pilot.",
+    source: "The launch team requires all five replies, at least 75% yes or abstain, and no blocks.",
+    fallback: "Outside the pilot, Northstar’s sales team uses the current CRM.",
   },
 };
 
@@ -113,34 +113,36 @@ export function openCase(method: PracticeMethod): Practice {
     result = applyMove(result, by, { kind: "RESPOND", choice, evidence });
   }
   if (method === "CONSENT") {
-    reply("Eli", "BLOCK", "The last accessible bus leaves at 17:45 UTC. Some members cannot collect at 18:00.");
+    reply("Eli", "BLOCK", "My shift ends at 17:45 UTC. We need someone to take over before then.");
   }
   if (method === "BALLOT") {
-    reply("Bee", "YES", "There is space in the east room.");
-    reply("Cleo", "YES", "The extra day would help members.");
-    reply("Dara", "YES", "We could reuse the existing catalogue.");
-    reply("Eli", "BLOCK", "The east room has no step-free entrance.");
-    reply("Finn", "ABSTAIN", "I have no preference between the rooms.");
+    reply("Bee", "YES", "The sales team has completed training.");
+    reply("Cleo", "YES", "The import test passed.");
+    reply("Dara", "YES", "Support has the launch checklist.");
+    reply("Eli", "BLOCK", "The data export is missing account IDs. Northstar needs them for billing.");
+    reply("Finn", "ABSTAIN", "I haven’t tested the new CRM.");
   }
   return result;
 }
 
 // A simplified two-person illustration. Real acceptance and publication require the database.
 export type PeerPhase = "OFFER" | "COUNTER" | "ACCEPT" | "DECLINE" | "WITHDRAW";
-export type Peer = { phase: PeerPhase; slot: string; by: Person; entries: Entry[] };
+export type Peer = { phase: PeerPhase; terms: string; by: Person; entries: Entry[] };
 export const previousWork = "Wednesday 10 March, 10:00–12:00 UTC. Ari hands the draft to the review team.";
 export const firstSlot = "10:00–12:00 UTC";
 export const nextSlot = "12:00–14:00 UTC";
 
 export function offer(): Peer {
-  return { phase: "OFFER", slot: firstSlot, by: "Ari",
-    entries: [{ by: "Ari", title: "Offered to help", detail: "Review the library proposal on Friday, " + firstSlot + "." }] };
+  const terms = "Review the Northstar proposal on Friday, " + firstSlot + ".";
+  return { phase: "OFFER", terms, by: "Ari", entries: [{ by: "Ari", title: "Proposed review", detail: terms }] };
 }
 
-export function peerReply(peer: Peer, by: Person, phase: Exclude<PeerPhase, "OFFER">): Peer {
+export function peerReply(peer: Peer, by: Person, phase: Exclude<PeerPhase, "OFFER">, proposal?: string): Peer {
   if (by === "Eli" || (phase === "WITHDRAW") !== (peer.by === by)
     || !["OFFER", "COUNTER"].includes(peer.phase)) throw new Error("Only the current participants may respond.");
-  const slot = phase === "COUNTER" ? peer.slot === firstSlot ? nextSlot : firstSlot : peer.slot;
-  const title = { WITHDRAW: "Withdrew the offer", COUNTER: "Suggested new hours", ACCEPT: "Agreed", DECLINE: "Declined" }[phase];
-  return { phase, slot, by, entries: [...peer.entries, { by, title, detail: "Friday, " + slot + "." }] };
+  // Preserve the proposal verbatim. A custom answer may change the day, scope or format.
+  const terms = phase === "COUNTER" ? proposal?.trim() : peer.terms;
+  if (!terms || terms.length > 2000) throw new Error("Enter a proposal of up to 2,000 characters.");
+  const title = { WITHDRAW: "Withdrew the offer", COUNTER: "Proposed a change", ACCEPT: "Agreed", DECLINE: "Declined" }[phase];
+  return { phase, terms, by, entries: [...peer.entries, { by, title, detail: terms }] };
 }

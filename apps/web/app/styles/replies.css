@@ -1,0 +1,96 @@
+/* Shared by the workspace and the offline walkthrough. */
+fieldset.cx-replies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: 4px;
+  border: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+.cx-replies .cx-reply {
+  display: grid;
+  position: relative;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  padding: 11px 13px;
+  min-height: 48px;
+}
+.cx-replies:not(:disabled) .cx-reply:hover { background: var(--bg-alt); }
+.cx-replies .cx-reply:has(input:checked) {
+  background: color-mix(in srgb, var(--accent-soft) 36%, var(--surface-strong));
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+.cx-replies .cx-reply:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cx-replies .cx-reply input[type=radio] {
+  position: relative;
+  z-index: 1;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  padding: 0;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  box-shadow: none;
+}
+.cx-replies .cx-reply label {
+  display: flex;
+  align-items: baseline;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 0;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+.cx-reply label::after { content: ""; position: absolute; inset: 0; }
+.cx-replies .cx-copy { min-width: 0; overflow-wrap: anywhere; }
+.cx-replies .cx-copy small { font-size: .8125rem; font-weight: 600; color: var(--accent); }
+.cx-replies .cx-hint { display: block; color: var(--muted); font-size: .875rem; margin-top: 2px; }
+.cx-replies .cx-reply[data-choice=other]:not(:has(input:checked)) { border-color: var(--line); }
+.cx-replies .cx-free { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.cx-replies .cx-reply textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
+  box-shadow: none;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 1lh;
+  max-height: 8lh;
+  font: inherit;
+  font-weight: 450;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  resize: vertical;
+}
+.cx-replies .cx-other::placeholder { color: var(--muted); opacity: 1; }
+.cx-replies .cx-reply textarea:focus-visible, .cx-replies .cx-reply input:focus-visible { outline: none; }
+.cx-replies .cx-answer:focus { box-shadow: 0 1px var(--accent); }
+@supports (field-sizing: content) {
+  .cx-replies .cx-reply textarea { resize: none; field-sizing: content; }
+  .cx-replies .cx-free .cx-other { flex: 1; }
+}
+@media (max-width: 480px) {
+  .cx-replies .cx-reply { padding: 10px; gap: 9px; }
+  .cx-replies .cx-free { gap: 8px; }
+}
+@media (forced-colors: active) {
+  .cx-replies .cx-reply:has(:focus-visible) { outline-color: Highlight; }
+}

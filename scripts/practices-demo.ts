@@ -102,7 +102,7 @@ async function main() {
     await visit(ownerPage, "/actions");
     await ownerPage.getByText("Wednesday handoff", { exact: true }).first().waitFor();
     await visit(ownerPage, "/actions/commitments");
-    await ownerPage.locator('form[data-kind="ACCEPT"]').waitFor();
+    await ownerPage.locator('form[data-kind="REPLY"] textarea[name="terms"]:enabled').waitFor();
     await ownerPage.locator("article p").filter({ hasText: "12:00–14:00 UTC" }).waitFor();
 
     const reviewer = await signedIn("partner");

@@ -89,7 +89,6 @@ export default async function CommitmentsPage({ params, searchParams }: {
     if (paused(item)) return t("pausedHint");
     if (item.kind === "ACCEPT") return t("checkAction");
     if (!open(item)) return t("noNewWork");
-    if (item.actorMemberId !== memberId) return t("yourReply");
     return t("awaitReply", { name: name(item.ownerMemberId === memberId ? item.partnerMemberId : item.ownerMemberId) });
   }
 
@@ -105,7 +104,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
           <div className="actions-inline">
             <span className="tag">{t(`status.${item.kind}`)}</span>
             <span className="nr-meta">
-              {t("revision", { version: item.version, author: name(item.actorMemberId) })} ·{" "}
+              {(!canReply || focused) && <>{t("revision", { version: item.version, author: name(item.actorMemberId) })} ·{" "}</>}
               <time dateTime={item.createdAt.toISOString()}>{date.format(item.createdAt)} UTC</time>
             </span>
           </div>
@@ -114,7 +113,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
           <div className="nr-item-meta">{t("parties", { owner, partner: participant })}</div>
           {focused && <strong className={styles.label}>{label(item)}</strong>}
           <p data-commitment-terms="" className="whitespace-pre-wrap">{item.terms}</p>
-          {focused ? <p data-commitment-step="" className={styles.step}>{nextStep(item)}</p>
+          {focused && !canReply ? <p data-commitment-step="" className={styles.step}>{nextStep(item)}</p>
             : paused(item) && <p className="nr-item-meta">{t("pausedHint")}</p>}
           {item.actionId && (
             <>
@@ -122,26 +121,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
               <a className="nr-link" href={`${actionsHref}/${encodeURIComponent(item.actionId)}`}>{t("openAction")}</a>
             </>
           )}
-          {canReply && (
-            <>
-              <p className="nr-item-meta">{t("publish", { owner })}</p>
-              <div className="actions-inline">
-                <CommitmentForm {...target} kind="ACCEPT" requestId={randomUUID()} />
-                <CommitmentForm {...target} kind="DECLINE" requestId={randomUUID()} />
-              </div>
-              <details>
-                <summary className="nr-link cursor-pointer">{t("counter")}</summary>
-                <CommitmentForm {...target} kind="COUNTER" requestId={randomUUID()}>
-                  <label>
-                    {t("newTerms")}
-                    <span className="nr-item-meta">{t("when")}</span>
-                    <textarea name="terms" required maxLength={2000} rows={4} defaultValue={item.terms} />
-                  </label>
-                  <p className="nr-item-meta">{t("counterHint")}</p>
-                </CommitmentForm>
-              </details>
-            </>
-          )}
+          {canReply && <CommitmentForm {...target} kind="REPLY" owner={owner} requestId={randomUUID()} />}
           {open(item) && !canReply && (
             <CommitmentForm {...target} kind={item.actorMemberId === memberId ? "WITHDRAW" : "DECLINE"} requestId={randomUUID()} />
           )}

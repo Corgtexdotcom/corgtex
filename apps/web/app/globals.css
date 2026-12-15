@@ -7,6 +7,7 @@
 @import "./styles/animations.css";
 @import "./styles/pages.css";
 @import "./styles/control-plane.css";
+@import "./styles/replies.css";
 
 * {
   box-sizing: border-box;

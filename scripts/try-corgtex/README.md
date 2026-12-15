@@ -4,11 +4,15 @@ Open **Try-Corgtex.html** in a current browser with JavaScript enabled. The sing
 
 ## Work through a task
 
-Start with **Repair plan** as Bee. Try **Best room?**, **Step-free?** or **Quick call?** under the draft. You can edit each suggestion or choose **Write my own**. Switching keeps your edits. **Ask Ari** shows a scripted example reply based on your choice. No message or calendar invitation leaves this tab.
+Follow Fieldnote Studio through a launch for Northstar. Start with **Launch plan** as Bee. The card offers two editable questions for Ari. Select either one or type directly into **Other**. Switching keeps your edits. Only **Ask Ari** sends the selected draft to the simulation. Replies are scripted for each path, including a fixed example for **Other**.
 
-To try an incomplete answer, choose **Step-free?** and then **Ask Ari**. Ari confirms that the lobby has a ramp. The draft now asks only whether both benches fit. Edit the follow-up and choose **Ask Ari** again. The example reply confirms where the benches fit and the card prepares a plan for review. An existing update or a draft you edited takes precedence.
+Try asking for the 14:00 UTC review. Ari confirms the backup but is waiting for client approval. The next question asks about that missing approval. Choose **Ask Ari** again and check the suggested task update against the answer. A saved or edited note takes precedence over a new suggestion.
 
-Compare Ari’s example reply with the proposed team note and edit it in place. **Ask a follow-up** lets you check the layout or setup time. You can also choose **Update task** directly to write your own plan. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
+**Ask a follow-up** reopens the reply choices. You can also use **Update task** to write your plan directly. **Save update** leaves the task open. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
+
+## Negotiate a review time
+
+Open **Friday review**. Finance delivers the final numbers at 11:30 UTC. Move the review to 12:00–14:00 UTC, accept Ari’s original 10:00–12:00 UTC slot or type a proposal into **Other**. Try “Friday at 15:45 UTC with the account leads”. **Propose change** shows Ari your exact wording. As Ari, accept, decline or write a counteroffer. Only accepted wording enters the team handoff. The Wednesday handoff stays unchanged throughout. No message or calendar invitation leaves this tab.
 
 ## Decide what comes next
 
@@ -25,16 +29,16 @@ Open **Later** on any unfinished card. These choices only change your queue.
 
 Choose a case in the top menu or follow the prompts in order. The page takes you to the person who can make the next decision. The team record shows the effect of each choice. Open **Details & options** to see the agreement, history, alternate rules where applicable, print and reset controls.
 
-Append the fragment to the file location to open a case directly, for example `Try-Corgtex.html#repair-desk`. Back and Forward switch cases while the page stays open. The link identifies just the starting exercise. It contains no decisions or member details.
+Append the fragment to the file location to open a case directly, for example `Try-Corgtex.html#friday-review`. Back and Forward switch cases while the page stays open. The link identifies just the starting exercise. It contains no decisions or member details.
 
 | Fragment | What to try |
 |---|---|
-| `#repair-plan` | Ask Ari which room has step-free access. Write a plan, edit the note and decide when the task is done. |
-| `#friday-review` | As Bee, suggest noon on Friday. Watch the calendar as Ari accepts or declines. **Other replies** shows alternate responses. The sender can also withdraw the offer in **Details & options**. |
-| `#repair-desk` | Pass as Bee, then volunteer as Eli. Only the volunteer covering the desk can release the shift. Try a release and check who is responsible now. |
-| `#team-calendar` | Test €301, then submit €270 once. Continue as Bee to give advice and return to Ari to decide. Changing the quote requires a fresh response. |
-| `#collection-hours` | Resolve the bus objection. Give separate responses as Bee and Eli, start the trial and jump to expiry or end it early. Check the fallback. |
-| `#tool-library` | Compare the council vote under another rule. Record the result under the adopted rule. Reset the case to explore a different decision. |
+| `#repair-plan` | Check the CRM backup and client signoff. Save and revise a launch plan. |
+| `#friday-review` | Choose a Friday slot or propose another. Take the other participant’s turn and check the team record. |
+| `#repair-desk` | Pass as Bee, then take Northstar’s support shift as Eli. Only Eli can release it. |
+| `#team-calendar` | Test a €301 quote for scheduling software, then submit €270 once. Give advice as Bee and decide as Ari. Changing the quote requires fresh advice. |
+| `#collection-hours` | Resolve the support coverage gap. Consent as Bee and Eli, start the trial and check the fallback after expiry. |
+| `#tool-library` | Compare voting rules. Verify the billing export or keep the block, then record the CRM pilot decision under the adopted rule. |
 
 You can skip ahead and return to unfinished cases. Simply visiting a case or letting an untouched case expire earns no progress. Once all six have outcomes, open **View team handoff** to review and print the shared results. Revisiting a case shows the current record. Resetting that case clears its result and reopens the exercise.
 
@@ -42,7 +46,7 @@ Every case has its own fictional clock. **Start over**, **Try a new week** or re
 
 ## Limits
 
-The four practice exercises bundle the same pure decision functions used by the server. The peer exchange is a simplified local illustration. Everyone using the exercise can see the scripted conversation under **Details & options**. Only the shared work appears in the calendar and printed handoff. This walkthrough cannot create real assignments, spend money, authenticate users, enforce privacy, send messages or save records. Use the [database-backed walkthrough](../practices-demo.md) for those application checks.
+The four practice exercises bundle the same pure decision functions used by the server. The peer exchange is a simplified local illustration. Everyone using the exercise can see the scripted conversation under **Details & options**. Only shared work appears in the team record and printed handoff. This walkthrough cannot create real assignments, spend money, authenticate users, enforce privacy, send messages or save records. Use the [database-backed walkthrough](../practices-demo.md) for those application checks.
 
 ## Rebuild and verify
 

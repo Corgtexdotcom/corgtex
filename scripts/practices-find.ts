@@ -153,7 +153,7 @@ export async function exerciseFinder({ team, cases, base, ownerPage, reader, rev
   }
   await ownerPage.goto(base + "/actions/commitments");
   await ownerPage.locator("article[data-kind=WITHDRAW]").waitFor();
-  assert.equal(await ownerPage.locator("form[data-kind=ACCEPT]").count(), 0);
+  assert.equal(await ownerPage.locator("form[data-kind=REPLY]").count(), 0);
   assert.equal(await prisma.action.count({ where: { workspaceId } }), 1);
   console.log("Verified closing a paused offer and rejoining without assignment");
   // An account created without a name cannot yet be assigned work. A real

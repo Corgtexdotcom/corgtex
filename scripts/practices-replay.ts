@@ -122,7 +122,9 @@ export async function exercisePractices(studio: Studio, measure: boolean) {
   const current = async (id: string) => (await listPractices(observer.actor, workspaceId, { caseId: id })).items[0];
 
   await capture(lead, "01-counteroffer");
-  await lead.locator('form[data-kind="ACCEPT"] button[type="submit"]').click();
+  const reply = lead.locator('form[data-kind="REPLY"]');
+  await reply.locator('input[name="reply"][value="ACCEPT"]').check();
+  await reply.locator('button[type="submit"]').click();
   await lead.getByRole("link", { name: "Open action", exact: true }).waitFor();
   assert.equal(await prisma.action.count({ where: { workspaceId } }), 2);
   assert.equal(await prisma.event.count({ where: { workspaceId, type: "action.published" } }), 2);

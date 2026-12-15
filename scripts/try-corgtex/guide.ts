@@ -18,12 +18,12 @@ export function guideFor(entry: Peer | Practice | Plan) {
 // conversation contributes no intermediate offers, declined hours or history.
 export function handoffFor(entry: Peer | Practice | Plan) {
   if ("done" in entry) {
-    if (!entry.update) return "Bee is choosing a room for Saturday. No plan yet.";
+    if (!entry.update) return "Bee is checking readiness for the Northstar CRM migration.";
     return (entry.done ? "Bee completed the plan. " : "Bee is still working on the plan. ") + entry.update;
   }
   if ("phase" in entry) {
     return previousWork + (entry.phase === "ACCEPT"
-      ? " Ari reviews the proposal on Friday 12 March, " + entry.slot + ". Action author · " + entry.by + "."
+      ? " Review agreement · " + entry.terms
       : " No Friday review is confirmed.");
   }
   const { state } = entry;
@@ -32,8 +32,8 @@ export function handoffFor(entry: Peer | Practice | Plan) {
       ? "Ended early." : state.phase === "DECLINED" ? "Declined." : "Unfilled.";
     return reason + " " + state.fallback;
   }
-  const terms = state.method === "ADVICE" ? "Ari approved " + euros(state.amountCents!) + " once after Bee’s advice."
-    : state.method === "SHIFT" ? state.ownerId + " covers Saturday 13 March, 09:00–12:00 UTC."
+  const terms = state.method === "ADVICE" ? "Ari approved " + euros(state.amountCents!) + " for one month of shift scheduling software."
+    : state.method === "SHIFT" ? state.ownerId + " covers Northstar support on Saturday 13 March, 09:00–12:00 UTC."
       : state.terms;
   return terms + " Authority ends " + asDate(state.endsAt) + ". " + state.fallback;
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { startTransition, useActionState, type ReactNode } from "react";
+import { startTransition, useActionState, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
+import { ReplyChoices } from "../../../../../../components/ReplyChoices";
 import { saveCommitment, type CommitmentResult } from "./actions";
 
 type FormState = { requestId: string; status: "idle" | CommitmentResult["status"] };
@@ -16,20 +17,25 @@ async function submit(previous: FormState, data: FormData): Promise<FormState> {
   }
 }
 
-export function CommitmentForm({
-  workspaceId, requestId, kind, threadId, version, focused, children,
-}: {
+type Props = {
   workspaceId: string;
   requestId: string;
-  kind: "OFFER" | "COUNTER" | "ACCEPT" | "DECLINE" | "WITHDRAW";
   threadId?: string;
   version?: number;
   focused?: boolean;
   children?: ReactNode;
-}) {
+} & ({ kind: "REPLY"; owner: string } | { kind: "OFFER" | "DECLINE" | "WITHDRAW"; owner?: never });
+
+export function CommitmentForm({ workspaceId, requestId, kind, owner, threadId, version, focused, children }: Props) {
   const t = useTranslations("commitments");
   const [state, action, pending] = useActionState<FormState, FormData>(submit, { status: "idle", requestId });
+  const [choice, setChoice] = useState("");
+  const [terms, setTerms] = useState("");
   const reload = state.status === "conflict" || state.status === "unavailable";
+  const command = kind !== "REPLY" ? kind : choice === "other" ? "COUNTER" :
+    choice === "ACCEPT" || choice === "DECLINE" ? choice : null;
+  const locked = pending || reload || (kind === "REPLY" && state.status === "saved");
+  const disabled = locked || !command || (command === "COUNTER" && !terms.trim());
 
   return (
     <form
@@ -41,16 +47,37 @@ export function CommitmentForm({
       onSubmit={(event) => {
         // Preserve fields after failed submissions and clear them only on confirmed success.
         event.preventDefault();
+        if (disabled) return;
         const data = new FormData(event.currentTarget);
+        if (kind === "REPLY") {
+          data.delete("reply");
+          // Never include an unsent alternative when accepting or declining.
+          if (command === "COUNTER") data.set("terms", terms);
+          else data.delete("terms");
+        }
         startTransition(() => action(data));
       }}
     >
       <input type="hidden" name="workspaceId" value={workspaceId} />
       <input type="hidden" name="requestId" value={state.requestId} />
-      <input type="hidden" name="kind" value={kind} />
+      <input type="hidden" name="kind" value={command ?? ""} />
       {threadId && <input type="hidden" name="threadId" value={threadId} />}
       {version !== undefined && <input type="hidden" name="expectedVersion" value={version} />}
       {children}
+      {kind === "REPLY" && <>
+        <ReplyChoices label={t("yourReply")} name="reply"
+          options={[
+            { value: "ACCEPT", label: t("accept") },
+            { value: "DECLINE", label: t("decline") },
+          ]}
+          otherLabel={t("other")} placeholder={t("newTerms")} otherName="terms"
+          value={choice} text={terms} onSelect={setChoice} onText={setTerms}
+          disabled={locked || state.status === "failed"} />
+        <div role="status" className="nr-item-meta">
+          {command === "ACCEPT" ? t("publish", { owner }) : command === "COUNTER" ? t("counterHint") :
+            command === "DECLINE" ? t("declineHint") : null}
+        </div>
+      </>}
       {state.status === "saved" && <span role="status" className="form-message form-message-success">{t("saved")}</span>}
       {state.status !== "idle" && state.status !== "saved" && (
         <div role="alert" className="form-message form-message-error">
@@ -61,8 +88,9 @@ export function CommitmentForm({
         </div>
       )}
       <div>
-        <button type="submit" className={kind === "WITHDRAW" || kind === "DECLINE" ? "secondary" : undefined} disabled={pending || reload}>
-          {pending ? t("saving") : t(`submit.${kind}`)}
+        <button type="submit" className={command === "WITHDRAW" || command === "DECLINE" ? "secondary" : undefined}
+          disabled={disabled}>
+          {pending ? t("saving") : command ? t(`submit.${command}`) : t("sendReply")}
         </button>
       </div>
     </form>

@@ -23,9 +23,10 @@
 }
 .root svg { flex-shrink: 0; }
 .root p, .root h1, .root h2 { margin: 0; }
-.root :is(button, a, summary, input) { min-height: 44px; }
-.root :is(button, a, input, textarea) { min-width: 0; max-width: 100%; white-space: normal; }
-.root :is(input, textarea) {
+.root :is(button, a, summary, input:not([type=radio])) { min-height: 44px; }
+.root :is(button, a, input, textarea) { min-width: 0; max-width: 100%; }
+.root :is(button, a) { white-space: normal; }
+.composer > label :is(input, textarea), .draft textarea {
   width: 100%;
   padding: 10px 12px;
   background: var(--surface-strong);
@@ -36,7 +37,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
 }
-.root textarea { resize: vertical; white-space: pre-wrap; }
+.composer > label textarea, .draft textarea { resize: vertical; white-space: pre-wrap; }
 .root :is(button.link, a, summary span, .thread summary) {
   color: var(--accent);
   background: transparent;
@@ -91,29 +92,8 @@
 .assist .meta { line-height: 1.4; }
 .assist:has([data-dismiss-suggestion]) { justify-content: space-between; }
 .assist:has([data-dismiss-suggestion]) .meta { order: -1; flex: 1 1 150px; min-width: 0; color: var(--text); }
-.replies { display: flex; flex-wrap: wrap; gap: 0 8px; }
-.replies button {
-  color: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: 550;
-  padding: 0;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  border-radius: var(--radius-full);
-}
-.replies button span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 13px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--line);
-  line-height: 1.4;
-}
-.replies button:hover span { border-color: var(--accent); }
-.replies button[aria-pressed=true] span { background: var(--accent-soft); border-color: var(--accent); }
-.replies button:focus-visible { outline-offset: 0; }
+.effect { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.effect button { flex-shrink: 0; }
 .actions button[data-task-actions] { min-width: 44px; justify-content: center; margin-inline-start: auto; }
 .actions button[data-task-actions]:is(:hover, [aria-expanded=true]) { background: var(--accent-soft); }
 .draft textarea { display: block; line-height: 1.4; }
@@ -121,7 +101,7 @@
   .draft textarea { field-sizing: content; min-height: calc(2lh + 24px); max-height: 10lh; resize: none; }
 }
 .composer .meta { line-height: 1.45; }
-.composer label { display: grid; gap: 6px; min-width: 0; font-weight: 600; font-size: var(--text-sm); }
+.composer > label { display: grid; gap: 6px; min-width: 0; font-weight: 600; font-size: var(--text-sm); }
 .composer .actions { margin-top: 4px; }
 .options .meta { margin-bottom: 16px; }
 .options .link { margin-top: 8px; }
@@ -155,17 +135,12 @@
   .composer, .info { gap: 8px; }
   .info { margin-bottom: 10px; }
   .composer { margin-top: 12px; }
-  .replies { gap: 0 5px; }
-  .replies button { font-size: .8125rem; }
-  .replies button span { padding-inline: 9px; }
   .actions { gap: 4px 12px; }
   .actions button:not(.link) { padding-inline: 12px; }
   .root footer { margin-top: 14px; gap: 2px; }
   .info time { margin-inline-start: 0; }
 }
 @media (max-width: 375px) {
-  .replies button span { padding-inline: 5px; }
-  .replies button svg { display: none; }
   .composer .actions { column-gap: 5px; flex-wrap: nowrap; }
   .composer .actions button:not(.link) { font-size: var(--text-sm); padding: 9px; line-height: 1.25; }
   .actions button[data-organize] { flex-shrink: 0; }

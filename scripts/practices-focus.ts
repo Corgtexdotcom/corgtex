@@ -48,7 +48,7 @@ async function main() {
   const assign = (days: number, title: string, bodyMd?: string) => createAction(owner.actor, {
     workspaceId, assigneeMemberId: memberId, isPrivate: false, title, bodyMd, dueAt: due(days),
   });
-  const first = await assign(7, "Confirm Saturday’s booking hours");
+  const first = await assign(7, "Confirm client onboarding hours");
   const notes = "Cancel a sample booking and check that the slot reopens. Try the web form or the app.";
   const second = await assign(14, "Test the cancellation link", notes);
   const comparison = "Compare last month’s scheduling costs with the new quote";
@@ -87,26 +87,32 @@ async function main() {
       if (request.url().endsWith("/suggest")) aiCalls.push(request.url());
     });
     const task = (page: Page, id: string) => page.locator('[data-focus-task="' + id + '"]');
-    const message = (page: Page) => page.locator("textarea[name=message]");
+    const message = (page: Page) => page.locator("textarea[name=message], form[data-intent=comment] textarea[name=other]");
     const intent = (card: Locator) => card.locator("form[data-intent]").getAttribute("data-intent");
     const choice = (page: Page, value: string) => page.locator('button[data-intent-choice="' + value + '"]');
+    const answer = (page: Page, value: string) => page.locator('input[name=reply][value="' + value + '"]');
     async function checkReplies(page: Page) {
       assert.equal(await page.locator("[data-focus-task] select").count(), 0);
-      // Inspect layout rows independently of the button's hover animation.
-      const rows = await page.evaluate(() =>
-        Array.from(document.querySelectorAll<HTMLButtonElement>("[data-replies] button"), node => node.offsetTop));
-      assert.equal(new Set(rows).size, 1, "Keep quick replies on one line");
-      for (const value of ["question", "call", "comment"]) {
-        const option = choice(page, value);
-        assert.ok(await option.isVisible() && await option.isEnabled(), value + " must be available directly");
-        assert.equal(await option.getAttribute("type"), "button");
-        assert.ok((await option.innerText()).trim(), value + " needs a visible label");
-        assert.ok(await option.evaluate(el => el.getBoundingClientRect().height >= 44), value + " needs a touch target");
+      assert.equal(await page.locator("[data-replies] input[type=radio]").count(), 3);
+      assert.equal(await page.locator("[data-replies] input:checked").count(), 1);
+      assert.ok(await page.locator("textarea[name=other]").isEditable());
+      for (const key of ["question", "call", "other"]) {
+        const row = page.locator('[data-replies] [data-choice="' + key + '"]');
+        assert.ok(await row.isVisible() && await answer(page, key).isEnabled(), key + " must be available directly");
+        const text = await row.evaluate(el => el.querySelector("textarea")?.value || el.textContent);
+        if (key !== "other") assert.ok(text?.includes("?"), key + " must show a full reply");
+        assert.ok(await row.evaluate(el => el.getBoundingClientRect().height >= 44), key + " needs a touch target");
       }
     }
     async function compose(page: Page, value: string) {
-      if (!["question", "call", "comment"].includes(value)) await page.locator("[data-task-actions]").click();
-      await choice(page, value).click();
+      if (["question", "call", "comment"].includes(value)) {
+        const open = page.locator("[data-open-reply]");
+        if (await open.isVisible()) await open.click();
+        await answer(page, value === "comment" ? "other" : value).check();
+      } else {
+        await page.locator("[data-task-actions]").click();
+        await choice(page, value).click();
+      }
       assert.equal(await intent(page.locator("[data-focus-task]")), value);
     }
     async function submit(page: Page, intent: string) {
@@ -130,12 +136,13 @@ async function main() {
     assert.equal(await card.locator("[data-suggest]").count(), 0, "Fake provider must not offer AI");
     assert.equal(await intent(card), "question");
     await checkReplies(desktop);
-    assert.equal(await choice(desktop, "question").getAttribute("aria-pressed"), "true");
+    assert.ok(await answer(desktop, "question").isChecked());
+    assert.doesNotMatch(await card.innerText(), /Recommended/);
     assert.ok(await message(desktop).isVisible() && await message(desktop).isEditable());
     await capture(desktop, "01-question");
     const draft = await message(desktop).inputValue();
     assert.ok(draft.trim());
-    const question = "Can you confirm when the last booking should end on Saturday?";
+    const question = "When should the last onboarding call end on Friday?";
     await message(desktop).fill(question);
     const more = card.locator("[data-task-actions]");
     await more.press("Enter");
@@ -144,17 +151,21 @@ async function main() {
     assert.equal(await more.getAttribute("aria-expanded"), "false");
     assert.ok(await more.evaluate(el => el === document.activeElement));
     assert.equal(await message(desktop).inputValue(), question);
-    await choice(desktop, "call").press("Enter");
-    assert.equal(await choice(desktop, "question").getAttribute("aria-pressed"), "false");
-    assert.equal(await choice(desktop, "call").getAttribute("aria-pressed"), "true");
+    await answer(desktop, "question").press("ArrowDown");
+    assert.equal(await answer(desktop, "question").isChecked(), false);
+    assert.ok(await answer(desktop, "call").isChecked());
+    await answer(desktop, "call").press("Enter");
+    assert.deepEqual(await discussion(), [], "Confirm only with the explicit post action");
     assert.notEqual(await message(desktop).inputValue(), question);
-    await compose(desktop, "comment");
-    assert.equal(await message(desktop).inputValue(), "");
+    const other = desktop.locator("textarea[name=other]");
+    await other.fill("  ");
+    assert.ok(await answer(desktop, "other").isChecked());
     assert.ok(await card.locator("[data-submit-task]").isDisabled());
-    await message(desktop).fill("Checking the booking sheet.");
+    await other.fill("I’ll check with the onboarding team.");
+    await capture(desktop, "02-other");
     await compose(desktop, "call");
     await compose(desktop, "comment");
-    assert.equal(await message(desktop).inputValue(), "Checking the booking sheet.");
+    assert.equal(await message(desktop).inputValue(), "I’ll check with the onboarding team.");
     await compose(desktop, "question");
     assert.equal(await message(desktop).inputValue(), question);
     await desktop.setViewportSize({ width: 320, height: 640 });
@@ -216,7 +227,7 @@ async function main() {
     assert.deepEqual(requests, [], "Opening a task or editing a draft must not call AI");
     await next.locator("[data-suggest]").click();
     await next.locator("[data-dismiss-suggestion]").waitFor();
-    assert.equal(await next.locator("[data-intent-choice]:visible").count(), 0, "Keep the AI preview separate");
+    assert.equal(await next.locator("[data-replies], [data-open-reply]").count(), 0, "Keep the AI preview separate");
     assert.deepEqual(requests, [{ method: "POST", body: {
       expectedVersion: second.version, expectedUpdatedAt: second.updatedAt.toISOString(), locale: "en",
     } }]);
@@ -285,8 +296,11 @@ async function main() {
     // A fresh signed-in browser must see personal ordering, but the same shared deadlines.
     const phone = await open("es", 320, "actions");
     await task(phone, second.id).waitFor();
-    await checkReplies(phone);
+    assert.equal(await phone.locator("[data-replies]").count(), 0);
     await capture(phone, "03-priority-es");
+    await phone.locator("[data-open-reply]").click();
+    await checkReplies(phone);
+    await capture(phone, "03-replies-es");
     await move(phone, "NORMAL");
     await phone.reload();
     await task(phone, first.id).waitFor();
@@ -329,8 +343,8 @@ async function main() {
     }
 
     await compose(phone, "edit");
-    const title = "Publish Saturday’s booking hours";
-    const body = "The last appointment must finish by 16:00 UTC. Update the booking form and opening hours.";
+    const title = "Publish client onboarding hours";
+    const body = "Onboarding calls must finish by 16:00 UTC. Update the client portal.";
     const date = due(6).toISOString().slice(0, 10);
     await phone.locator("input[name=title]").fill(title);
     await phone.locator("textarea[name=bodyMd]").fill(body);
@@ -345,7 +359,7 @@ async function main() {
     await submit(phone, "start");
     assert.equal((await action()).status, "IN_PROGRESS");
     await compose(phone, "complete");
-    const note = "The booking form now stops taking appointments at 16:00 UTC.";
+    const note = "The client portal now shows onboarding calls ending at 16:00 UTC.";
     await message(phone).fill(note);
     await capture(phone, "06-complete-es");
     await submit(phone, "complete");
@@ -384,32 +398,35 @@ async function main() {
 
     // New tasks arrive in due-date order. Use the same session and the real
     // conversation, checklist, revision checks and queue with no AI overrides.
-    const keys = await assign(1, "Open the workshop", "Waiting for the venue keys.");
-    const setup = await assign(2, "Prepare the repair desk");
-    const steps = ["Set up the benches", "Check the step-free route"];
+    const launch = await assign(1, "Launch the client portal", "Waiting for the client signoff.");
+    const setup = await assign(2, "Prepare the CRM migration");
+    const steps = ["Validate the source accounts", "Reconcile the import totals"];
     for (const title of steps) await createActionChecklistItem(owner.actor, { workspaceId, actionId: setup.id, title });
-    const room = await assign(3, "Choose a room for Saturday", "We need space for two benches.");
+    const billing = await assign(3, "Select a billing data source", "Confirm the source for monthly billing.");
     const reply = (bodyMd: string) => postDeliberationEntry(owner.actor, {
-      workspaceId, parentType: "ACTION", parentId: room.id, entryType: "REACTION", bodyMd,
+      workspaceId, parentType: "ACTION", parentId: billing.id, entryType: "REACTION", bodyMd,
     });
-    const confirmed = "Confirmed: Use the lobby for both benches.";
+    const confirmed = "Confirmed: Use the finance export for billing.";
     await reply(confirmed);
     const callsBefore = aiCalls.length;
     await desktop.setViewportSize({ width: 390, height: 844 });
     await desktop.reload();
-    const blocked = task(desktop, keys.id);
+    const blocked = task(desktop, launch.id);
     await blocked.waitFor();
     assert.equal(await intent(blocked), "question");
     await checkReplies(desktop);
-    assert.match(await message(desktop).inputValue(), /venue keys/i);
+    assert.match(await message(desktop).inputValue(), /client signoff/i);
+    assert.match(await blocked.innerText(), /Recommended/);
     await capture(desktop, "11-blocked");
     await move(desktop, "skip");
-    assert.deepEqual(await discussion(keys.id), []);
+    assert.deepEqual(await discussion(launch.id), []);
 
     const checklist = task(desktop, setup.id);
     await checklist.waitFor();
     assert.equal(await intent(checklist), "step");
     assert.ok((await checklist.innerText()).includes(steps[0]));
+    assert.equal(await checklist.locator("[data-replies]").count(), 0);
+    assert.ok(await checklist.locator("[data-open-reply]").isVisible());
     await capture(desktop, "12-checklist");
     await checklist.locator("[data-submit-task]").click();
     await checklist.getByText(steps[1]).first().waitFor();
@@ -429,42 +446,42 @@ async function main() {
     assert.equal((await prisma.action.findUniqueOrThrow({ where: { id: setup.id } })).status, "OPEN");
     await move(desktop, "skip");
 
-    const answered = task(desktop, room.id);
+    const answered = task(desktop, billing.id);
     await answered.waitFor();
     assert.equal(await intent(answered), "note");
     assert.ok((await answered.innerText()).includes(confirmed));
-    assert.match(await message(desktop).inputValue(), /use the lobby for both benches/i);
+    assert.match(await message(desktop).inputValue(), /use the finance export for billing/i);
     assert.ok(await message(desktop).isEditable());
-    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed]);
+    assert.deepEqual((await discussion(billing.id)).map(entry => entry.bodyMd), [confirmed]);
     await capture(desktop, "13-answer");
-    await message(desktop).fill("Let's use the lobby and leave the ramp clear.");
+    await message(desktop).fill("Use the approved finance export for invoicing.");
     await compose(desktop, "call");
     await compose(desktop, "note");
-    assert.equal(await message(desktop).inputValue(), "Let's use the lobby and leave the ramp clear.");
-    const correction = "The lobby is now closed for repairs.";
+    assert.equal(await message(desktop).inputValue(), "Use the approved finance export for invoicing.");
+    const correction = "The finance export is missing this month’s renewals.";
     await reply(correction);
     const stale = desktop.waitForResponse(response =>
-      response.url() === taskUrl(room.id) && response.request().method() === "PATCH");
+      response.url() === taskUrl(billing.id) && response.request().method() === "PATCH");
     await answered.locator("[data-submit-task]").click();
     assert.equal((await stale).status(), 409);
     await desktop.locator("[data-task-focus] [role=alert]").waitFor();
-    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed, correction]);
-    const currentRoom = () => prisma.action.findUniqueOrThrow({ where: { id: room.id } });
-    assert.equal((await currentRoom()).bodyMd, room.bodyMd);
-    const replacement = "Confirmed: Use the studio for both benches.";
+    assert.deepEqual((await discussion(billing.id)).map(entry => entry.bodyMd), [confirmed, correction]);
+    const currentBilling = () => prisma.action.findUniqueOrThrow({ where: { id: billing.id } });
+    assert.equal((await currentBilling()).bodyMd, billing.bodyMd);
+    const replacement = "Confirmed: Use the updated ledger for billing.";
     await reply(replacement);
     await desktop.reload();
     await desktop.locator("button[data-queue]").click();
-    await desktop.locator('[data-pick="' + room.id + '"]').click();
+    await desktop.locator('[data-pick="' + billing.id + '"]').click();
     await answered.waitFor();
-    assert.equal(await message(desktop).inputValue(), "Use the studio for both benches.");
-    const finalNote = "Use the studio and leave the entrance clear.";
+    assert.equal(await message(desktop).inputValue(), "Use the updated ledger for billing.");
+    const finalNote = "Use the updated ledger and verify renewal totals.";
     await message(desktop).fill(finalNote);
     await submit(desktop, "note");
-    assert.equal((await currentRoom()).bodyMd, room.bodyMd + "\n\n" + finalNote);
-    assert.equal((await currentRoom()).status, "OPEN");
+    assert.equal((await currentBilling()).bodyMd, billing.bodyMd + "\n\n" + finalNote);
+    assert.equal((await currentBilling()).status, "OPEN");
     assert.notEqual(await intent(answered), "note");
-    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed, correction, replacement]);
+    assert.deepEqual((await discussion(billing.id)).map(entry => entry.bodyMd), [confirmed, correction, replacement]);
     await capture(desktop, "14-saved");
     await answered.locator("[data-task-actions]").click();
     await choice(desktop, "edit").waitFor();

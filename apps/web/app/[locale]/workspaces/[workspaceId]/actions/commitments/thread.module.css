@@ -8,11 +8,9 @@
 }
 
 .thread :is(h2, p, ol) { margin: 0; }
-.thread :is(details, form, button, textarea) { max-width: 100%; min-width: 0; }
-.thread :is(summary, a, button) { white-space: normal; }
-.thread :is(button, summary) { min-height: 44px; }
-.thread summary { padding: 12px 0; }
-.thread summary:hover { text-decoration: underline; }
+.thread :is(form, button, textarea) { max-width: 100%; min-width: 0; }
+.thread :is(a, button) { white-space: normal; }
+.thread button { min-height: 44px; }
 
 .label { padding-top: 8px; font-size: var(--text-sm); }
 .step {

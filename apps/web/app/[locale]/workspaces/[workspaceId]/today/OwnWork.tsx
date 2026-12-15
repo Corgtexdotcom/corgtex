@@ -9,9 +9,9 @@ const copy = {
   en: {
     audience: "You’ll own this action. Members who can view shared work will see the title and can open the notes.",
     title: "What will you do?",
-    example: "Confirm Saturday’s repair desk hours",
+    example: "Confirm support coverage for the client launch",
     note: "What should someone else know?",
-    noteExample: "Check the rota by Friday. If nobody can cover the desk, update the opening hours.",
+    noteExample: "Check the rota by Friday and share the escalation contact with the client.",
     due: "Due date (optional, UTC)",
     publish: "Publish and assign to me",
     saving: "Publishing…",
@@ -25,9 +25,9 @@ const copy = {
   es: {
     audience: "Tú serás responsable de esta acción. Quienes tengan acceso al trabajo compartido verán el título y podrán leer las notas.",
     title: "¿Qué vas a hacer?",
-    example: "Confirmar el horario del taller de reparaciones del sábado",
+    example: "Confirmar los turnos de soporte para el lanzamiento",
     note: "¿Qué debe saber el resto del equipo?",
-    noteExample: "Revisar los turnos antes del viernes. Si nadie puede cubrir el turno, actualizar el horario de apertura.",
+    noteExample: "Revisar los turnos antes del viernes e indicar al cliente a quién contactar en caso de incidencia.",
     due: "Fecha límite (opcional, UTC)",
     publish: "Publicar y asignarme la acción",
     saving: "Publicando…",

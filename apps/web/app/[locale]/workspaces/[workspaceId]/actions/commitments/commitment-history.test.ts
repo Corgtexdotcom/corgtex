@@ -68,7 +68,14 @@ describe("private offer detail", () => {
     expect(card).toContain(text.yourReply);
     expect(card).toContain(counter.terms);
     expect(card).not.toContain(first.terms);
-    expect(card).toContain('data-kind="ACCEPT"');
+    expect(card).toContain('data-kind="REPLY"');
+    expect(card).toContain(text.accept);
+    expect(card).toContain(text.decline);
+    expect(card).toContain(text.other);
+    expect(card).toContain('name="terms"');
+    expect(card).not.toContain("<details");
+    expect(card).not.toContain('checked=""');
+    expect(card.match(/<button[^>]*type="submit"[^>]*>/g)).toEqual([expect.stringContaining("disabled")]);
     expect(card).toContain('name="expectedVersion" value="2"');
     expect(card).not.toContain('data-kind="OFFER"');
     expect(log).toContain(text.earlierTerms);
@@ -83,7 +90,7 @@ describe("private offer detail", () => {
     const sent = await render();
     expect(sent).toContain("Waiting for Ari");
     expect(sent).toContain('data-kind="WITHDRAW"');
-    expect(sent).not.toContain('data-kind="ACCEPT"');
+    expect(sent).not.toContain('data-kind="REPLY"');
     expect(sent).not.toContain('data-kind="DECLINE"');
   });
 

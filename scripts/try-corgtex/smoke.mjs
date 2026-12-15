@@ -75,69 +75,65 @@ async function exercise(width, height) {
       assert.equal(await details.evaluate(node => node.open), false);
       assert.equal(await later.evaluate(node => node.open), false);
       assert.deepEqual(await page.locator("button.primary:visible").allTextContents(), [primary]);
-      const actions = page.locator("button:visible:not([data-undo], .composer [data-reply])");
-      assert.ok(await actions.count() <= 2, "Too many visible actions for " + primary);
+      assert.ok(await page.locator("button:visible:not([data-undo])").count() <= 2, "Too many visible actions for " + primary);
     };
 
-    const composer = page.locator(".composer");
-    const step = () => composer.getAttribute("data-step");
-    const quick = key => composer.locator('button[data-reply="' + key + '"]');
-    const editUpdate = () => composer.locator("button[data-edit-update]").click();
-    const followUp = () => composer.locator("button[data-follow-up]").click();
-    const suggestions = async (active, keys) => {
-      assert.equal(await step(), active);
-      assert.equal(await composer.locator("select").count(), 0);
-      assert.equal(await composer.locator("button[data-reply]:visible").count(), keys.length + 1);
-      assert.equal(await composer.locator("[data-replies] button:visible").count(), keys.length);
-      const tops = await composer.locator("[data-replies] button").evaluateAll(nodes =>
-        nodes.map(node => node.getBoundingClientRect().top));
-      assert.equal(new Set(tops).size, 1, "Keep short replies on one line at " + width + "px");
-      for (const key of [...keys, "custom"]) {
-        const chip = quick(key);
-        assert.ok(await chip.isVisible() && await chip.isEnabled());
-        assert.equal(await chip.getAttribute("aria-pressed"), String(key === active));
-        assert.ok(await chip.evaluate(node => {
-          const box = node.getBoundingClientRect();
-          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-          return node.tabIndex >= 0 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth &&
+    const replies = page.locator("[data-replies]");
+    const radio = value => replies.locator('input[name=reply][value="' + value + '"]');
+    const message = replies.locator("textarea[name=message]");
+    const other = replies.locator("textarea[name=other]");
+    const update = page.getByLabel("Team update", { exact: true });
+    const reply = page.locator("[data-conversation]");
+    const handoff = () => page.locator("[data-handoff]").textContent();
+    const editUpdate = () => page.locator("[data-edit-update]").click();
+    const followUp = () => page.locator("[data-follow-up]").click();
+    const inlineDraft = async editor => {
+      assert.ok(await editor.isVisible() && await editor.isEditable());
+      assert.ok(await editor.evaluate(node => node.scrollHeight <= node.clientHeight + 1), "Draft needs scrolling");
+      return editor.inputValue();
+    };
+    const answers = async (first, second) => {
+      await replies.waitFor();
+      assert.equal(await page.locator("[data-goal] select").count(), 0);
+      assert.deepEqual(await replies.locator('input[type=radio][name=reply]:visible')
+        .evaluateAll(nodes => nodes.map(node => node.value)), [first, second, "other"]);
+      assert.ok(await other.isVisible() && await other.isEditable(), "Other must allow typing directly");
+      const box = await page.locator("[data-goal]").boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= height, "Question, answers and action must fit together at " + width);
+      for (const key of [first, second, "other"]) {
+        const row = replies.locator('[data-choice="' + key + '"]');
+        assert.ok(await row.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth &&
             node.scrollWidth <= node.clientWidth + 1 && node.contains(hit);
         }), "Unreachable or clipped reply at " + width + "px: " + key);
       }
     };
-    const message = page.getByLabel("Message to Ari");
-    const update = page.getByLabel("Team update", { exact: true });
-    const reply = page.locator("[data-conversation]");
-    const inlineDraft = async editor => {
-      assert.ok(await editor.isVisible() && await editor.isEditable());
-      assert.ok(await editor.evaluate(node => node.scrollHeight <= node.clientHeight + 1), "Draft needs scrolling");
-      const box = await page.locator("[data-goal]").boundingBox();
-      assert.ok(box.y >= 0 && box.y + box.height <= height, "Task context and action must fit together");
-      return editor.inputValue();
-    };
     await state("TASK");
     await progress(0);
     await simple("Ask Ari");
-    await suggestions("details", ["details", "access", "call"]);
+    await answers("details", "call");
+    assert.ok(await radio("details").isChecked());
+    assert.match(await replies.innerText(), /recommended/i);
     const question = await inlineDraft(message);
-    assert.match(question, /step-free/i);
+    assert.match(question, /CRM|export/i);
     assert.equal(await reply.isVisible(), false);
     await check("task");
 
-    // The suggested path takes three explicit decisions, with no editor-opening clicks.
+    // Choosing, saving and closing are three separate decisions.
     await button("Ask Ari").press("Enter");
     await simple("Save update");
     assert.ok(await reply.isVisible());
     assert.match(await reply.innerText(), /Ari/);
-    assert.match(await reply.innerText(), /lobby/i);
-    assert.equal(await step(), "update");
-    assert.equal(await composer.locator("[data-reply]:visible").count(), 0);
+    assert.equal(await replies.isVisible(), false);
     const suggestion = await inlineDraft(update);
-    assert.match(suggestion, /lobby/i);
-    assert.ok(!(await page.locator("[data-handoff]").innerText()).includes(suggestion));
+    assert.match(suggestion, /CRM/i);
+    assert.ok(!(await handoff()).includes(suggestion));
     await check("suggestion");
     await click("Save update");
     await simple("Mark done");
-    await has(suggestion, "[data-handoff]");
+    assert.ok((await handoff()).includes(suggestion));
     await progress(0);
     await click("Mark done");
     await state("DONE");
@@ -146,25 +142,25 @@ async function exercise(width, height) {
     await state("TASK");
     await progress(0);
 
-    // One confirmed requirement should lead to one specific follow-up, never a room plan.
-    await quick("access").press("Space");
-    await suggestions("access", ["details", "access", "call"]);
+    // Switch responses with the keyboard without asking Ari. A partial answer
+    // should lead to a question about approval instead of a premature plan.
+    await radio("details").press("ArrowDown");
+    assert.ok(await radio("call").isChecked());
     assert.equal(await reply.isVisible(), false);
-    assert.notEqual(await message.inputValue(), question);
-    assert.match(await inlineDraft(message), /step-free/);
+    assert.match(await inlineDraft(message), /14:00/);
     await click("Ask Ari");
     await simple("Ask Ari");
-    await suggestions("space", ["space", "call"]);
-    assert.match(await reply.innerText(), /Ari · example reply.*ramp/s);
-    assert.match(await inlineDraft(message), /both benches/);
-    await has("Bench space is still unconfirmed.", "#cue");
+    await answers("approval", "call");
+    assert.ok(await radio("approval").isChecked());
+    assert.match(await reply.innerText(), /backup/i);
+    assert.match(await inlineDraft(message), /approv|sign.off/i);
     await check("follow-up");
     await editUpdate();
     assert.equal(await update.inputValue(), "");
     assert.ok(await button("Save update").isDisabled());
     await followUp();
-    assert.equal(await step(), "space");
-    const clarification = "Can we fit both benches without blocking the ramp or door?";
+    assert.ok(await radio("approval").isChecked());
+    const clarification = "Can the finance contact confirm approval today?";
     await message.fill(clarification);
     await manage("Skip for now");
     await at("friday-review");
@@ -173,64 +169,50 @@ async function exercise(width, height) {
     assert.equal(await message.inputValue(), clarification);
     await button("Ask Ari").press("Enter");
     await simple("Save update");
-    await has("east wall", "[data-conversation]");
     const prepared = await inlineDraft(update);
-    assert.match(prepared, /east wall/);
-    assert.match(prepared, /ramp clear/);
+    assert.match(prepared, /CRM/i);
     await check("prepared");
     await printView(false, async () => {
-      assert.doesNotMatch(await page.locator("body").innerText(), /ramp or door|east wall|measured/);
+      const printed = await page.locator("body").innerText();
+      assert.ok(!printed.includes(clarification) && !printed.includes(prepared));
     });
     await click("Save update");
-    await has(prepared, "[data-handoff]");
+    assert.ok((await handoff()).includes(prepared));
     await printView(false, async () => {
       await has(prepared, "body");
-      assert.doesNotMatch(await page.locator("body").innerText(), /ramp or door|measured/);
+      assert.doesNotMatch(await page.locator("body").innerText(), /finance contact/);
     });
     await progress(0);
     await tool("Reset case");
 
-    // The next question reflects what Ari has already answered.
-    await click("Ask Ari");
-    await followUp();
-    await suggestions("layout", ["layout", "call"]);
-    assert.match(await message.inputValue(), /Where in the lobby/);
-    await click("Ask Ari");
-    assert.match(await update.inputValue(), /east wall/);
-    await followUp();
-    await suggestions("setup", ["setup", "call"]);
-    await click("Ask Ari");
-    assert.match(await update.inputValue(), /08:30/);
-    await tool("Reset case");
-
-    // Even a newly supported plan cannot replace Bee’s own unsent words.
+    // Working on a reply should never replace an unsent team note.
     await editUpdate();
-    await update.fill("Keep the south entrance clear.");
+    await update.fill("Wait for the migration sign-off.");
     await followUp();
-    await quick("access").click();
+    await radio("call").check();
     await button("Ask Ari").dblclick();
-    assert.equal(await step(), "space", "A double click must not ask the follow-up for Bee");
+    assert.ok(await radio("approval").isChecked(), "A double click must not ask the follow-up for Bee");
     await editUpdate();
-    assert.equal(await update.inputValue(), "Keep the south entrance clear.");
+    assert.equal(await update.inputValue(), "Wait for the migration sign-off.");
     await followUp();
     await click("Ask Ari");
-    assert.equal(await update.inputValue(), "Keep the south entrance clear.");
-    assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /south entrance|east wall/);
+    assert.equal(await update.inputValue(), "Wait for the migration sign-off.");
+    assert.doesNotMatch(await handoff(), /migration sign-off/);
     await tool("Reset case");
 
     // Bee can write the plan directly without asking Ari or committing a draft.
     await editUpdate();
-    await update.fill("Use the library foyer.");
+    await update.fill("Review the migration report first.");
     await followUp();
     assert.equal(await message.inputValue(), question);
     await editUpdate();
-    assert.equal(await update.inputValue(), "Use the library foyer.");
+    assert.equal(await update.inputValue(), "Review the migration report first.");
     assert.equal(await reply.isVisible(), false);
     await printView(false, async () => {
-      assert.doesNotMatch(await page.locator("body").innerText(), /library foyer/);
+      assert.doesNotMatch(await page.locator("body").innerText(), /migration report/);
     });
     await click("Save update");
-    await has("Use the library foyer.", "[data-handoff]");
+    assert.match(await handoff(), /migration report/);
     assert.equal(await reply.isVisible(), false);
     await tool("Reset case");
     await simple("Ask Ari");
@@ -245,7 +227,7 @@ async function exercise(width, height) {
     await at("team-calendar");
     await manage("Remove priority");
     await page.locator('article[data-position="normal"]').waitFor();
-    await manage("Bring back · Repair plan");
+    await manage("Bring back · Launch plan");
     await at("repair-plan");
     await manage("Move to backlog");
     await at("friday-review");
@@ -259,27 +241,27 @@ async function exercise(width, height) {
     await at("repair-plan");
     await page.locator('article[data-position="normal"]').waitFor();
     await manage("Prioritize");
-    const privateText = "Can we enter the lobby through the side door?";
+    const privateText = "Has the finance contact reviewed the export?";
     await message.fill("   ");
     assert.ok(await button("Ask Ari").isDisabled());
     await message.fill(privateText);
-    await quick("custom").click();
-    assert.equal(await message.inputValue(), "");
+    await other.fill("   ");
+    assert.ok(await radio("other").isChecked());
     assert.ok(await button("Ask Ari").isDisabled());
-    await message.fill("Where can visitors park?");
+    await other.fill("Who is the launch owner?");
     await editUpdate();
     await choose(1);
     await at("friday-review");
+    assert.equal(await other.inputValue(), "", "An unsent question must stay on its own card");
     await choose(0);
     await at("repair-plan");
     await followUp();
-    assert.equal(await step(), "custom");
-    assert.equal(await message.inputValue(), "Where can visitors park?");
-    await quick("call").press("Enter");
+    assert.ok(await radio("other").isChecked());
+    assert.equal(await other.inputValue(), "Who is the launch owner?");
+    await radio("call").check();
     assert.match(await message.inputValue(), /14:00/);
-    await quick("custom").click();
-    assert.equal(await message.inputValue(), "Where can visitors park?");
-    await quick("details").click();
+    assert.equal(await other.inputValue(), "Who is the launch owner?");
+    await radio("details").check();
     assert.equal(await message.inputValue(), privateText);
     await manage("Skip for now");
     await at("friday-review");
@@ -288,101 +270,147 @@ async function exercise(width, height) {
     assert.equal(await message.inputValue(), privateText);
     assert.equal(await reply.isVisible(), false);
     await check("ask");
-    // At desktop width the second click can land on the new Save update button.
     await button("Ask Ari").dblclick();
     assert.ok(await update.isVisible(), "Double-clicking Ask Ari must leave the suggestion open for review");
-    assert.ok(!(await page.locator("[data-handoff]").innerText()).includes(suggestion));
+    assert.ok(!(await handoff()).includes(suggestion));
     assert.ok(await reply.isVisible());
     await options();
     await has(privateText, "[data-options] .history");
     await options(false);
     await page.locator('article[data-position="priority"]').waitFor();
     await progress(0);
-    await update.fill("Draft plan for Saturday.");
+    await update.fill("Draft plan for Northstar.");
     await followUp();
-    await quick("call").click();
-    assert.match(await message.inputValue(), /14:00/);
-    await click("Ask Ari");
-    await has("14:00", "[data-conversation]");
-    assert.equal(await update.inputValue(), "Draft plan for Saturday.");
-    await followUp();
-    await quick("custom").click();
-    await message.fill("I can bring a toolbox.");
+    await other.fill("Please include the launch owner.");
     await click("Ask Ari");
     await options();
-    await has("I can bring a toolbox.", "[data-options] .history");
+    await has("Please include the launch owner.", "[data-options] .history");
     await options(false);
     await check("conversation");
-    assert.equal(await update.inputValue(), "Draft plan for Saturday.");
+    assert.equal(await update.inputValue(), "Draft plan for Northstar.");
     await update.fill("   ");
     assert.ok(await button("Save update").isDisabled());
-    await update.fill("Draft plan for Saturday.");
+    await update.fill("Draft plan for Northstar.");
     await click("Save update");
     await progress(0);
     await click("Edit update");
-    assert.equal(await update.inputValue(), "Draft plan for Saturday.");
-    const sharedText = "Set up the repair desk in the lobby at 08:45.";
+    assert.equal(await update.inputValue(), "Draft plan for Northstar.");
+    const sharedText = "Start the approved CRM migration at 08:45 UTC.";
     await update.fill(sharedText);
     await click("Back to saved plan");
-    await has("Draft plan for Saturday.", "[data-handoff]");
+    assert.match(await handoff(), /Draft plan for Northstar/);
     await click("Edit update");
     assert.equal(await update.inputValue(), sharedText);
     await click("Save update");
     await page.locator('article[data-position="priority"]').waitFor();
-    await has(sharedText, "[data-handoff]");
+    assert.ok((await handoff()).includes(sharedText));
     await printView(false, async () => {
       await has(sharedText, "body");
-      assert.doesNotMatch(await page.locator("body").innerText(), /side door|toolbox|Draft plan|14:00/);
+      assert.doesNotMatch(await page.locator("body").innerText(), /finance contact|launch owner|Draft plan|14:00/);
     });
     await manage("Move to backlog");
     await at("friday-review");
     await state("OFFER");
     await progress(0);
-    await simple("Suggest noon");
-    await page.getByRole("article", { name: /you’re bee can friday’s review wait until noon/i }).waitFor();
-    assert.equal(await button("Accept").count(), 0);
+
+    // Both fixed answers and a directly editable third answer share a single
+    // confirmation. Neither a new time nor a custom proposal publishes itself.
+    await simple("Propose time");
+    await tool("Reset case");
+    await answers("later", "accept");
+    assert.match(await replies.innerText(), /recommended/i);
+    assert.match(await replies.innerText(), /12:00/);
+    assert.match(await replies.innerText(), /10:00/);
+    assert.ok(await radio("later").isChecked());
     await check("offer");
-    await click("Suggest noon");
+    await other.fill("Hold for the finance contact");
+    await radio("later").check();
+    await radio("later").press("ArrowDown");
+    assert.ok(await radio("accept").isChecked());
+    await state("OFFER");
+    await button("Accept").press("Enter");
+    await state("ACCEPT");
+    assert.match(await handoff(), /10:00–12:00 UTC/);
+    assert.doesNotMatch(await handoff(), /finance contact/);
+    await progress(1);
+    await tool("Reset case");
+    await button("Propose time").dblclick();
     await state("COUNTER");
-    await page.getByRole("article", { name: /you’re ari does the new time work/i }).and(page.locator(":focus")).waitFor();
+    await page.locator("article:focus").waitFor();
     await progress(0);
-    await has("No Friday review", "[data-handoff]");
-    assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /14:00/);
+    assert.doesNotMatch(await handoff(), /14:00/);
     await options();
     await button("Print handoff").waitFor();
     await printView(false, async () => {
-      await has("WEDNESDAY", "[data-handoff]");
       assert.doesNotMatch(await page.locator("body").innerText(), /14:00/);
     });
     await options(false);
+    await radio("accept").check();
     await click("Accept");
     await state("ACCEPT");
     await progress(1);
-    await has("WEDNESDAY", "[data-handoff]");
-    await has("12:00–14:00 UTC", "[data-handoff]");
+    assert.match(await handoff(), /12:00–14:00 UTC/);
     await printView(false, () => has("12:00–14:00 UTC", "[data-handoff]"));
     await check("agreed");
     await tool("Reset case");
     await progress(0);
-    await click("Other replies");
+
+    const counter = "Friday at 15:45 UTC with the account leads";
+    await other.fill("  ");
+    assert.ok(await radio("other").isChecked());
+    assert.ok(await button("Propose change").isDisabled());
+    await other.fill(counter);
+    await radio("later").check();
+    assert.equal(await other.inputValue(), counter);
+    await other.click();
+    assert.ok(await radio("other").isChecked());
+    await state("OFFER");
+    await choose(2);
+    await at("repair-desk");
+    await choose(1);
+    await at("friday-review");
+    assert.equal(await other.inputValue(), counter);
+    assert.ok(await radio("other").isChecked());
+    await check("other");
+    await button("Propose change").press("Enter");
+    await state("COUNTER");
+    await answers("accept", "decline");
+    await has(counter, "#note");
+    assert.equal(await other.inputValue(), "", "Each participant starts with a fresh draft");
+    assert.doesNotMatch(await handoff(), /15:45/);
+    await printView(false, async () => {
+      assert.doesNotMatch(await page.locator("body").innerText(), /15:45/);
+    });
+    await progress(0);
+    await radio("accept").check();
+    await click("Accept");
+    await state("ACCEPT");
+    assert.ok((await handoff()).includes(counter));
+    await printView(false, () => has(counter, "body"));
+    await progress(1);
+    await tool("Reset case");
+    await click("Propose time");
+    await radio("decline").check();
     await click("Decline");
     await state("DECLINE");
     await progress(1);
-    await has("WEDNESDAY", "[data-handoff]");
-    await has("No Friday review", "[data-handoff]");
+    assert.doesNotMatch(await handoff(), /14:00/);
     await tool("Reset case");
-    await click("Suggest noon");
-    await click("Other replies");
-    await page.getByRole("button", { name: /^Suggest 10:00/ }).click();
+    await click("Propose time");
+    await other.fill(counter);
+    await click("Propose change");
+    await has(counter, "#note");
     await progress(0);
     await tool("Withdraw offer");
     await state("WITHDRAW");
     await progress(1);
+    assert.doesNotMatch(await handoff(), /15:45/);
 
     await page.locator("[data-continue]").press("Enter");
     await at("repair-desk");
     await state("OPEN");
     await simple("Take shift");
+    await has("Northstar", "#note");
     await tool("Jump to expiry");
     await state("EXPIRED");
     await progress(1);
@@ -457,7 +485,7 @@ async function exercise(width, height) {
     else await tool("Jump to expiry");
     await state("EXPIRED");
     await progress(4);
-    await has("17:00 UTC collection", "[data-handoff]");
+    await has("17:00 UTC cutoff for support", "[data-handoff]");
     await check("trial");
     await options();
     await has("17:45");
@@ -474,7 +502,7 @@ async function exercise(width, height) {
     await options();
     await page.getByLabel("Compare a rule").selectOption("MAJORITY");
     await has("Review required");
-    await has("step-free entrance");
+    await has("account IDs");
     assert.equal(await page.locator('[data-choice="BLOCK"]').count(), 1);
     await check("vote");
     await progress(4);
@@ -486,7 +514,7 @@ async function exercise(width, height) {
     await click("Review later");
     await page.locator("article[data-paused]").waitFor();
     await check("later");
-    await manage("Bring back · Repair plan");
+    await manage("Bring back · Launch plan");
     await at("repair-plan");
     await has(sharedText, "[data-handoff]");
     await manage("Prioritize");
@@ -502,7 +530,7 @@ async function exercise(width, height) {
     await has("Keep the regular 17:00", "[data-week]");
     await has("Declined.", "[data-week]");
     assert.equal(await page.locator("[data-week] li").count(), 6);
-    assert.doesNotMatch(await page.locator("[data-week]").innerText(), /side door|toolbox|Draft plan|withdrew|declined hours|14:00/i);
+    assert.doesNotMatch(await page.locator("[data-week]").innerText(), /finance contact|launch owner|Draft plan|15:45/i);
     await check("handoff");
     if (width > 860) await page.pdf({ path: directory + "/week.pdf", format: "A4" });
     await choose(5);
@@ -515,22 +543,22 @@ async function exercise(width, height) {
     await progress(4);
     await manage("Skip for now");
     await at("tool-library");
-    await click("Check new access");
+    await click("Verify export");
     await click("Vote yes");
     await click("Record approval");
     await state("ACTIVE");
     await progress(5);
-    await click("Next · Repair plan");
+    await click("Next · Launch plan");
     await at("repair-plan");
     await has(sharedText, "[data-handoff]");
     await click("Mark done");
     await progress(6);
     await click("View team handoff");
-    await has("in the east room", "[data-week]");
+    await has("new CRM to Northstar’s sales team", "[data-week]");
     await click("Try a new week");
     await progress(0);
     await state("TASK");
-    assert.doesNotMatch(await page.locator("article").innerText(), /side door|toolbox|08:45/);
+    assert.doesNotMatch(await page.locator("article").innerText(), /finance contact|launch owner|08:45/);
     await choose(5);
     await at("tool-library");
     await page.setContent(html);
@@ -545,7 +573,7 @@ async function exercise(width, height) {
     await at("repair-desk");
     await page.evaluate(() => history.forward());
     await at("friday-review");
-    await click("Suggest noon");
+    await click("Propose time");
     await state("COUNTER");
     await tool("Start over");
     await state("TASK");
