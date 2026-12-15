@@ -18,10 +18,10 @@ Open **Friday review**. Finance delivers the final numbers at 11:30 UTC. Move th
 
 Use the four icons at the top of an active card. In order, they skip, set a reminder, move to backlog and toggle priority. The changes affect only your queue.
 
-- **Prioritize** brings the card ahead of regular work. It stays a priority while you work on it. **Remove priority** restores its usual position.
 - **Skip for now** shows another card first. Skipped cards return after other ready work.
 - **Remind me in 2 days** sets the card aside. In **Details & options**, choose **Advance 2 days** to bring all due reminders back. This moves the demo queue clock only. It sends no notifications.
 - **Move to backlog** keeps a card out of the rotation until you choose **Bring back** in **Details & options** or work on it directly.
+- **Prioritize** brings the card ahead of regular work. It stays a priority while you work on it. **Remove priority** restores its usual position.
 
 **Undo** reverses the latest queue change. Setting a card aside keeps drafts, saves no decision and never increases the completion count. If nothing is ready, choose **Review later** or use the open list to bring a card back.
 

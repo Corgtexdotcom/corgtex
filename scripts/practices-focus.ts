@@ -361,7 +361,18 @@ async function main() {
     await checkActions(phone, "REMIND");
     assert.equal(await message(phone).inputValue(), pendingReply);
     assert.deepEqual(await discussion(second.id), []);
-    await move(phone, "NORMAL");
+    // Once it comes back, the bell can snooze it again or the reminder can be dismissed.
+    const matured = await prisma.actionFocus.updateMany({
+      where: { workspaceId, memberId, actionId: second.id, placement: "REMIND" },
+      data: { remindAt: new Date(Date.now() - 1000) },
+    });
+    assert.equal(matured.count, 1);
+    await phone.reload();
+    await task(phone, second.id).waitFor();
+    await checkActions(phone);
+    await phone.locator("[data-dismiss-reminder]").click();
+    await phone.locator('[data-focus-notice="NORMAL"]').waitFor();
+    assert.equal(await phone.locator("[data-dismiss-reminder]").count(), 0);
     await phone.reload();
     await task(phone, first.id).waitFor();
     assert.equal(await intent(task(phone, first.id)), "wait");

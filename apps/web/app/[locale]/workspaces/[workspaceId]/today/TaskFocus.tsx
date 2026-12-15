@@ -278,7 +278,10 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
               setDrafts(previous => ({ ...previous, [revision(item)]: draft }));
             }}/>}
         <footer>
-          <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>
+          {hold === "RETURNED" && snapshot.queue.canOrganize ?
+            <button type="button" className={styles.link} data-dismiss-reminder onClick={() => move("NORMAL")}>
+              {t.dismissReminder}
+            </button> : <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>}
           <a href={base + "/actions/" + encodeURIComponent(item.id)}>
             {current.detail.checklist.total > 0 && t.checklist + " " + current.detail.checklist.done + "/" + current.detail.checklist.total + " · "}
             {t.view} <ChevronRight size={15} aria-hidden/>
