@@ -159,6 +159,11 @@ describe("agent REST route authorization inventory fence", () => {
   });
 
   it.each([
+    ["GET", "focus"],
+    ["PATCH", "focus"],
+    ["GET", "focus/task-1"],
+    ["PATCH", "focus/task-1"],
+    ["POST", "focus/task-1"],
     ["GET", "member-day"],
     ["GET", "practices"],
     ["POST", "practices"],

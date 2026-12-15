@@ -754,6 +754,7 @@ model Workspace {
   circles                        Circle[]
   actions                        Action[]
   actionCreationSources          ActionCreationSource[]
+  actionFocus                    ActionFocus[]
   commitmentTurns                CommitmentTurn[]
   practiceTurns                  PracticeTurn[]
   actionChecklistItems            ActionChecklistItem[]
@@ -1836,6 +1837,7 @@ model Member {
   inviteRequestsMade          MemberInviteRequest[]    @relation("MemberInviteRequestRequester")
   inviteRequestsDecided       MemberInviteRequest[]    @relation("MemberInviteRequestDecider")
   assignedActions             Action[]                 @relation("ActionAssignee")
+  actionFocus                 ActionFocus[]
   assignedTensions            Tension[]                @relation("TensionAssignee")
   raisedTensions              Tension[]                @relation("TensionRaisedBy")
   ownedProposals              Proposal[]               @relation("ProposalOwner")
@@ -2494,12 +2496,39 @@ model Action {
   assigneeMember Member?   @relation("ActionAssignee", fields: [assigneeMemberId], references: [id], onDelete: SetNull)
   checklistItems ActionChecklistItem[]
   creationSources ActionCreationSource[]
+  focus           ActionFocus[]
 
   @@index([workspaceId, status])
   @@index([workspaceId, archivedAt])
   @@index([workspaceId, priority])
   @@index([workspaceId, duplicateOfActionId])
   @@unique([id, workspaceId])
+}
+
+enum FocusPlacement {
+  PRIORITY
+  REMIND
+  BACKLOG
+}
+
+// Personal ordering only. A change of assignment, action version or membership
+// invalidates any deferral. Normal priority is represented by no row.
+model ActionFocus {
+  workspaceId     String
+  memberId        String
+  actionId        String
+  memberEpoch     Int
+  actionVersion   Int
+  actionUpdatedAt DateTime
+  placement       FocusPlacement
+  remindAt        DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  member    Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  action    Action    @relation(fields: [actionId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@id([workspaceId, memberId, actionId])
+  @@index([actionId])
 }
 
 enum CommitmentKind {

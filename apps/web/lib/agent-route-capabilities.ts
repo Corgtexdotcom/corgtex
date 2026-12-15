@@ -471,6 +471,15 @@ export const AGENT_REST_ROUTE_CAPABILITIES = {
   "/api/workspaces/[workspaceId]/finance/readiness": {
     GET: { operation: "get_finance_readiness" },
   },
+  "/api/workspaces/[workspaceId]/focus/[actionId]": {
+    GET: { operation: null },
+    PATCH: { operation: null },
+    POST: { operation: null },
+  },
+  "/api/workspaces/[workspaceId]/focus": {
+    GET: { operation: null },
+    PATCH: { operation: null },
+  },
   "/api/workspaces/[workspaceId]/intercom-token": {
     GET: { operation: null },
   },

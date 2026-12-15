@@ -4,12 +4,13 @@ import { AppError } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
+import { TaskFocus } from "./TaskFocus";
 import { ProfileName } from "./ProfileName";
 import { StartWork } from "./StartWork";
 
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ page?: string; work?: string; start?: string }>;
+  searchParams: Promise<{ page?: string; work?: string; start?: string; focus?: string }>;
 };
 
 export async function MemberDayPage({ params, searchParams }: DayProps, view: DayView) {
@@ -24,6 +25,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   try {
     const pages = dayPages(search.page, search.work);
     const day = await readMemberDay(actor, workspaceId, view, pages);
+    if (view === "today" && day.starter && search.focus === "1") {
+      return <TaskFocus key={day.starter.memberId} workspaceId={workspaceId} base={base} />;
+    }
     if (view === "today" && day.starter && search.start === "1") {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;

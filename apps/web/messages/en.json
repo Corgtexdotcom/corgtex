@@ -93,6 +93,7 @@
     "openRecord": "Open record",
     "sharedTasks": "Shared actions",
     "myTasks": "My open actions",
+    "focusTasks": "Focus on my tasks",
     "outOfRange": "This page has no entries. Go back to check earlier pages.",
     "noWork": "No shared actions are open in this view.",
     "myNoWork": "You have no open actions assigned to you.",

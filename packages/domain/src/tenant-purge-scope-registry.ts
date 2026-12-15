@@ -12,7 +12,7 @@ export const TENANT_PURGE_GLOBAL_STATE_MODELS = ["SharedRateLimit", "SharedCache
 export const TENANT_PURGE_MODEL_DISPOSITIONS = {
   TARGET: ["Workspace", "CustomerAccount", "CustomerDeployment", "ProcurementTrial"],
   CASCADE: [
-    "RecorderTranscriptBinding", "RecorderTranscriptClaim", "RecorderTranscriptAttempt", "RecorderTranscriptPublication", "NativeTranscriptInput", "NativeTranscriptPublication", "TranscriptTransportArchive", "CommunicationIngressInput", "CommunicationMessageNativeInput", "SourcePermissionEpoch", "GenericDerivedArtifactVariant", "DerivedArtifactRebuildState", "Action", "ActionChecklistItem", "ActionCreationSource", "CommitmentTurn", "PracticeTurn", "AdviceProcess", "AdviceRequest", "AdviceRequestRecipient", "AgentCredential", "AgentIdentity", "AgentFeedbackInput", "AgentRequestInput", "AgentMemory", "AgentRun", "AgentStep", "AgentToolCall",
+    "RecorderTranscriptBinding", "RecorderTranscriptClaim", "RecorderTranscriptAttempt", "RecorderTranscriptPublication", "NativeTranscriptInput", "NativeTranscriptPublication", "TranscriptTransportArchive", "CommunicationIngressInput", "CommunicationMessageNativeInput", "SourcePermissionEpoch", "GenericDerivedArtifactVariant", "DerivedArtifactRebuildState", "Action", "ActionFocus", "ActionChecklistItem", "ActionCreationSource", "CommitmentTurn", "PracticeTurn", "AdviceProcess", "AdviceRequest", "AdviceRequestRecipient", "AgentCredential", "AgentIdentity", "AgentFeedbackInput", "AgentRequestInput", "AgentMemory", "AgentRun", "AgentStep", "AgentToolCall",
     "AiUsageLedgerEntry", "AiWorkspaceConnection", "AppInstallation", "AppSession", "AppSurfaceAssignment", "ApprovalDecision", "ApprovalFlow", "ApprovalPolicy", "ArtifactInputLineage", "ArtifactInputSnapshot", "AuditLog",
     "BrainArticle", "BrainArticleVersion", "BrainBacklink", "BrainDiscussionComment", "BrainDiscussionThread", "BrainSource", "BuildArtifact", "BuildArtifactAsset",
     "CatalogFavorite", "CatalogItem", "CatalogRequest", "CatalogSettings", "CheckIn", "Circle", "CircleAgentAssignment", "CommunicationChannel", "CommunicationContextSummary",
@@ -118,6 +118,7 @@ ActionCreationSource|workspace|Workspace||workspaceId|id|0|0|Cascade|Cascade
 DecisionRecord|workspace|Workspace||workspaceId|id|0|0|Cascade|Cascade
 CommitmentTurn|workspace|Workspace||workspaceId|id|0|0|Cascade|Cascade
 PracticeTurn|workspace|Workspace||workspaceId|id|0|0|Cascade|Cascade
+ActionFocus|workspace|Workspace||workspaceId|id|0|0|Cascade|Cascade
 `;
 
 export function decodeDirectRelations(dsl: string, sourceBits: string): TenantPurgeDirectRelation[] {
@@ -135,7 +136,7 @@ export function decodeDirectRelations(dsl: string, sourceBits: string): TenantPu
 }
 
 // Each row has delete/update source bits: 1 is explicit, 0 is the verified PostgreSQL default.
-const DIRECT_RELATION_SOURCE_BITS = `${"10".repeat(19)}11${"10".repeat(166)}${"11".repeat(3)}10101010101010`;
+const DIRECT_RELATION_SOURCE_BITS = `${"10".repeat(19)}11${"10".repeat(166)}${"11".repeat(3)}${"10".repeat(8)}`;
 export const TENANT_PURGE_DIRECT_RELATIONS = decodeDirectRelations(DIRECT_RELATION_DSL, DIRECT_RELATION_SOURCE_BITS);
 
 function stripPrismaComments(schema: string) {

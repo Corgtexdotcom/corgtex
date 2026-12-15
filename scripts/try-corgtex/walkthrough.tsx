@@ -1,52 +1,27 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ChevronDown } from "lucide-react";
 import { practiceActions, practiceOutcome, previewRule } from "../../packages/domain/src/practice-preview";
 import type { PracticeRule } from "../../packages/domain/src/practice-types";
+import { Decision, Sheet, focusDecision } from "./card";
 import { guideFor, handoffFor } from "./guide";
+import { newPlan } from "./plan";
+import { PlanCard, PlanSheet, useDraft } from "./plan-card";
+import { cases, Later, Notice, useQueue } from "./queue";
 import {
   applyMove, asDate, choiceNames, context, euros, firstSlot, labels, offer, openCase, peerReply,
   type Entry, type Move, type Peer, type PeerPhase, type Person, type Practice,
 } from "./simulation";
 
-const cases = [
-  { title: "Friday review", id: "PEER", slug: "friday-review" },
-  { title: "Repair desk", id: "SHIFT", slug: "repair-desk" },
-  { title: "Team calendar", id: "ADVICE", slug: "team-calendar" },
-  { title: "Collection hours", id: "CONSENT", slug: "collection-hours" },
-  { title: "Tool library", id: "BALLOT", slug: "tool-library" },
-] as const;
-
 function fresh() {
   return {
-    PEER: offer(), SHIFT: openCase("SHIFT"), ADVICE: openCase("ADVICE"),
+    PLAN: newPlan(), PEER: offer(), SHIFT: openCase("SHIFT"), ADVICE: openCase("ADVICE"),
     CONSENT: openCase("CONSENT"), BALLOT: openCase("BALLOT"),
   };
 }
 
 type Book = ReturnType<typeof fresh>;
 type Send = (person: Person, step: Move) => void;
-
-function Decision({ who, title, note, children }: {
-  who?: Person; title: string; note: string; children: ReactNode;
-}) {
-  return <section className="decision" data-goal data-person={who}>
-    <div id="actor" className="eyebrow">{who ? "You’re " + who : "Outcome"}</div>
-    <h1 id="question">{title}</h1>
-    <p id="note">{note}</p>
-    <div className="actions">{children}</div>
-  </section>;
-}
-
-function Sheet({ title, sub, children, caption }: {
-  title: string; sub: string; children: ReactNode; caption?: string;
-}) {
-  return <section className="sheet" data-handoff aria-label={title}>
-    <div className="sheet-head"><h2>{title}</h2><span>{sub}</span></div>
-    {children}
-    {caption && <p className="caption">{caption}</p>}
-  </section>;
-}
 
 function DateRow({ date, weekday, event, description, vacant }: {
   date: number; weekday: string; event: string; description: string; vacant?: boolean;
@@ -86,7 +61,7 @@ function Review({ peer, reply, next }: {
 
   return <Decision who={recipient}
     title={first ? "Can Friday’s review wait until noon?" : "Does the new time work?"}
-    note={first ? "Ari offered to review the proposal at 10:00 on Friday. You need two more hours to finish the draft." :
+    note={first ? "Ari offered a Friday review at 10:00. You need two more hours to finish. Suggesting noon asks Ari before changing the calendar." :
       peer.by + " suggested " + peer.slot + " on Friday. If you accept, Ari’s review goes on the team calendar."}>
     {first ? counter : accept}
     <button aria-expanded={others} onClick={() => setOthers(!others)}>Other replies</button>
@@ -113,27 +88,28 @@ function Shift({ practice, send, next }: { practice: Practice; send: Send; next:
   </Decision>;
   return <Decision who={volunteer} title="Can you open the repair desk?"
     note={state.passed.length === 2 ? "Both volunteers passed. Either can still take the shift before Saturday." :
-      (state.passed.length ? "Bee passed. " : "") + "The workshop needs one trained volunteer on Saturday from 09:00 to noon. Taking this shift covers just this week."}>
+      (state.passed.length ? "Bee passed. " : "") + "The desk needs one volunteer on Saturday from 09:00 to noon. Take it for this week, or pass to leave it open."}>
     {claim}{canPass && <button onClick={() => send(volunteer, { kind: "PASS" })}>Pass</button>}
   </Decision>;
 }
 
-function Quote({ practice, send }: { practice: Practice; send: Send }) {
+type QuoteDraft = { amount: string; recurring: boolean };
+type QuoteEditor = { draft: QuoteDraft | null; change: (value: QuoteDraft | null) => void };
+
+function Quote({ practice, send, editor }: { practice: Practice; send: Send; editor: QuoteEditor }) {
   const { state } = practice;
   const amount = state.amountCents;
-  const [editing, setEditing] = useState(false);
+  const editing = amount !== undefined && editor.draft !== null;
   const [invalid, setInvalid] = useState(false);
-  const price = useRef<HTMLInputElement>(null);
-  const renewal = useRef<HTMLInputElement>(null);
+  const quote = editor.draft ?? { amount: "270", recurring: false };
 
   // The /try sandbox forbids form submissions. Keep both button and keyboard
   // entry local to the exercise, including in the downloadable copy.
   function submitQuote() {
-    if (!price.current || !renewal.current) return;
-    const value = price.current.value.trim().replace(",", ".");
+    const value = quote.amount.trim().replace(",", ".");
     const valid = /^\d+(?:\.\d{1,2})?$/.test(value);
     setInvalid(!valid);
-    if (valid) send("Ari", { kind: "QUOTE", recurring: renewal.current.checked,
+    if (valid) send("Ari", { kind: "QUOTE", recurring: quote.recurring,
       amountCents: Math.round(Number(value) * 100), evidence: "Supplier estimate for a one-month trial." });
   }
 
@@ -144,25 +120,29 @@ function Quote({ practice, send }: { practice: Practice; send: Send }) {
     <div className="quote" role="group" aria-label="Supplier quote">
       <div className="fields">
         <label>One-time quote (€)
-          <input ref={price} name="amount" type="text" inputMode="decimal" maxLength={10}
+          <input name="amount" type="text" inputMode="decimal" maxLength={10}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submitQuote();
               }
             }}
-            defaultValue={amount === undefined ? "270" : String(amount / 100)} onChange={() => setInvalid(false)}/>
+            value={quote.amount} onChange={e => { editor.change({ ...quote, amount: e.target.value }); setInvalid(false); }}/>
         </label>
-        <label className="check"><input ref={renewal} name="renewal" type="checkbox"/>Renews automatically</label>
+        <label className="check"><input name="renewal" type="checkbox" checked={quote.recurring}
+          onChange={e => editor.change({ ...quote, recurring: e.target.checked })}/>Renews automatically</label>
       </div>
       {invalid && <p role="alert">Enter an amount with up to two decimal places.</p>}
       <button type="button" className="primary" onClick={submitQuote}>Submit quote</button>
-      {editing && <button type="button" onClick={() => { setInvalid(false); setEditing(false); focusDecision(); }}>Cancel</button>}
+      {editing && <button type="button" onClick={() => { setInvalid(false); editor.change(null); focusDecision(); }}>Cancel</button>}
     </div>
   </Decision>;
-  const change = <button onClick={() => { setEditing(true); focusDecision(); }}>Change quote</button>;
+  const change = <button onClick={() => {
+    editor.change({ amount: String(amount / 100), recurring: false });
+    focusDecision();
+  }}>Change quote</button>;
   if (!state.advice.Bee) return <Decision who="Bee" title="What should Ari check?"
-    note={"Ari wants to spend " + euros(amount) + ". You want to make sure the team can cancel and take its data with it."}>
+    note={"Ari wants to spend " + euros(amount) + ". Advise Ari to confirm cancellation and data export first. Ari still decides."}>
     <button className="primary" onClick={() => send("Bee", { kind: "ADVISE",
       evidence: "Confirm cancellation and export our data before the trial ends." })}>Give advice</button>
   </Decision>;
@@ -255,8 +235,8 @@ function RecordSheet({ practice }: { practice: Practice }) {
   </Sheet>;
 }
 
-function PracticeDecision({ practice, send, next, reset }: {
-  practice: Practice; send: Send; next: ReactNode; reset: () => void;
+function PracticeDecision({ practice, send, next, reset, quote }: {
+  practice: Practice; send: Send; next: ReactNode; reset: () => void; quote: QuoteEditor;
 }) {
   const { state } = practice;
   const { method, phase } = state;
@@ -275,7 +255,7 @@ function PracticeDecision({ practice, send, next, reset }: {
   if (method === "ADVICE") return phase === "ACTIVE" ?
     <Decision title="The trial is approved." note={"After hearing Bee’s advice, Ari agreed to pay " +
       euros(state.amountCents!) + " for a single month. Renewing would need another decision."}>{next}</Decision> :
-    <Quote practice={practice} send={send}/>;
+    <Quote practice={practice} send={send} editor={quote}/>;
   return phase === "OPEN" ? <Ballot practice={practice} send={send}/> :
     phase === "DECLINED" ? <Decision title="The library stays put."
       note="Eli’s objection stands. The council needs an accessible room before it can move the lending desk.">{next}</Decision> :
@@ -330,13 +310,6 @@ function route() {
   return Math.max(0, cases.findIndex(c => location.hash === "#" + c.slug));
 }
 
-function focusDecision() {
-  requestAnimationFrame(() => {
-    document.querySelector("article")?.focus({ preventScroll: true });
-    window.scrollTo(0, 0);
-  });
-}
-
 function App() {
   const [book, setBook] = useState(fresh);
   const [index, setIndex] = useState(route);
@@ -348,24 +321,29 @@ function App() {
   const guides = cases.map(c => guideFor(book[c.id]));
   const done = guides.filter(g => g.done).length;
   const allDone = done === cases.length;
-  let nextIndex = (index + 1) % cases.length;
-  while (!allDone && guides[nextIndex].done) nextIndex = (nextIndex + 1) % cases.length;
+  const queue = useQueue(index, guides, select);
+  const { next: nextIndex, paused, setPaused } = queue;
+  const draft = useDraft();
+  const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const practice = "state" in entry ? entry : undefined;
-  const phase = practice?.state.phase ?? book.PEER.phase;
+  const plan = "done" in entry ? entry : undefined;
+  const phase = plan ? (plan.done ? "DONE" : "TASK") : practice?.state.phase ?? book.PEER.phase;
 
   useEffect(() => {
     const navigate = () => {
       setIndex(route());
+      setPaused(false);
       setSummary(false);
       setError("");
       focusDecision();
     };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
-  }, []);
+  }, [setPaused]);
 
   function select(i: number) {
     if (i === index) {
+      setPaused(false);
       setSummary(false);
       setError("");
       focusDecision();
@@ -376,13 +354,18 @@ function App() {
 
   function reset(all = false) {
     const start = fresh();
+    queue.clear(all ? "all" : "current");
+    if (all || plan) draft.reset();
+    if (all || current.id === "ADVICE") setQuoteDraft(null);
     setBook(all ? start : { ...book, [current.id]: start[current.id] });
     setResets(n => n + 1);
     select(all ? 0 : index);
   }
 
   function update(changes: Partial<Book>) {
-    setBook({ ...book, ...changes });
+    const updated = { ...book, ...changes };
+    queue.clear(guideFor(updated[current.id]).done ? "current" : "in-progress");
+    setBook(updated);
     setError("");
     focusDecision();
   }
@@ -391,6 +374,7 @@ function App() {
     if (!practice || current.id === "PEER") return;
     try {
       update({ [current.id]: applyMove(practice, person, step) });
+      if (current.id === "ADVICE") setQuoteDraft(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record this step.");
     }
@@ -398,8 +382,9 @@ function App() {
   const reply = (by: Person, action: Exclude<PeerPhase, "OFFER">) =>
     update({ PEER: peerReply(book.PEER, by, action) });
   const finish = () => { setSummary(true); focusDecision(); };
-  const next = <button className="primary" data-continue onClick={allDone ? finish : () => select(nextIndex)}>
-    {allDone ? "View team handoff" : "Next · " + cases[nextIndex].title}
+  const next = <button className="primary" data-continue
+    onClick={allDone ? finish : nextIndex === undefined ? queue.review : () => select(nextIndex)}>
+    {allDone ? "View team handoff" : nextIndex === undefined ? "Review later" : "Next · " + cases[nextIndex].title}
   </button>;
   const version = [index, entry.entries.length, resets].join("-");
   const canStop = practice && practiceActions(practice.state, context("Ari", practice.now)).includes("STOP");
@@ -409,8 +394,9 @@ function App() {
       <div className="brand">Corgtex</div><span className="demo">Interactive demo</span>
       <div className="picker">
         <span className="select">
-          <select aria-label="Choose a case" value={summary ? "week" : index} onChange={event =>
+          <select aria-label="Choose a case" value={summary ? "week" : paused ? "later" : index} onChange={event =>
             event.target.value === "week" ? finish() : select(Number(event.target.value))}>
+            {paused && <option value="later" disabled>Later</option>}
             {cases.map(({ title }, i) => <option key={i} value={i}>{title}{guides[i].done ? " · Done" : ""}</option>)}
             {allDone && <option value="week">Team handoff</option>}
           </select><ChevronDown size={18} aria-hidden/>
@@ -418,29 +404,40 @@ function App() {
       </div>
     </div></header>
     <main className="wrap">
-      <article tabIndex={-1} aria-labelledby={summary ? "question" : "actor question"} aria-describedby="note"
-        data-case-slug={summary ? undefined : current.slug}>
-        {summary ? <Summary book={book} restart={() => reset(true)}/> : <div key={version} data-state={phase}>
+      <article tabIndex={-1} aria-labelledby={summary || paused ? "question" : "actor question"} aria-describedby="note"
+        data-paused={paused || undefined} data-position={queue.position}
+        data-case-slug={summary || paused ? undefined : current.slug}>
+        <Notice queue={queue}/>
+        {summary ? <Summary book={book} restart={() => reset(true)}/> : paused ?
+          <section className="week paused">
+            <h1 id="question">Nothing else is ready.</h1>
+            <p id="note">You’ve set aside the remaining work. Bring a card back whenever you’re ready.</p>
+            <Later queue={queue} index={index} done={guides[index].done}/>
+          </section> : <div key={version} data-state={phase}>
           <div className="spread">
-            <div className="prompt" onChange={() => setError("")} onClickCapture={() => setError("")}>
-              {practice ? <PracticeDecision practice={practice} send={send} next={next} reset={() => reset()}/> :
+            <div className="prompt">
+              <Later queue={queue} index={index} done={guides[index].done}/>
+              {plan ? <PlanCard plan={plan} draft={draft} change={value => update({ PLAN: value })} next={next}/> :
+                practice ? <PracticeDecision practice={practice} send={send} next={next} reset={() => reset()}
+                  quote={{ draft: quoteDraft, change: value => { setQuoteDraft(value); setError(""); } }}/> :
                 <Review peer={book.PEER} reply={reply} next={next}/>}
               {error && <p role="alert">{error}</p>}
             </div>
-            <div className="record" aria-live="polite">{practice ? <RecordSheet practice={practice}/> : <Calendar peer={book.PEER}/>}</div>
+            <div className="record" aria-live="polite">{plan ? <PlanSheet plan={plan}/> :
+              practice ? <RecordSheet practice={practice}/> : <Calendar peer={book.PEER}/>}</div>
           </div>
           <div className="bottom">
             <div className="progress" data-progress={done}>
               <div className="marks" aria-hidden>{guides.map((g, i) =>
                 <span key={i} className={g.done ? "done" : i === index ? "current" : undefined}/>)}</div>
-              <span>{done} of 5 complete</span>
+              <span>{done} of {cases.length} complete</span>
             </div>
             <details data-options>
               <summary>Details &amp; options <ChevronDown size={16} aria-hidden/></summary>
               <div className="extra">
                 <div>
-                  <h2>{practice ? "Working agreement" : "Private conversation"}</h2>
-                  {practice ? <>
+                  <h2>{plan ? "Task and replies" : practice ? "Working agreement" : "Private conversation"}</h2>
+                  {plan ? <p>Bee owns the room plan. Only the latest saved team update appears in the handoff. Ari’s example replies follow the selected suggestion and stay here.</p> : practice ? <>
                     <p>{practice.state.source}</p>
                     <p>{practice.state.terms}</p>
                     <p>Ends {asDate(practice.state.endsAt)}. {practice.state.fallback}</p>
@@ -450,7 +447,9 @@ function App() {
                 <History entries={entry.entries}/>
               </div>
               <div className="tools">
-                {!practice && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
+                {plan && plan.update && !plan.done && !draft.editor &&
+                  <button onClick={() => draft.open("message")}>Ask Ari</button>}
+                {current.id === "PEER" && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
                 {canStop && <>
                   {!(current.id === "CONSENT" && phase === "ACTIVE") &&
                     <button onClick={() => send("Ari", { kind: "ADVANCE" })}>Jump to expiry</button>}

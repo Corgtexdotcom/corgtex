@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 const active = "http://localhost:3176";
 const disabled = "http://localhost:3177";
 const artifact = await readFile("apps/site/.generated/Try-Corgtex.html");
-const cases = ["friday-review", "repair-desk", "team-calendar", "collection-hours", "tool-library"];
+const cases = ["repair-plan", "friday-review", "repair-desk", "team-calendar", "collection-hours", "tool-library"];
 const folder = ".artifacts/try-site";
 await mkdir(folder, { recursive: true });
 
@@ -95,13 +95,14 @@ try {
     ]);
     assert.equal(download.suggestedFilename(), "Try-Corgtex.html");
     assert.ok((await readFile(await download.path())).equals(artifact));
-    const link = page.locator('a[href="/try#repair-desk"]');
-    await link.press("Enter");
-    await page.locator('article[data-case-slug="repair-desk"]').waitFor();
+    const entry = lang === "es" ? section.locator('a[href="/try#repair-plan"]') : start;
+    await entry.press("Enter");
+    await page.locator('article[data-case-slug="repair-plan"]').waitFor();
+    assert.equal(new URL(page.url()).hash, lang === "es" ? "#repair-plan" : "");
     assert.equal(await page.evaluate(() => document.referrer), "");
     await page.screenshot({ path: folder + "/trial-" + lang + ".png", fullPage: true });
     if (lang === "es") {
-      await page.getByLabel("Choose a case").selectOption("2");
+      await page.getByLabel("Choose a case").selectOption(String(cases.indexOf("team-calendar")));
       await page.locator('article[data-case-slug="team-calendar"]').waitFor();
       assert.equal(new URL(page.url()).hash, "#team-calendar");
     }
@@ -137,7 +138,19 @@ try {
       await page.locator('[data-state="OFFER"]').waitFor();
     }
   }
-  await page.getByLabel("Choose a case").selectOption("1");
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const choose = slug => page.getByLabel("Choose a case").selectOption(String(cases.indexOf(slug)));
+  await choose("repair-plan");
+  await click("Ask Ari");
+  await page.getByLabel("Message to Ari").fill("Can I pick up the keys on Friday?");
+  await click("Send to Ari");
+  await click("Update task");
+  await page.getByLabel("Team update").fill("I will set up the tables in the lobby before the shift.");
+  await click("Save update");
+  await click("Mark done");
+  await click("Next · Friday review");
+  await page.locator('article[data-case-slug="friday-review"]').waitFor();
+  await choose("repair-desk");
   await page.locator('article[data-case-slug="repair-desk"]').waitFor();
   await page.getByRole("button", { name: "Take shift" }).click();
   await page.locator('[data-state="ACTIVE"]').waitFor();
@@ -148,7 +161,6 @@ try {
   await page.goForward();
   // Exercise the whole sequence under /try's response sandbox, including
   // both ways of entering a quote. The hosted page cannot submit forms.
-  const click = name => page.getByRole("button", { name, exact: true }).click();
   const quote = page.getByLabel("One-time quote (€)");
   await click("Submit quote");
   await click("Give advice");
@@ -172,11 +184,14 @@ try {
   await click("Suggest noon");
   await click("Accept");
   await click("View team handoff");
-  assert.match(await page.locator("[data-week]").innerText(), /€295/);
+  const shared = await page.locator("[data-week]").innerText();
+  assert.match(shared, /€295/);
+  assert.match(shared, /set up the tables/);
+  assert.doesNotMatch(shared, /pick up the keys/);
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, [active + "/try", active + "/try"]);
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
-  console.log("All five hosted cases, direct links, quote buttons and Enter, history, reset and final handoff passed. No extra requests, cookies or application storage.");
+  console.log("All six hosted cases, editable replies, direct links, quote buttons and Enter, history, reset and final handoff passed. No extra requests, cookies or application storage.");
   await context.close();
 } finally {
   await browser.close();

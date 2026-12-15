@@ -8,6 +8,8 @@ The site serves a fixed file from its private build directory. It does not compi
 
 The canonical public destination is `https://corgtex.com/try` when enabled. Both demo pages have one primary walkthrough link. The optional case menu and offline download are under the disclosure. A separately hosted review copy is independent of the official site.
 
+The walkthrough opens on a task at `/try#repair-plan`. Visitors can ask for details, suggest a call or write their own reply before updating the plan. The other five cases cover decisions. Replies and reminders are simulated in this tab. No messages go out and no calendar events are created. Only the saved team update from the task appears in the printable handoff. Use fictional text throughout.
+
 The exercise embeds the site's Latin fonts from `scripts/try-corgtex/fonts` and includes the license in its output. The file permits embedded font data only. When refreshing the fonts, keep the license and attribution with the unmodified files.
 
 ## Check both states locally
@@ -29,4 +31,4 @@ node scripts/try-site-test.mjs
 kill "$TRIAL_PID" "$ORIGINAL_PID"
 ```
 
-The test checks localized desktop and phone entry points, the original live demo destinations, each direct link, download contents, reset behavior and isolation. It saves screenshots under `.artifacts/try-site/` and blocks outbound browser requests.
+The test checks localized desktop and phone entry points, the original live demo destinations, each direct link, download contents, reset behavior and isolation. It runs all six cases under the hosted sandbox, including an editable reply, task update and quote entry by button and keyboard. It saves screenshots under `.artifacts/try-site/` and blocks outbound browser requests.

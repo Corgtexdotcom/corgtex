@@ -1,0 +1,123 @@
+.root {
+  width: min(100%, 760px);
+  margin-inline: auto;
+  padding-bottom: 44px;
+  color: var(--text);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 72px;
+}
+.root header, .root footer, .actions, .info, .root summary, .root a, .link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.root header, .root footer { justify-content: space-between; flex-wrap: wrap; }
+.root header { margin-bottom: 12px; }
+.root footer {
+  margin-top: 32px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.root svg { flex-shrink: 0; }
+.root p, .root h1, .root h2 { margin: 0; }
+.root :is(button, a, summary, input, select) { min-height: 44px; }
+.root :is(button, a, input, textarea, select) { min-width: 0; max-width: 100%; white-space: normal; }
+.root :is(input, textarea, select) {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface-strong);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.root textarea { resize: vertical; white-space: pre-wrap; }
+.root :is(button.link, a, summary span, .thread summary) {
+  color: var(--accent);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  padding: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+}
+.root :is(button.link, a, summary):hover { text-decoration: underline; text-underline-offset: 4px; }
+.root :is(button, a, input, textarea, select, summary):focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.root h1 {
+  font-size: clamp(1.65rem, 3.4vw, 2.5rem);
+  font-weight: 650;
+  letter-spacing: -.035em;
+  line-height: 1.14;
+  margin: 0 0 20px;
+  text-wrap: balance;
+}
+.root h1:focus { outline: none; }
+.root h2 { font-size: 1rem; margin: 24px 0 8px; }
+.surface {
+  margin: 0;
+  min-inline-size: 0;
+  background: var(--surface-strong);
+  padding: clamp(20px, 4vw, 46px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.surface[disabled] button { opacity: .6; }
+.info { flex-wrap: wrap; gap: 6px 16px; margin-bottom: 16px; font-size: var(--text-sm); font-weight: 600; color: var(--accent); }
+.info time { margin-inline-start: auto; color: var(--muted); }
+.meta, .choice span { font-size: var(--text-sm); color: var(--muted); }
+.note { white-space: pre-wrap; }
+.root summary { display: block; cursor: pointer; }
+.thread { margin-top: 16px; }
+.thread summary { display: flex; justify-content: space-between; gap: 6px; }
+.thread summary span { font-weight: 400; color: var(--text); }
+.thread[open] summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread h2 { margin-block: 14px 6px; }
+.thread p { font-size: var(--text-sm); padding-block: 12px; border-top: 1px solid var(--line); }
+.root details[open] summary svg { transform: rotate(180deg); }
+.actions { gap: 10px 24px; margin-top: 26px; flex-wrap: wrap; }
+.actions button:not(.link) { padding: 12px 24px; border-radius: var(--radius-full); }
+.composer { display: grid; gap: 16px; }
+.composer label { display: grid; gap: 6px; min-width: 0; font-weight: 600; font-size: var(--text-sm); }
+.composer .actions { margin-top: 4px; }
+.options .meta { margin-bottom: 16px; }
+.options .link { margin-top: 8px; }
+.root button.choice {
+  display: grid;
+  width: 100%;
+  text-align: start;
+  padding: 14px 0;
+  line-height: 1.5;
+  color: var(--text);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  font-size: 1rem;
+  font-weight: 400;
+  gap: 2px;
+}
+.root button.choice strong { font-weight: 600; }
+.root button.choice:hover strong { color: var(--accent); }
+.notice:not(:empty) { margin-bottom: 16px; color: var(--accent); font-size: var(--text-sm); }
+.root [role=alert] { margin-bottom: 16px; }
+@media (max-width: 480px) {
+  .surface { padding: 18px 16px 10px; }
+  .actions { gap: 8px 16px; }
+  .actions button:not(.link) { padding-inline: 16px; }
+  .root footer { margin-top: 22px; gap: 2px; }
+  .info time { margin-inline-start: 0; }
+}
+@media print {
+  .root { display: none !important; }
+}

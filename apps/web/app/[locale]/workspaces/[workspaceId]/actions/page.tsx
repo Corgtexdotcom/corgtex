@@ -157,6 +157,11 @@ export default async function ActionsPage({
   const { circleIds, assigneeMemberIds: selectedAssigneeIds, sort: legacySort } = resolveWorkItemFilters(resolvedSearch);
   const sort = view === "kanban" ? legacySort : normalizeActionSort(resolvedSearch.sort);
   const currentMemberId = membership?.id && membership.id !== "global-operator" ? membership.id : null;
+  const focus = process.env.CORGTEX_MEMBER_HOME === "1" && currentMemberId && !isDemo
+    && actor.kind === "user" && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR"
+    && !await prisma.workspaceSupportGrant.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId: actor.user.id } }, select: { role: true },
+    }) ? await getTranslations("memberDay") : null;
   const { actionScope, baseScope, assigneeMemberIds, includeOwnDrafts, assignedToMeActive } = resolveActionAssigneeScope(
     selectedAssigneeIds, currentMemberId, resolvedSearch.scope,
   );
@@ -940,8 +945,9 @@ export default async function ActionsPage({
       <WorkspacePageHeader
         title={t("pageTitle")}
         description={t("pageDescription")}
-        meta={(process.env.CORGTEX_COMMITMENTS === "1" || practices) && !isDemo && currentMemberId && activeHumanMemberIds.has(currentMemberId) ? (
+        meta={(focus || process.env.CORGTEX_COMMITMENTS === "1" || practices) && !isDemo && currentMemberId && activeHumanMemberIds.has(currentMemberId) ? (
           <div className="actions-inline">
+            {focus && <a className="nr-link" data-focus-link href={`/workspaces/${workspaceId}/today?focus=1`}>{focus("focusTasks")}</a>}
             {process.env.CORGTEX_COMMITMENTS === "1" && (
               <a className="nr-link" href={`/workspaces/${workspaceId}/actions/commitments`}>{t("commitments")}</a>
             )}
