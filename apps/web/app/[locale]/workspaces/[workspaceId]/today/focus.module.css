@@ -73,8 +73,16 @@
   box-shadow: var(--shadow-sm);
 }
 .surface[disabled] button { opacity: .6; }
-.info { flex-wrap: wrap; gap: 6px 16px; margin-bottom: 16px; font-size: var(--text-sm); font-weight: 600; color: var(--accent); }
-.info time { margin-inline-start: auto; color: var(--muted); }
+.toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin: -10px 0 12px;
+}
+.info { flex-wrap: wrap; gap: 0 16px; font-size: var(--text-sm); font-weight: 600; color: var(--accent); }
+.info time { color: var(--muted); }
+.shortDate { display: none; }
 .meta, .choice span { font-size: var(--text-sm); color: var(--muted); }
 .note { white-space: pre-wrap; }
 .root summary { display: block; cursor: pointer; }
@@ -103,8 +111,6 @@
 .composer .meta { line-height: 1.45; }
 .composer > label { display: grid; gap: 6px; min-width: 0; font-weight: 600; font-size: var(--text-sm); }
 .composer .actions { margin-top: 4px; }
-.options .meta { margin-bottom: 16px; }
-.options .link { margin-top: 8px; }
 .root button.choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -132,26 +138,27 @@
   .surface { padding: 18px 16px 10px; }
   .root h1 { font-size: 1.45rem; }
   .root { line-height: 1.45; }
-  .composer, .info { gap: 8px; }
-  .info { margin-bottom: 10px; }
-  .composer { margin-top: 12px; }
+  .toolbar { margin: -8px 0 10px; }
+  .info { font-size: .8125rem; }
+  .composer { margin-top: 12px; gap: 8px; }
   .actions { gap: 4px 12px; }
   .actions button:not(.link) { padding-inline: 12px; }
   .root footer { margin-top: 14px; gap: 2px; }
-  .info time { margin-inline-start: 0; }
+}
+@media (max-width: 390px) {
+  .shortDate { display: inline; }
+  .longDate { display: none; }
 }
 @media (max-width: 375px) {
   .composer .actions { column-gap: 5px; flex-wrap: nowrap; }
   .composer .actions button:not(.link) { font-size: var(--text-sm); padding: 9px; line-height: 1.25; }
-  .actions button[data-organize] { flex-shrink: 0; }
-  .actions button[data-organize] svg { display: none; }
 }
 @media (max-width: 480px) and (max-height: 700px) {
   .root header { margin-bottom: 2px; }
   .surface { padding: 12px; }
   .root h1 { font-size: 1.25rem; margin-bottom: 8px; }
   .root .note { font-size: .95rem; }
-  .info { margin-bottom: 6px; }
+  .toolbar { margin: -8px 0 4px; }
   .composer { margin-top: 8px; gap: 6px; }
   .draft textarea { padding: 6px 10px; }
   .composer .meta { line-height: 1.3; }

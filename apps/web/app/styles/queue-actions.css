@@ -1,0 +1,42 @@
+/* Shared by Focus and the standalone launch walkthrough. */
+.cx-queue-actions {
+  display: flex;
+  flex: none;
+  width: fit-content;
+  color: var(--muted);
+}
+.cx-queue-actions button[data-move] {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  background: transparent;
+  border-radius: 50%;
+  border: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+.cx-queue-actions button[data-move][aria-pressed=true],
+.cx-queue-actions button[data-move="NORMAL"] { color: var(--accent); }
+@media (hover: hover) {
+  .cx-queue-actions button[data-move]:enabled:hover {
+    color: var(--accent);
+    background: var(--bg-alt);
+  }
+}
+.cx-queue-actions button[data-move]:enabled:active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.cx-queue-actions button[data-move]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.cx-queue-actions button[data-move]:disabled { opacity: .5; cursor: default; }
+@media print {
+  .cx-queue-actions { display: none; }
+}

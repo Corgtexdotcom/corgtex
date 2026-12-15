@@ -8,7 +8,7 @@ import { Decision, Sheet, focusDecision } from "./card";
 import { guideFor, handoffFor } from "./guide";
 import { newPlan } from "./plan";
 import { PlanCard, PlanSheet, followUp, useDraft } from "./plan-card";
-import { cases, Later, Notice, useQueue } from "./queue";
+import { cases, CardActions, Deferred, Notice, useQueue } from "./queue";
 import {
   applyMove, asDate, choiceNames, context, euros, firstSlot, nextSlot, labels, offer, openCase, peerReply,
   type Entry, type Move, type Peer, type PeerPhase, type Person, type Practice,
@@ -435,11 +435,11 @@ function App() {
           <section className="week paused">
             <h1 id="question">Nothing else is ready.</h1>
             <p id="note">You’ve set aside the remaining work. Bring a card back whenever you’re ready.</p>
-            <Later queue={queue} index={index} done={guides[index].done}/>
+            <Deferred queue={queue}/>
           </section> : <div key={version} data-state={phase}>
           <div className="spread">
             <div className="prompt">
-              <Later queue={queue} index={index} done={guides[index].done}/>
+              {!guides[index].done && <CardActions queue={queue} index={index}/>}
               {plan ? <PlanCard plan={plan} draft={draft} change={value => update({ PLAN: value })} next={next}/> :
                 practice ? <PracticeDecision practice={practice} send={send} next={next} reset={() => reset()}
                   quote={{ draft: quoteDraft, change: value => { setQuoteDraft(value); setError(""); } }}/> :
@@ -457,6 +457,7 @@ function App() {
             </div>
             <details data-options>
               <summary>Details &amp; options <ChevronDown size={16} aria-hidden/></summary>
+              <Deferred queue={queue}/>
               <div className="extra">
                 <div>
                   <h2>{plan ? "Task and replies" : practice ? "Working agreement" : "Private conversation"}</h2>

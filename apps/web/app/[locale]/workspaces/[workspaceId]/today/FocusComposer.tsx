@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Ellipsis, Reply, Sparkles } from "lucide-react";
 import { ReplyChoices } from "@/components/ReplyChoices";
 import type { FocusCopy, Intent } from "./focus-copy";
@@ -20,11 +20,11 @@ export type FocusDraft = {
   day?: string;
 };
 
-export function FocusComposer({ item, detail, workspaceId, locale, t, save, draft, change, children, invalidate, remind }: {
+export function FocusComposer({ item, detail, workspaceId, locale, t, save, draft, change, invalidate, remind }: {
   item: FocusItem; detail: FocusDetail; workspaceId: string; locale: string; t: FocusCopy;
   save: (intent: Exclude<Intent, "wait">, write: () => Promise<void>) => void;
   remind?: () => void;
-  draft: FocusDraft; change: (draft: FocusDraft) => void; children: ReactNode;
+  draft: FocusDraft; change: (draft: FocusDraft) => void;
   invalidate: (code: "stale" | "unavailable") => void;
 }) {
   const options: Intent[] = detail.canDiscuss ? [...replies] : [];
@@ -185,7 +185,6 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
     <div className={styles.actions}>
       <button key={preview ? "preview" : intent} type="submit" data-submit-task disabled={disabled || state === "pending"}
         onClick={e => { if (e.detail > 1) e.preventDefault(); }}>{t.submit[intent]}</button>
-      {children}
       {hasActions && <button type="button" ref={more} data-task-actions className={styles.link}
         aria-label={t.choose} title={t.choose} aria-expanded={showActions} aria-controls="focus-actions"
         onClick={() => {
@@ -194,7 +193,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
             form.current?.querySelector("#focus-actions")?.scrollIntoView({ block: "nearest" }));
         }}><Ellipsis aria-hidden size={20}/></button>}
     </div>
-    {hasActions && <div className={styles.options} id="focus-actions" hidden={!showActions}>
+    {hasActions && <div id="focus-actions" hidden={!showActions}>
       {actions.map(option => <button type="button" key={option} data-intent-choice={option} className={styles.choice}
         onClick={() => choose(option)}><strong>{t.label[option]}</strong></button>)}
     </div>}

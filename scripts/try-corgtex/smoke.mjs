@@ -39,10 +39,14 @@ async function exercise(width, height) {
       await options();
       await details.getByRole("button", { name, exact: true }).click();
     };
-    const later = page.locator("details[data-later]");
+    const toolbar = page.locator("[data-queue-actions]");
     const manage = async name => {
-      if (!await later.evaluate(node => node.open)) await later.locator(":scope > summary").click();
-      await later.getByRole("button", { name, exact: true }).click();
+      if (name.startsWith("Bring back ·") || name === "Advance 2 days") {
+        if (!await page.locator("article[data-paused]").count()) await options();
+        await page.locator("[data-deferred]").getByRole("button", { name, exact: true }).click();
+      } else {
+        await toolbar.getByRole("button", { name, exact: true }).click();
+      }
     };
     const printView = async (withHistory, verify) => {
       await page.emulateMedia({ media: "print" });
@@ -62,10 +66,12 @@ async function exercise(width, height) {
     const check = async label => {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(overflow <= 1, label + " overflow " + overflow);
-      if (await page.locator(".plan .byline").isVisible() && !await later.evaluate(node => node.open)) {
-        const date = await page.locator(".plan .byline").boundingBox();
-        const menu = await later.locator("summary").boundingBox();
-        assert.ok(date.x + date.width <= menu.x || date.y >= menu.y + menu.height, "Date overlaps Later");
+      if (await toolbar.isVisible()) {
+        const icons = await toolbar.boundingBox();
+        const byline = await page.locator("#actor").boundingBox();
+        const title = await page.locator("#question").boundingBox();
+        assert.ok(icons.y + icons.height <= title.y + 1, label + " icons overlap question");
+        assert.ok(icons.x >= byline.x + byline.width || icons.y + icons.height <= byline.y, label + " icons overlap actor");
       }
       assert.deepEqual(errors, []);
       if (label) await page.screenshot({ path: directory + "/" + width + "-" + label + ".png", fullPage: true });
@@ -73,9 +79,17 @@ async function exercise(width, height) {
     const simple = async primary => {
       await button(primary).waitFor();
       assert.equal(await details.evaluate(node => node.open), false);
-      assert.equal(await later.evaluate(node => node.open), false);
+      assert.equal(await page.locator("details[data-later]").count(), 0);
+      assert.ok(await toolbar.isVisible());
+      const controls = await toolbar.locator("button").evaluateAll(nodes => nodes.map(n => {
+        const { width, height } = n.getBoundingClientRect();
+        return [n.getAttribute("aria-label"), n.title, n.textContent, !!n.querySelector("svg"), width >= 44 && height >= 44];
+      }));
+      assert.deepEqual(controls, ["Skip for now", "Remind me in 2 days", "Move to backlog",
+        await page.locator('article[data-position="priority"]').count() ? "Remove priority" : "Prioritize"]
+        .map(label => [label, label, "", true, true]));
       assert.deepEqual(await page.locator("button.primary:visible").allTextContents(), [primary]);
-      assert.ok(await page.locator("button:visible:not([data-undo])").count() <= 2, "Too many visible actions for " + primary);
+      assert.ok(await page.locator("button:visible:not([data-undo],[data-move])").count() <= 2, "Too many visible actions for " + primary);
     };
 
     const replies = page.locator("[data-replies]");
@@ -219,7 +233,8 @@ async function exercise(width, height) {
 
     await choose(3);
     await at("team-calendar");
-    await manage("Prioritize");
+    await toolbar.getByRole("button", { name: "Prioritize", exact: true }).press("Space");
+    await toolbar.locator('button[aria-pressed="true"]').waitFor();
     await page.locator('article[data-position="priority"]').waitFor();
     await choose(0);
     await at("repair-plan");

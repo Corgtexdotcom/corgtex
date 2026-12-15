@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { QueueActions } from "../../apps/web/components/QueueActions";
 import { focusDecision } from "./card";
 
 export const cases = [
@@ -81,34 +81,34 @@ export function Notice({ queue }: Props) {
   </div>;
 }
 
-export function Later({ queue, index, done }: Props & { index: number; done: boolean }) {
-  const { position, positions, day, later, reminders, paused, move } = queue;
-  if (done && !later.length) return null;
-  return <details data-later key={position} className="later" open={paused || undefined}>
-    <summary>
-      {position !== "normal" && !paused ? labels[position] + " · " : ""}Later{later.length ? " (" + later.length + ")" : ""}
-      <ChevronDown aria-hidden size={16}/>
-    </summary>
-    {!paused && !done && <>
-      <p>Only your queue changes. Skipped cards come back after ready work. Backlog cards wait here.</p>
-      <div className="tools">
-        <button onClick={() => move(index, "skipped")}>Skip for now</button>
-        <button onClick={() => move(index, "reminder")}>Remind me in 2 days</button>
-        <button onClick={() => move(index, "backlog")}>Move to backlog</button>
-        <button onClick={() => move(index, position === "priority" ? "normal" : "priority")}>
-          {position === "priority" ? "Remove priority" : "Prioritize"}
-        </button>
-      </div>
-    </>}
-    {later.length > 0 && <ul>
+const controls = {
+  queue: "Queue", skip: "Skip for now", remind: "Remind me in 2 days",
+  backlog: "Move to backlog", priority: "Prioritize", remove: "Remove priority", restore: "Bring back now",
+};
+const moves = { skip: "skipped", PRIORITY: "priority", NORMAL: "normal", REMIND: "reminder", BACKLOG: "backlog" } as const;
+
+export function CardActions({ queue, index }: Props & { index: number }) {
+  const { position, move } = queue;
+  return <QueueActions labels={controls} canOrganize active={ready(position) || position === "skipped"}
+    placement={position === "priority" ? "PRIORITY" : position === "backlog" ? "BACKLOG" :
+      position === "reminder" ? "REMIND" : "NORMAL"}
+    onMove={key => move(index, moves[key])}/>;
+}
+
+export function Deferred({ queue }: Props) {
+  const { positions, day, later, reminders, move } = queue;
+  if (!later.length) return null;
+  return <div data-deferred className="later">
+    {!queue.paused && <h2>Set aside</h2>}
+    <ul>
       {later.map(i => <li key={i}>
         <button onClick={() => move(i, "normal")}>Bring back · {cases[i].title}</button>
         <span>{positions[i] === "reminder" ? "Day " + (day + 2) : labels[positions[i]]}</span>
       </li>)}
-    </ul>}
+    </ul>
     {reminders.length > 0 && <>
       <p>Demo day {day}. Advance the clock to see your reminders here. No notifications are sent.</p>
       <button onClick={queue.advance}>Advance 2 days</button>
     </>}
-  </details>;
+  </div>;
 }

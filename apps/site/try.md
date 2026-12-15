@@ -1,6 +1,6 @@
 # Self-guided trial
 
-`CORGTEX_TRY=1` on the marketing site enables the English exercise at `/try`, the identical HTML download at `/try?download=1` and an introduction on `/demo` and `/es/demo`. Unset the variable or set it to `0` and restart the site to hide the introduction and return 404 on both exercise routes. Previously downloaded files still work. The existing work-email demo stays separate.
+`CORGTEX_TRY=1` on the marketing site enables the English exercise at `/try`, the identical HTML download at `/try?download=1` and an introduction on `/demo` and `/es/demo`. The official Hosting Images build sets this to `1`. Other builds default to disabled. Set it to `0` and restart the site to hide the introduction and return 404 on both exercise routes. Previously downloaded files still work. The existing work-email demo stays separate.
 
 From the repository root, `npm run build:site` and `npm run dev:site` both generate the artifact before running Next.js. If the exercise changes during development, run `npm --workspace @corgtex/site run build:trial` again. See [the offline exercise](../../scripts/try-corgtex/README.md) for the decision logic and limitations.
 

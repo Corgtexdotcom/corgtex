@@ -192,15 +192,20 @@ export async function requirePageActor() {
   return actor;
 }
 
-export async function setSessionCookie(token: string, expiresAt: Date) {
-  const cookieStore = await cookies();
-  cookieStore.set(sessionCookieName(), token, {
+// Browsers enforce __Host- requirements on expiration as well as creation.
+export function sessionCookieAttributes() {
+  return {
+    name: sessionCookieName(),
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/",
-    expires: expiresAt,
-  });
+  };
+}
+
+export async function setSessionCookie(token: string, expiresAt: Date) {
+  const cookieStore = await cookies();
+  cookieStore.set({ ...sessionCookieAttributes(), value: token, expires: expiresAt });
 }
 
 export async function logoutAction() {
@@ -211,6 +216,6 @@ export async function logoutAction() {
   if (token) {
     await clearSession(token);
   }
-  cookieStore.delete(sessionCookieName());
+  cookieStore.delete(sessionCookieAttributes());
   redirect("/login");
 }
