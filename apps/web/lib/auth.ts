@@ -10,6 +10,7 @@ import { AppError } from "@corgtex/domain";
 import { getWorkspaceSupportGrant, requireWorkspaceMembership } from "@corgtex/domain";
 import { isWorkspaceAuthorizedProviderRoute, requireSupportRequestAccess, workspaceIdFromPath } from "./support-request-access";
 import { requireAgentRouteCapability } from "./agent-route-capabilities";
+import { sessionCookieAttributes } from "./session-cookie";
 
 const SESSION_UNAVAILABLE_REDIRECT = "/login?error=session-unavailable";
 const SESSION_RESOLUTION_TIMEOUT_MS = 15_000;
@@ -190,17 +191,6 @@ export async function requirePageActor() {
   }
 
   return actor;
-}
-
-// Browsers enforce __Host- requirements on expiration as well as creation.
-export function sessionCookieAttributes() {
-  return {
-    name: sessionCookieName(),
-    httpOnly: true,
-    sameSite: "lax" as const,
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-  };
 }
 
 export async function setSessionCookie(token: string, expiresAt: Date) {

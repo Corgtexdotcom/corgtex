@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { clearSession } from "@corgtex/domain";
-import { sessionCookieAttributes } from "@/lib/auth";
+import { sessionCookieAttributes } from "@/lib/session-cookie";
 import { handleRouteError } from "@/lib/http";
 
 export async function POST(request: NextRequest) {
