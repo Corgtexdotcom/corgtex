@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { timeSelfserveUpdate } from "./selfserve-timing.mjs";
 import { createManagedAzureReleaseControlPlane } from "./managed-azure-release-control-plane.mjs";
 import { selfserveBaselineBinding } from "./managed-azure-selfserve-baseline.mjs";
 import { isSelfserveReleaseHost, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
@@ -853,7 +854,8 @@ function cliInput(argv, env) {
 async function main() {
   try {
     const input = cliInput(process.argv.slice(2), process.env);
-    const result = await runManagedAzureReleaseRecovery(input, runtimeDependencies());
+    const result = await timeSelfserveUpdate({ deploymentId: input.deploymentId, execute: true },
+      () => runManagedAzureReleaseRecovery(input, runtimeDependencies()));
     process.exitCode = writeManagedAzureRecoveryCliResult(result);
   } catch (error) {
     const code = error instanceof ManagedAzureRecoveryError ? error.code : "MANAGED_RELEASE_RECOVERY_FAILED";

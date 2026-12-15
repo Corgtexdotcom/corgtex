@@ -1,3 +1,4 @@
+import { timeSelfserveUpdate } from "./selfserve-timing.mjs";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -126,7 +127,9 @@ async function main(mode, env) {
   }
   if (mode === "approval") return approved(env);
   requireFact(["preview", "execute"].includes(mode), "Unknown release operation.");
-  const { plan, result, schemaDigest, recoveryDigest } = await guidedTransaction(env, mode === "execute", runtimeDependencies(env));
+  const execute = mode === "execute";
+  const { plan, result, schemaDigest, recoveryDigest } = await timeSelfserveUpdate(
+    { deploymentId: env.RELEASE_INPUT_DEPLOYMENT_ID, execute }, () => guidedTransaction(env, execute, runtimeDependencies(env)));
   output("plan", plan);
   summary("### Selfserve • " + result.status + "\n\nRelease " + result.releaseSha + "\n\nPlan " + plan);
   if (mode === "preview") {

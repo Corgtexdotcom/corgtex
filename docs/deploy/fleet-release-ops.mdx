@@ -162,6 +162,19 @@ the plan before acquiring its lease. Approval cannot carry over to a new run.
 On drift or expiry, review the cause and start a fresh dispatch. Never cancel
 an active writer. For ambiguous state follow the recovery instructions below.
 
+### How long was the web app unavailable?
+
+In the GitHub job summary, **Selfserve timing** shows command duration including
+verification and an estimate of public web interruption. Live Selfserve release
+and recovery commands check `/api/health` every 10 seconds from the runner.
+Either version can be healthy. Each gap runs from the first failed check to the
+next healthy check. Multiple gaps are added together. A failed first or last
+check leaves the estimate incomplete.
+
+A short interruption may fall between samples. Network errors can also count
+as failed checks. These timings do not measure worker availability or decide
+whether a release passes. Previews skip sampling.
+
 ### After rollout
 
 Confirm both roles, schema, smoke and observation. Verify the reported customer
