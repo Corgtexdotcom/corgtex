@@ -33,7 +33,8 @@ const fonts = await Promise.all([
 }`;
 }));
 const css = await readFile(resolve(base, "walkthrough.css"), "utf8");
-const style = [...fonts, css].join("\n").replaceAll("\r\n", "\n");
+const replyStyles = await readFile(resolve(root, "apps/web/app/styles/replies.css"), "utf8");
+const style = [...fonts, css, replyStyles].join("\n").replaceAll("\r\n", "\n");
 const hash = content => "'sha256-" + createHash("sha256").update(content).digest("base64") + "'";
 const notices = await Promise.all([
   "LICENSE", "node_modules/react/LICENSE", "node_modules/react-dom/LICENSE",

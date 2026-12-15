@@ -43,11 +43,11 @@ The check starts with an authenticated founder in a new fictional workspace. It 
 
 ## Work through assigned tasks
 
-With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. The card keeps the assignment, notes, next checklist item and latest reply in view. A task without instructions opens with an editable question. Choose a suggested question, **Quick call?** or **Write** on the card. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants. Open **More task actions** (the three dots) to edit the task or record what you finished.
+With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. A task without instructions opens with two editable replies. Select a question or a call proposal, or type directly into **Other**. Confirm to post just the selected reply to the team discussion. A call proposal leaves scheduling to the participants. If the card opens on a checklist step, reminder or task note, **Reply** opens the same choices. **More task actions** (the three dots) includes editing and completion.
 
 Your own draft follows an unchanged task when you switch steps, skip or browse the queue in the same pass. Leaving Focus, reloading, submitting or changing the task clears that task’s draft. Drafts are kept in memory only.
 
-When a task names a dependency such as “Waiting for the venue keys,” Focus prepares a specific question. After you post a question it can offer a two-day reminder, if the deadline allows. A recent confirmation such as “Confirmed: Use the lobby for both benches.” can supply an editable note. **Save to task** appends it to the existing notes without replying or closing the task. Focus checks the visible discussion again before posting, saving that note or setting a reminder. New replies can make the earlier draft stale.
+When a task names a dependency such as “Waiting for the client signoff,” Focus recommends a specific question. After you post a question it can offer a two-day reminder, if the deadline allows. A recent confirmation such as “Confirmed: Use the finance export for billing.” can supply an editable note. **Save to task** appends it to the existing notes without replying or closing the task. Focus checks the visible discussion again before posting, saving that note or setting a reminder. New replies can make the earlier draft stale.
 
 On tasks with a checklist, **Check off step** marks only the next visible item. The task stays open even when its checklist is complete. Use the full task to review or reorder steps.
 

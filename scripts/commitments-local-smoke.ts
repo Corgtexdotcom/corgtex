@@ -1,10 +1,10 @@
-// Run with tsx against a disposable local test database and the development web app.
+// Run with tsx against a disposable local test database. Add --built for next start.
 // Session tokens stay in memory. The resulting screenshots contain only fictional data.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
-import { hashPassword, prisma } from "@corgtex/shared";
+import { hashPassword, prisma, sessionCookieName } from "@corgtex/shared";
 import { clearSession, createSession } from "../packages/domain/src/auth";
 import { createAction, updateAction } from "../packages/domain/src/actions";
 import { SELF_SERVE_WORKSPACE_TOUR_KEY, SELF_SERVE_WORKSPACE_TOUR_VERSION } from "../packages/domain/src/onboarding";
@@ -12,9 +12,9 @@ import { seedCommitmentOrganizations } from "../packages/domain/src/testing/comm
 
 const origin = "http://127.0.0.1:3174";
 const artifacts = ".artifacts/commitments";
-const title = "Review the library proposal";
-const original = "Review the library proposal on Friday 18 December 2026, 10:00–12:00 UTC. Keep the Wednesday handoff.";
-const agreed = "Review the library proposal on Friday 18 December 2026, 12:00–14:00 UTC. Keep the Wednesday 10:00–12:00 UTC handoff.";
+const title = "Review the client proposal";
+const original = "Review the client proposal on Friday 18 December 2026, 10:00–12:00 UTC. Keep the Wednesday handoff.";
+const agreed = "Review the client proposal on Friday 18 December 2026, 13:30–15:30 UTC. Keep the Wednesday 10:00–12:00 UTC handoff.";
 
 async function capture(page: Page, name: string) {
   const overflow = await page.evaluate(() => {
@@ -27,6 +27,8 @@ async function capture(page: Page, name: string) {
 }
 
 async function main() {
+  const built = process.argv.includes("--built");
+  assert.deepEqual(process.argv.slice(2), built ? ["--built"] : []);
   assert.equal(process.env.NODE_ENV, "test");
   assert.equal(process.env.MODEL_PROVIDER, "fake");
   assert.equal(process.env.CORGTEX_COMMITMENTS, "1");
@@ -56,7 +58,10 @@ async function main() {
     const { token } = await createSession(userId);
     sessions.push(token);
     const context = await browser.newContext({ viewport: { width, height: 925 }, locale: "en-US", serviceWorkers: "block" });
-    await context.addCookies([{ name: "corgtex_session", value: token, url: origin }]);
+    await context.addCookies([{
+      name: built ? "__Host-corgtex_session" : sessionCookieName(), secure: built,
+      value: token, url: built ? "https://127.0.0.1:3174/" : origin, httpOnly: true, sameSite: "Lax",
+    }]);
     await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -71,7 +76,7 @@ async function main() {
     if (path === offers) await page.locator('form[data-kind="OFFER"]').waitFor();
   }
   const form = (page: Page, kind: string) => page.locator(`form[data-kind="${kind}"]`);
-  const submit = (page: Page, kind: string) => form(page, kind).getByRole("button").click();
+  const submit = (page: Page, kind: string) => form(page, kind).locator("button[type=submit]").click();
 
   try {
     const a = await login("owner", 1390);
@@ -95,12 +100,27 @@ async function main() {
     assert.equal(await c.locator("article").count(), 0);
     assert.equal(await prisma.action.count({ where: { workspaceId } }), 1);
     await visit(b);
-    await form(b, "ACCEPT").waitFor();
+    const reply = form(b, "REPLY");
+    const other = reply.locator("textarea[name=terms]");
+    const send = reply.locator("button[type=submit]");
+    await reply.locator("textarea[name=terms]:enabled").waitFor();
+    assert.equal(await reply.locator("input[name=reply]:checked").count(), 0);
+    assert.ok(await send.isDisabled());
     await capture(b, "02-mobile");
-    await b.locator("article summary").press("Enter");
-    await form(b, "COUNTER").locator("textarea").fill(agreed);
-    await submit(b, "COUNTER");
+    await other.fill("   ");
+    assert.ok(await send.isDisabled());
+    await other.fill(agreed);
+    assert.ok(await reply.locator("input[value=other]").isChecked());
+    await reply.locator("input[value=DECLINE]").press("Space");
+    assert.equal(await send.innerText(), "Decline");
+    await reply.locator("input[value=other]").press("Space");
+    assert.equal(await other.inputValue(), agreed);
+    assert.equal(await send.innerText(), "Send counteroffer");
+    assert.equal(await prisma.commitmentTurn.count({ where: { workspaceId } }), 1);
+    await capture(b, "02-counter");
+    await send.click();
     await form(b, "WITHDRAW").waitFor();
+    assert.equal(await prisma.action.count({ where: { workspaceId } }), 1);
 
     // If the development server has already refreshed this tab, only version 2 should be visible.
     // Otherwise the stale sender must not be able to withdraw the new counteroffer.
@@ -115,11 +135,19 @@ async function main() {
     await visit(a);
     await a.locator("article p").filter({ hasText: agreed }).waitFor();
     await capture(a, "03-review");
-    await submit(a, "ACCEPT");
+    const decision = form(a, "REPLY");
+    const orphanDraft = "unsentAlternative";
+    await decision.locator("textarea[name=terms]").fill(orphanDraft);
+    assert.ok(await decision.locator("input[value=other]").isChecked());
+    await decision.locator("input[value=ACCEPT]").check();
+    assert.equal(await decision.locator("button[type=submit]").innerText(), "Accept and publish");
+    const posted = a.waitForRequest(request => request.method() === "POST" && !!request.headers()["next-action"]);
+    await submit(a, "REPLY");
+    assert.ok(!(await posted).postData()?.includes(orphanDraft));
     const link = a.getByRole("link", { name: "Open action", exact: true });
     await link.waitFor();
     await capture(a, "04-accepted");
-    const href = await link.getAttribute("href");
+    const href = (await link.getAttribute("href"))?.replace(/^\/en\//, "/");
     assert.ok(href?.startsWith(actions + "/"));
     const published = await prisma.action.findFirstOrThrow({ where: { workspaceId, title } });
     assert.equal(published.bodyMd, agreed);

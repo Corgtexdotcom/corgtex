@@ -127,7 +127,13 @@ export async function exerciseMemberDay(studio: Studio, measure: boolean) {
   assert.ok(!(await admin.content()).includes(threadId));
   await capture(admin, "04-team");
   // Move work from private negotiation to public action. The link survives acceptance.
-  await lead.locator('form[data-kind="ACCEPT"] button[type="submit"]').click();
+  const reply = lead.locator('form[data-kind="REPLY"]');
+  const send = reply.locator('button[type="submit"]');
+  assert.ok(await send.isDisabled());
+  await reply.locator('input[name="reply"][value="ACCEPT"]').press("Space");
+  assert.ok(await send.isEnabled());
+  assert.equal(await prisma.action.count({ where: { workspaceId } }), 1);
+  await send.press("Enter");
   await lead.locator('article[data-commitment-thread][data-kind="ACCEPT"]').waitFor();
   assert.equal(lead.url(), link);
   await lead.reload();

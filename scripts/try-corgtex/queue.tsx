@@ -3,12 +3,12 @@ import { ChevronDown } from "lucide-react";
 import { focusDecision } from "./card";
 
 export const cases = [
-  { title: "Repair plan", id: "PLAN", slug: "repair-plan" },
+  { title: "Launch plan", id: "PLAN", slug: "repair-plan" },
   { title: "Friday review", id: "PEER", slug: "friday-review" },
-  { title: "Repair desk", id: "SHIFT", slug: "repair-desk" },
-  { title: "Team calendar", id: "ADVICE", slug: "team-calendar" },
-  { title: "Collection hours", id: "CONSENT", slug: "collection-hours" },
-  { title: "Tool library", id: "BALLOT", slug: "tool-library" },
+  { title: "Support shift", id: "SHIFT", slug: "repair-desk" },
+  { title: "Tool budget", id: "ADVICE", slug: "team-calendar" },
+  { title: "Support hours", id: "CONSENT", slug: "collection-hours" },
+  { title: "Rollout vote", id: "BALLOT", slug: "tool-library" },
 ] as const;
 
 const labels = {
