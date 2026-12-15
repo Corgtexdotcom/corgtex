@@ -106,6 +106,15 @@ try {
     assert.equal(await page.locator("[data-conversation]").isVisible(), false);
     await page.screenshot({ path: folder + "/trial-" + lang + ".png", fullPage: true });
     if (lang === "es") {
+      const step = page.getByLabel("Next step", { exact: true });
+      const ask = page.getByRole("button", { name: "Ask Ari", exact: true });
+      await step.selectOption({ label: "Check access first" });
+      await ask.press("Enter");
+      assert.equal(await step.inputValue(), "space");
+      assert.match(await message.inputValue(), /both benches/);
+      await ask.press("Enter");
+      assert.match(await page.getByLabel("Team update", { exact: true }).inputValue(), /east wall/);
+      assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /east wall/);
       await page.getByLabel("Choose a case").selectOption(String(cases.indexOf("team-calendar")));
       await page.locator('article[data-case-slug="team-calendar"]').waitFor();
       assert.equal(new URL(page.url()).hash, "#team-calendar");

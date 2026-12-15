@@ -664,10 +664,10 @@ export async function updateActionChecklistItem(actor: AppActor, params: Produce
   checklistItemId: string;
   title?: string;
   completed?: boolean;
-}) {
-  const membership = await requireWorkspaceOperation({ operation: "update_action", actor, workspaceId: params.workspaceId });
+}, transaction?: Prisma.TransactionClient) {
+  const membership = await requireWorkspaceOperation({ operation: "update_action", actor, workspaceId: params.workspaceId, tx: transaction });
 
-  return prisma.$transaction(async (tx) => {
+  const run = async (tx: Prisma.TransactionClient) => {
     const existing = await tx.actionChecklistItem.findFirst({
       where: {
         id: params.checklistItemId,
@@ -725,7 +725,8 @@ export async function updateActionChecklistItem(actor: AppActor, params: Produce
     }]);
 
     return updated;
-  });
+  };
+  return transaction ? run(transaction) : prisma.$transaction(run);
 }
 
 export async function deleteActionChecklistItem(actor: AppActor, params: {

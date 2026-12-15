@@ -8,11 +8,15 @@ export type FocusDetail = {
   canEdit: boolean;
   canDiscuss: boolean;
   canSuggest: boolean;
-  checklist: { done: number; total: number; next: string | null };
-  discussion: { id: string; author: string | null; mine: boolean; body: string; kind: string }[];
+  checklist: { done: number; total: number; next: string | null; nextId: string | null };
+  discussionRevision: string;
+  discussion: { id: string; author: string | null; mine: boolean; body: string; kind: string; resolved: boolean; sinceEdit: boolean }[];
 };
 
 type Changes = {
+  appendNote?: string;
+  expectedDiscussionRevision?: string;
+  checklistItemId?: string;
   status?: "IN_PROGRESS" | "COMPLETED";
   completedVia?: string;
   title?: string;
@@ -31,14 +35,15 @@ async function request(workspaceId: string, actionId: string, init: RequestInit,
   return response.json().catch(() => { throw new Error("unknown"); });
 }
 
-export type Suggestion = { draft: string; quote: string; reason: string };
+export type Suggestion = { draft: string; quote: string; reason: string; intent?: "comment" };
 
-export async function suggestQuestion(workspaceId: string, task: FocusDetail, locale: string, signal: AbortSignal): Promise<Suggestion> {
+export async function suggestStep(workspaceId: string, task: FocusDetail, locale: string, signal: AbortSignal): Promise<Suggestion> {
   const result = await request(workspaceId, task.id, {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ expectedVersion: task.version, expectedUpdatedAt: task.updatedAt, locale: locale === "es" ? "es" : "en" }),
   }, "/suggest");
-  if (![result?.draft, result?.quote, result?.reason].every(value => typeof value === "string" && value.trim())) {
+  if ((result?.intent !== undefined && result.intent !== "comment") ||
+    ![result?.draft, result?.quote, result?.reason].every(value => typeof value === "string" && value.trim())) {
     throw new Error("unknown");
   }
   return result;
@@ -47,7 +52,7 @@ export async function suggestQuestion(workspaceId: string, task: FocusDetail, lo
 export async function loadFocusTask(workspaceId: string, actionId: string, signal: AbortSignal): Promise<FocusDetail> {
   const detail = await request(workspaceId, actionId, { signal });
   if (detail?.id !== actionId || !Number.isInteger(detail.version) || !Number.isFinite(Date.parse(detail.updatedAt))
-    || !detail.checklist || !Array.isArray(detail.discussion)) {
+    || !detail.checklist || !detail.discussionRevision || !Array.isArray(detail.discussion)) {
     throw new Error("unknown");
   }
   return detail;
@@ -69,7 +74,7 @@ export function updateFocusTask(
 
 export function postFocusReply(
   workspaceId: string, actionId: string, kind: "question" | "call" | "comment", body: string,
-  expectedVersion: number, expectedUpdatedAt: string,
+  expectedVersion: number, expectedUpdatedAt: string, expectedDiscussionRevision: string,
 ) {
-  return write(workspaceId, actionId, "POST", { kind, body: body.trim(), expectedVersion, expectedUpdatedAt });
+  return write(workspaceId, actionId, "POST", { kind, body: body.trim(), expectedVersion, expectedUpdatedAt, expectedDiscussionRevision });
 }

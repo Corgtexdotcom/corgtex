@@ -4,8 +4,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { hashPassword, prisma, sessionCookieName, sha256 } from "@corgtex/shared";
-import { createAction } from "../packages/domain/src/actions";
+import { createAction, createActionChecklistItem } from "../packages/domain/src/actions";
 import { createSession } from "../packages/domain/src/auth";
+import { postDeliberationEntry } from "../packages/domain/src/deliberation";
 import { renderFocusSuggestion } from "../packages/domain/src/focus-suggestion";
 import { completeUserWorkspaceOnboarding } from "../packages/domain/src/onboarding";
 import { checkCommitmentFixtureTarget, seedCommitmentOrganizations } from "../packages/domain/src/testing/commitment-fixtures";
@@ -50,7 +51,8 @@ async function main() {
   const first = await assign(7, "Confirm Saturday’s booking hours");
   const notes = "Cancel a sample booking and check that the slot reopens. Try the web form or the app.";
   const second = await assign(14, "Test the cancellation link", notes);
-  const third = await assign(21, "Review the trial budget", "Compare last month’s scheduling costs with the new quote.");
+  const comparison = "Compare last month’s scheduling costs with the new quote";
+  const third = await assign(21, "Review the trial budget", comparison + ".");
   await completeUserWorkspaceOnboarding(actor, { workspaceId });
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   const errors: string[] = [];
@@ -80,6 +82,10 @@ async function main() {
   try {
     await prisma.user.update({ where: { id: userId }, data: { passwordHash: hashPassword(randomUUID()) } });
     const desktop = await open("en", 1280, "today");
+    const aiCalls: string[] = [];
+    desktop.on("request", request => {
+      if (request.url().endsWith("/suggest")) aiCalls.push(request.url());
+    });
     const task = (page: Page, id: string) => page.locator('[data-focus-task="' + id + '"]');
     const message = (page: Page) => page.locator("textarea[name=message]");
     async function compose(page: Page, intent: string) {
@@ -120,6 +126,9 @@ async function main() {
     await submit(desktop, "question");
     assert.ok((await card.innerText()).includes(question));
     assert.deepEqual(await discussion(), [{ authorUserId: userId, bodyMd: question }]);
+    assert.equal(await card.locator("select[name=intent]").inputValue(), "wait");
+    assert.deepEqual(aiCalls, [], "Asking once must not automatically request another question");
+    await capture(desktop, "09-wait");
     await compose(desktop, "call");
     assert.ok((await message(desktop).inputValue()).trim());
     assert.notEqual(await message(desktop).inputValue(), draft);
@@ -133,12 +142,15 @@ async function main() {
     await desktop.emulateMedia({ media: null });
 
     // Only simulate availability and the model response. The task, draft and queue use the real app.
-    const endpoint = origin + "/api/workspaces/" + workspaceId + "/focus/" + second.id;
+    const taskUrl = (id: string) => origin + "/api/workspaces/" + workspaceId + "/focus/" + id;
+    const endpoint = taskUrl(second.id);
     const suggestion = renderFocusSuggestion({
       issue: "choice", quote: "the web form", alternative: "the app",
     }, { title: second.title, notes }, "en");
+    const plan = renderFocusSuggestion({ issue: "plan", quote: comparison },
+      { title: third.title, notes: comparison + "." }, "en");
     const requests: unknown[] = [];
-    await desktop.route(endpoint, async route => {
+    await desktop.route(url => [endpoint, taskUrl(third.id)].includes(url.href), async route => {
       if (route.request().method() !== "GET") return route.fallback();
       const response = await route.fetch({ headers: await route.request().allHeaders(), maxRedirects: 0 });
       if (!response.ok()) return route.fulfill({ response });
@@ -151,6 +163,7 @@ async function main() {
       if (requests.length === 3) await delayed;
       return requests.length === 2 ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: suggestion });
     });
+    await desktop.route(taskUrl(third.id) + "/suggest", route => route.fulfill({ json: plan }));
     await move(desktop, "skip");
     const next = task(desktop, second.id);
     await next.waitFor();
@@ -204,9 +217,24 @@ async function main() {
     assert.equal(await message(desktop).inputValue(), "Draft while waiting");
     await message(desktop).fill(privateDraft);
     await move(desktop, "skip");
-    await task(desktop, third.id).waitFor();
+    const budget = task(desktop, third.id);
+    await budget.waitFor();
     await compose(desktop, "call");
     assert.notEqual(await message(desktop).inputValue(), privateDraft);
+    const budgetDraft = "Could we review the budget on Wednesday?";
+    await message(desktop).fill(budgetDraft);
+    await budget.locator("[data-suggest]").click();
+    await budget.locator("[data-dismiss-suggestion]").waitFor();
+    assert.equal(await budget.locator("select[name=intent]").inputValue(), "comment");
+    assert.equal(await budget.locator("[data-submit-task]").innerText(), "Post update");
+    assert.equal(await message(desktop).inputValue(), plan.draft);
+    assert.ok(plan.draft.includes(comparison) && await message(desktop).isEditable());
+    await capture(desktop, "10-plan");
+    await message(desktop).fill("Compare the quote against the last two months.");
+    await budget.locator("[data-dismiss-suggestion]").click();
+    assert.equal(await budget.locator("select[name=intent]").inputValue(), "call");
+    assert.equal(await message(desktop).inputValue(), budgetDraft);
+    assert.deepEqual(await discussion(third.id), []);
     await desktop.locator("button[data-queue]").click();
     await desktop.locator('button[data-pick="' + second.id + '"]').click();
     await next.waitFor();
@@ -220,8 +248,9 @@ async function main() {
     await move(phone, "NORMAL");
     await phone.reload();
     await task(phone, first.id).waitFor();
+    assert.equal(await task(phone, first.id).locator("select[name=intent]").inputValue(), "wait");
     const before = Date.now();
-    await move(phone, "REMIND");
+    await submit(phone, "REMIND");
     await task(phone, second.id).waitFor();
     const reminder = await prisma.actionFocus.findFirstOrThrow({ where: { workspaceId, actionId: first.id, memberId } });
     const when = reminder.remindAt!.getTime();
@@ -310,8 +339,90 @@ async function main() {
     assert.ok(await phone.locator("[data-queue]").isDisabled());
     assert.ok(await phone.locator("[data-submit-task]").isDisabled());
     assert.deepEqual((await discussion(second.id)).map(entry => entry.bodyMd), ["I tested the web form."]);
+
+    // New tasks arrive in due-date order. Use the same session and the real
+    // conversation, checklist, revision checks and queue with no AI overrides.
+    const keys = await assign(1, "Open the workshop", "Waiting for the venue keys.");
+    const setup = await assign(2, "Prepare the repair desk");
+    const steps = ["Set up the benches", "Check the step-free route"];
+    for (const title of steps) await createActionChecklistItem(owner.actor, { workspaceId, actionId: setup.id, title });
+    const room = await assign(3, "Choose a room for Saturday", "We need space for two benches.");
+    const reply = (bodyMd: string) => postDeliberationEntry(owner.actor, {
+      workspaceId, parentType: "ACTION", parentId: room.id, entryType: "REACTION", bodyMd,
+    });
+    const confirmed = "Confirmed: Use the lobby for both benches.";
+    await reply(confirmed);
+    const callsBefore = aiCalls.length;
+    await desktop.setViewportSize({ width: 390, height: 844 });
+    await desktop.reload();
+    const blocked = task(desktop, keys.id);
+    await blocked.waitFor();
+    assert.equal(await blocked.locator("select[name=intent]").inputValue(), "question");
+    assert.match(await message(desktop).inputValue(), /venue keys/i);
+    await capture(desktop, "11-blocked");
+    await move(desktop, "skip");
+    assert.deepEqual(await discussion(keys.id), []);
+
+    const checklist = task(desktop, setup.id);
+    await checklist.waitFor();
+    assert.equal(await checklist.locator("select[name=intent]").inputValue(), "step");
+    assert.ok((await checklist.innerText()).includes(steps[0]));
+    await capture(desktop, "12-checklist");
+    await checklist.locator("[data-submit-task]").click();
+    await checklist.getByText(steps[1]).first().waitFor();
+    const savedSteps = await prisma.actionChecklistItem.findMany({
+      where: { workspaceId, actionId: setup.id }, orderBy: { sortOrder: "asc" },
+      select: { completedAt: true },
+    });
+    assert.deepEqual(savedSteps.map(step => Boolean(step.completedAt)), [true, false]);
+    assert.equal(await checklist.locator("select[name=intent]").inputValue(), "step");
+    const finalStep = desktop.waitForResponse(response =>
+      response.url() === taskUrl(setup.id) && response.request().method() === "PATCH");
+    await checklist.locator("[data-submit-task]").click();
+    assert.ok((await finalStep).ok());
+    assert.equal(await prisma.actionChecklistItem.count({
+      where: { workspaceId, actionId: setup.id, completedAt: null },
+    }), 0);
+    assert.equal((await prisma.action.findUniqueOrThrow({ where: { id: setup.id } })).status, "OPEN");
+    await move(desktop, "skip");
+
+    const answered = task(desktop, room.id);
+    await answered.waitFor();
+    assert.equal(await answered.locator("select[name=intent]").inputValue(), "note");
+    assert.ok((await answered.innerText()).includes(confirmed));
+    assert.match(await message(desktop).inputValue(), /use the lobby for both benches/i);
+    assert.ok(await message(desktop).isEditable());
+    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed]);
+    await capture(desktop, "13-answer");
+    await message(desktop).fill("Let's use the lobby and leave the ramp clear.");
+    const correction = "The lobby is now closed for repairs.";
+    await reply(correction);
+    const stale = desktop.waitForResponse(response =>
+      response.url() === taskUrl(room.id) && response.request().method() === "PATCH");
+    await answered.locator("[data-submit-task]").click();
+    assert.equal((await stale).status(), 409);
+    await desktop.locator("[data-task-focus] [role=alert]").waitFor();
+    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed, correction]);
+    const currentRoom = () => prisma.action.findUniqueOrThrow({ where: { id: room.id } });
+    assert.equal((await currentRoom()).bodyMd, room.bodyMd);
+    const replacement = "Confirmed: Use the studio for both benches.";
+    await reply(replacement);
+    await desktop.reload();
+    await desktop.locator("button[data-queue]").click();
+    await desktop.locator('[data-pick="' + room.id + '"]').click();
+    await answered.waitFor();
+    assert.equal(await message(desktop).inputValue(), "Use the studio for both benches.");
+    const finalNote = "Use the studio and leave the entrance clear.";
+    await message(desktop).fill(finalNote);
+    await submit(desktop, "note");
+    assert.equal((await currentRoom()).bodyMd, room.bodyMd + "\n\n" + finalNote);
+    assert.equal((await currentRoom()).status, "OPEN");
+    assert.equal(await answered.locator("option[value=note]").count(), 0);
+    assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed, correction, replacement]);
+    await capture(desktop, "14-saved");
+    assert.equal(aiCalls.length, callsBefore, "Local preparations must not send discussion or checklist content to AI");
     assert.deepEqual(errors, []);
-    console.log("Two sessions, private queue, draft recovery, simulated AI preview and fallback, task updates and completion passed.");
+    console.log("Two sessions, private queue, draft recovery, simulated AI, checklist progress, stale replies and completion passed.");
   } finally {
     await browser.close().catch(() => undefined);
     await prisma.$transaction([

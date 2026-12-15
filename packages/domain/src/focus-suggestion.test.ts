@@ -31,8 +31,66 @@ it("localizes the question but never rewrites the selected evidence", () => {
     quote: selection.quote,
     draft: "¿Quién debe dar el visto bueno a «Turnos del sábado», si hace falta?",
   });
-  expect(renderFocusSuggestion({ issue: "timing", quote: "the rota" }, task, "en").draft)
+  expect(renderFocusSuggestion({ issue: "timing", quote: "the rota" }, { ...task, notes: "Deadline pending." }, "en").draft)
     .toBe("When do we need “the rota” ready?");
+});
+
+it.each([
+  ["Use lobby or studio? Update: lobby confirmed.", "choice", "lobby", "studio"],
+  ["No podemos usar el patio o la sala. Solo queda el vestíbulo.", "choice", "patio", "sala"],
+  ["No longer waiting on keys. Open the room.", "dependency", "keys"],
+  ["No approval needed for room access.", "approval", "room access"],
+  ["No approval needed for room access. Which time works?", "approval", "room access"],
+  ["Hall rental budget already approved at €80.", "budget", "Hall rental"],
+  ["Final rota due by Friday.", "timing", "Final rota"],
+  ["Jamie already owns the shift.", "handoff", "the shift"],
+  ["Spec says true or false is invalid.", "choice", "true", "false"],
+  ["Share the rota.", "timing", "the rota"],
+])("does not invent a missing requirement in %s", (notes, issue, quote, alternative?: string) => {
+  expect(() => renderFocusSuggestion({ issue, quote, alternative }, { title: "Task", notes }, "en"))
+    .toThrow("A suggestion is unavailable");
+});
+
+it.each([
+  ["Waiting on keys.", "dependency", "keys"],
+  ["¿Quién se encarga del taller?", "handoff", "taller"],
+  ["Budget unknown for room hire.", "budget", "room hire"],
+])("recognizes an explicit blocker in %s", (notes, issue, quote) => {
+  expect(renderFocusSuggestion({ issue, quote }, { title: "Task", notes }, "en").draft).toContain(quote);
+});
+
+it.each([
+  ["Send the invoice", "Do not send the invoice. Waiting for approval."],
+  ["Enviar el informe", "No enviar hasta recibir la aprobación."],
+  ["Share the report", "Update: already sent."],
+  ["Send the quote", "On hold until tomorrow."],
+])("withholds a plan when the notes contradict %s", (title, notes) => {
+  expect(() => renderFocusSuggestion({ issue: "plan", quote: title }, { title, notes }, "en"))
+    .toThrow("A suggestion is unavailable");
+});
+
+it("prepares a whole task instruction, including its conditions, as an editable proposal", () => {
+  const quote = "Review the sample schedule before printing";
+  expect(renderFocusSuggestion({ issue: "plan", quote }, { ...task, notes: "The team is ready. " + quote + "." }, "en"))
+    .toEqual({ intent: "comment", quote, reason: "The task already gives a concrete step.",
+      draft: "Proposed next step — Review the sample schedule before printing." });
+  const title = "Comprobar el enlace de cancelación.";
+  expect(renderFocusSuggestion({ issue: "plan", quote: title }, { title, notes: "" }, "es").draft)
+    .toBe("Próximo paso propuesto — Comprobar el enlace de cancelación.");
+});
+
+it.each([
+  ["Review the rota if the team agrees.", "Review the rota"],
+  ["Do not open the room.", "open the room"],
+  ["Prepare the room.", "Prepare the hall"],
+  ["Review the rota or the budget.", "Review the rota or the budget"],
+  ["I finished the setup.", "I finished the setup"],
+  ["Review is complete.", "Review is complete"],
+  ["Share with @everyone.", "Share with @everyone"],
+  ["Check example.org", "Check example.org"],
+])("refuses edited, conditional fragments or unsafe instructions from %s", (notes, quote) => {
+  expect(() => renderFocusSuggestion({ issue: "plan", quote }, { title: "Task", notes }, "en"))
+    .toThrow("A suggestion is unavailable");
 });
 
 it.each([

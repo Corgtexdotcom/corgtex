@@ -6,6 +6,8 @@ Open **Try-Corgtex.html** in a current browser with JavaScript enabled. The sing
 
 Start with **Repair plan** as Bee. Edit the question beside the workshop requirements, then choose **Ask Ari**. The **Next step** selector also offers **Suggest a call** and **Write my own**. Each option has its own draft and scripted example response. No message or calendar invitation leaves this tab.
 
+To try an incomplete answer, choose **Check access first** on the opening card. Ari confirms that the lobby has a ramp. The draft now asks only whether both benches fit. Edit the follow-up and choose **Ask Ari** again. The example reply confirms where the benches fit and the card prepares a plan for review. An existing update or a draft you edited takes precedence.
+
 Compare Ari’s example reply with the proposed team note and edit it in place. You can also choose **Update task** directly to write your own plan. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
 
 ## Decide what comes next
@@ -54,4 +56,4 @@ node scripts/try-corgtex/smoke.mjs
 
 Both scripts accept an optional first argument specifying the HTML file. The default is `.artifacts/Try-Corgtex.html`. Set `CHROMIUM_PATH` to a local Chromium executable when using a system installation.
 
-The smoke test loads the generated HTML in memory, blocks and reports unexpected requests, checks all six cases at 1280 and 320 CSS pixels, and creates captures plus sample trial and weekly handoff PDFs under `.artifacts/try-corgtex/`. It exercises keyboard navigation, draft edits, queue order, reminders, undo, direct links, alternate outcomes, progress, privacy, reset and restart using fictional inputs.
+The smoke test loads the generated HTML in memory, blocks and reports unexpected requests, checks all six cases at 1280, 390 and 320 CSS pixels, and creates captures plus sample trial and weekly handoff PDFs under `.artifacts/try-corgtex/`. It exercises partial replies, keyboard navigation, draft edits, queue order, reminders, undo, direct links, alternate outcomes, progress, privacy, reset and restart using fictional inputs.

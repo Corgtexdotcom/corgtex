@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { createAction, createActionChecklistItem, getAction, listDeliberationEntries, postDeliberationEntry, updateAction } from "@corgtex/domain";
-import { env } from "@corgtex/shared";
+import {
+  createAction, createActionChecklistItem, getAction, listDeliberationEntries,
+  postDeliberationEntry, setActionFocus, updateAction, updateDeliberationEntry,
+} from "@corgtex/domain";
+import { env, prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "../../../../../../../../packages/domain/src/testing/commitment-fixtures";
 import { GET, PATCH, POST } from "./route";
 
@@ -62,6 +65,36 @@ it("works on one assigned action, with the same discussion, edits and completion
   expect(await getAction(owner.actor, { workspaceId, actionId })).toMatchObject({ status: "COMPLETED", completedVia: "Doors unlocked" });
 });
 
+it("does not postpone a question if the thread changed before the reminder was confirmed", async () => {
+  const { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt } = await fixture();
+  const thread = { workspaceId, parentType: "ACTION", parentId: actionId, entryType: "REACTION" };
+  await postDeliberationEntry(owner.actor, { ...thread, bodyMd: "Which keys?" });
+  const { discussionRevision } = await (await request("GET")).json();
+  await postDeliberationEntry(partner.actor, { ...thread, bodyMd: "The blue keys." });
+  await expect(setActionFocus(owner.actor, workspaceId, {
+    actionId, expectedVersion: version, expectedUpdatedAt, expectedDiscussionRevision: discussionRevision, placement: "REMIND",
+  })).rejects.toMatchObject({ status: 409 });
+  expect(await prisma.actionFocus.count({ where: { actionId } })).toBe(0);
+});
+
+it("saves the reviewed instruction to notes once, keeping the discussion and completion separate", async () => {
+  const { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt } = await fixture();
+  const thread = { workspaceId, parentType: "ACTION", parentId: actionId };
+  const original = { expectedVersion: version, expectedUpdatedAt, appendNote: "Use the side door." };
+  expect((await request("PATCH", original)).status).toBe(400);
+  const before = await (await request("GET")).json();
+  await postDeliberationEntry(partner.actor, { ...thread, entryType: "REACTION", bodyMd: "Confirmed: Use the side door." });
+  expect((await request("PATCH", { ...original, expectedDiscussionRevision: before.discussionRevision })).status).toBe(409);
+  const current = await (await request("GET")).json();
+  const append = { ...original, expectedDiscussionRevision: current.discussionRevision };
+  expect((await request("PATCH", append)).status).toBe(200);
+  expect((await request("PATCH", append)).status).toBe(409);
+  expect(await getAction(owner.actor, { workspaceId, actionId })).toMatchObject({
+    status: "OPEN", bodyMd: "Bring keys\n\nUse the side door.",
+  });
+  expect(await listDeliberationEntries(owner.actor, thread)).toHaveLength(1);
+});
+
 it("prevents changes from a stale card, a different origin or a disabled feature", async () => {
   const { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt } = await fixture();
   const original = { expectedVersion: version, expectedUpdatedAt };
@@ -78,4 +111,71 @@ it("prevents changes from a stale card, a different origin or a disabled feature
   expect((await request("PATCH", { ...original, status: "IN_PROGRESS" })).status).toBe(404);
   expect(await listDeliberationEntries(partner.actor, { workspaceId, parentId: actionId, parentType: "ACTION" })).toEqual([]);
   expect((await getAction(partner.actor, { workspaceId, actionId })).status).toBe("OPEN");
+});
+
+it("checks only the next readable step, preserving the task status and checklist author", async () => {
+  const { workspaceId, actionId, owner, partner, request } = await fixture();
+  const step = (title: string) => createActionChecklistItem(owner.actor, { workspaceId, actionId, title });
+  const hidden = await step("Restricted");
+  // A record with an invalidated content proof must neither surface nor block the next step.
+  await prisma.actionChecklistItem.update({ where: { id: hidden.id }, data: { title: "Changed outside the writer" } });
+  const first = await step("Collect keys");
+  const next = await step("Open the door");
+  const other = await createAction(partner.actor, {
+    workspaceId, title: "Prepare the sign", isPrivate: false, assigneeMemberId: owner.memberId,
+  });
+  const unrelated = await createActionChecklistItem(owner.actor, { workspaceId, actionId: other.id, title: "Find tape" });
+  const before = await (await request("GET")).json();
+  expect(before.checklist).toEqual({ done: 0, total: 2, next: first.title, nextId: first.id });
+  const original = { expectedVersion: before.version, expectedUpdatedAt: before.updatedAt };
+  for (const checklistItemId of [next.id, hidden.id, unrelated.id]) {
+    expect((await request("PATCH", { ...original, checklistItemId })).status).toBe(409);
+  }
+  expect((await request("PATCH", { ...original, checklistItemId: first.id, status: "IN_PROGRESS" })).status).toBe(400);
+  expect((await request("PATCH", { ...original, checklistItemId: first.id })).status).toBe(200);
+  const after = await (await request("GET")).json();
+  expect(after.checklist).toEqual({ done: 1, total: 2, next: next.title, nextId: next.id });
+  expect((await request("PATCH", { ...original, checklistItemId: next.id })).status).toBe(409);
+  const fresh = { expectedVersion: after.version, expectedUpdatedAt: after.updatedAt };
+  expect((await request("PATCH", { ...fresh, checklistItemId: first.id })).status).toBe(409);
+  expect((await request("PATCH", { ...fresh, checklistItemId: next.id })).status).toBe(200);
+  expect((await (await request("GET")).json()).checklist).toEqual({ done: 2, total: 2, next: null, nextId: null });
+  expect((await getAction(owner.actor, { workspaceId, actionId })).status).toBe("OPEN");
+  expect(await prisma.actionChecklistItem.count({
+    where: { workspaceId, actionId, completedAt: { not: null }, completedByUserId: owner.actor.user.id },
+  })).toBe(2);
+  expect(await prisma.actionChecklistItem.count({
+    where: { workspaceId, id: { in: [hidden.id, unrelated.id] }, completedAt: null },
+  })).toBe(2);
+});
+
+it("rejects drafts based on changed discussion even when the task version and timestamp stay the same", async () => {
+  const { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt } = await fixture();
+  const thread = { workspaceId, parentType: "ACTION", parentId: actionId };
+  const read = async () => (await request("GET")).json();
+  const reply = (expectedDiscussionRevision: string) => request("POST", {
+    expectedVersion: version, expectedUpdatedAt, expectedDiscussionRevision, kind: "comment", body: "Proposed setup",
+  });
+  const empty = await read();
+  expect(empty.discussionRevision).toMatch(/^[a-f0-9]{64}$/);
+  expect((await reply("invalid")).status).toBe(400);
+  await postDeliberationEntry(partner.actor, {
+    ...thread, entryType: "REACTION", bodyMd: "Targeted detail", targetMemberId: owner.memberId,
+  });
+  expect(await read()).toMatchObject({ discussion: [], discussionRevision: empty.discussionRevision });
+  const entry = await postDeliberationEntry(partner.actor, { ...thread, entryType: "REACTION", bodyMd: "Use the lobby." });
+  const original = await read();
+  expect(original.discussion).toMatchObject([{ body: "Use the lobby.", resolved: false }]);
+  expect((await reply(empty.discussionRevision)).status).toBe(409);
+  await updateDeliberationEntry(partner.actor, { workspaceId, entryId: entry.id, bodyMd: "The lobby is closed." });
+  const changed = await read();
+  expect(changed.discussion).toMatchObject([{ id: entry.id, body: "The lobby is closed." }]);
+  expect((await reply(original.discussionRevision)).status).toBe(409);
+  await prisma.deliberationEntry.delete({ where: { id: entry.id } });
+  expect((await reply(changed.discussionRevision)).status).toBe(409);
+  const current = await read();
+  expect(current.discussion).toEqual([]);
+  expect((await reply(current.discussionRevision)).status).toBe(201);
+  expect((await reply(current.discussionRevision)).status).toBe(409);
+  expect((await read()).discussion).toMatchObject([{ body: "Proposed setup", mine: true }]);
 });

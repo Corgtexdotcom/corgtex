@@ -18,7 +18,7 @@ const prediction = {
   raw: "Private provider output", usage: { provider: "mock", model: "fixture" },
 };
 
-async function fixture() {
+async function fixture(source = task) {
   const extract = vi.spyOn(defaultModelGateway, "extract").mockResolvedValue(prediction);
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
   vi.stubEnv("MODEL_PROVIDER", "mock");
@@ -26,7 +26,7 @@ async function fixture() {
   const [{ workspaceId, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
   await prisma.workspace.update({ where: { id: workspaceId }, data: { plan: "PAYG_AI" } });
   const { id: actionId, version: expectedVersion, updatedAt } = await createAction(partner.actor, {
-    workspaceId, title: task.title, bodyMd: task.notes, isPrivate: false, assigneeMemberId: owner.memberId,
+    workspaceId, title: source.title, bodyMd: source.notes, isPrivate: false, assigneeMemberId: owner.memberId,
   });
   auth.mockResolvedValue(owner.actor);
   const origin = new URL(env.APP_URL).origin;
@@ -57,6 +57,26 @@ it("uses only the current title and notes and returns an editable choice without
   expect((await (await request({ locale: "es" })).json()).draft).toBe("¿Qué opción preferimos, «North Pier» o «Market Hall»?");
   expect(await getAction(owner.actor, { workspaceId, actionId })).toEqual(before);
   expect(await listDeliberationEntries(owner.actor, thread)).toHaveLength(1);
+});
+
+it("prepares a team update from an actionable task without posting it or changing the task", async () => {
+  const quote = "Cancel a sample booking and check that the slot reopens";
+  const source = { title: "Test the cancellation link", notes: quote + "." };
+  const { workspaceId, actionId, owner, request, extract } = await fixture(source);
+  const before = await getAction(owner.actor, { workspaceId, actionId });
+  extract.mockResolvedValueOnce({ ...prediction, output: { issue: "plan", quote } });
+  const response = await request();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ intent: "comment", quote, draft: "Proposed next step — " + quote + "." });
+  expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(source);
+  expect(await getAction(owner.actor, { workspaceId, actionId })).toEqual(before);
+  expect(await listDeliberationEntries(owner.actor, { workspaceId, parentId: actionId, parentType: "ACTION" })).toHaveLength(0);
+});
+
+it("does not omit later context to fit the input limit", async () => {
+  const { request, extract } = await fixture({ ...task, notes: task.notes + " Detail.".repeat(500) + " Confirmed." });
+  expect((await request()).status).toBe(503);
+  expect(extract).not.toHaveBeenCalled();
 });
 
 it("blocks cross-site requests, prompts, stale revisions, other members and private work before inference", async () => {

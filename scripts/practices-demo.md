@@ -47,7 +47,11 @@ With the local database and app above, open **Today** or **Actions** and select 
 
 Your own draft follows an unchanged task when you switch steps, skip or browse the queue in the same pass. Leaving Focus, reloading, submitting or changing the task clears that task’s draft. Drafts are kept in memory only.
 
-In eligible workspaces **Suggest a question** asks the configured model to identify one issue using the saved title and notes. This uses the workspace's model budget. The suggestion quotes the task, explains what to check and offers an editable question. **Dismiss** restores your original wording. Only **Post question** shares the text. The local fake model keeps the option hidden. The browser test simulates availability and the provider response for one task.
+When a task names a dependency such as “Waiting for the venue keys,” Focus prepares a specific question. After you post a question it can offer a two-day reminder, if the deadline allows. A recent confirmation such as “Confirmed: Use the lobby for both benches.” can supply an editable note. **Save to task** appends it to the existing notes without replying or closing the task. Focus checks the visible discussion again before posting, saving that note or setting a reminder. New replies can make the earlier draft stale.
+
+On tasks with a checklist, **Check off step** marks only the next visible item. The task stays open even when its checklist is complete. Use the full task to review or reorder steps.
+
+On eligible tasks **Prepare next step** asks the configured model for one missing detail or a concrete instruction from the saved title and notes. This uses the workspace's model budget. The suggestion shows its source and provides an editable question or proposed update. **Dismiss** restores your original wording. Only **Post question** or **Post update** shares it. Focus handles checklist and discussion context locally. It keeps both out of model requests. The local fake model keeps the option hidden. The browser test simulates availability and the model selection.
 
 **Organize** changes your personal order. Skip lasts for this pass. Priorities, 48-hour reminders and backlog choices follow you across devices. Reminders return in Focus without email or push notifications. Open **Queue** to recover a task early. Changes to the underlying task or membership invalidate the saved position so updated work can resurface. Team deadlines and shared priorities stay unchanged.
 
@@ -57,7 +61,7 @@ Run this check against the production build of the local test app. Omit `--built
 NODE_ENV=test node_modules/.bin/tsx scripts/practices-focus.ts --built
 ```
 
-The check creates three fictional assignments and opens two sessions for one member. It verifies the discussion, queue, editing and completion against the database, with captures in `.artifacts/task-focus/`.
+The check opens two sessions for one member and uses fictional assignments. It verifies replies, reminders, draft recovery, partial progress, changed answers and completion against the database, with captures in `.artifacts/task-focus/`.
 
 ## Check six organizations
 

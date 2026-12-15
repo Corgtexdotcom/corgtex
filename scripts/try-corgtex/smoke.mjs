@@ -115,6 +115,60 @@ async function exercise(width, height) {
     await state("TASK");
     await progress(0);
 
+    // One confirmed requirement should lead to one specific follow-up, never a room plan.
+    await step.selectOption({ label: "Check access first" });
+    assert.match(await inlineDraft(message), /step-free/);
+    await click("Ask Ari");
+    await simple("Ask Ari");
+    assert.equal(await step.inputValue(), "space");
+    assert.match(await reply.innerText(), /Ari · example reply.*ramp/s);
+    assert.match(await inlineDraft(message), /both benches/);
+    await has("Bench space is still unconfirmed.", "#cue");
+    await check("follow-up");
+    await step.selectOption("update");
+    assert.equal(await update.inputValue(), "");
+    assert.ok(await button("Save update").isDisabled());
+    await step.selectOption({ label: "Check bench space" });
+    const clarification = "Can we fit both benches without blocking the ramp or door?";
+    await message.fill(clarification);
+    await manage("Skip for now");
+    await at("friday-review");
+    await click("Undo");
+    await at("repair-plan");
+    assert.equal(await message.inputValue(), clarification);
+    await button("Ask Ari").press("Enter");
+    await simple("Save update");
+    await has("east wall", "[data-conversation]");
+    const prepared = await inlineDraft(update);
+    assert.match(prepared, /east wall/);
+    assert.match(prepared, /ramp clear/);
+    await check("prepared");
+    await printView(false, async () => {
+      assert.doesNotMatch(await page.locator("body").innerText(), /ramp or door|east wall|measured/);
+    });
+    await click("Save update");
+    await has(prepared, "[data-handoff]");
+    await printView(false, async () => {
+      await has(prepared, "body");
+      assert.doesNotMatch(await page.locator("body").innerText(), /ramp or door|measured/);
+    });
+    await progress(0);
+    await tool("Reset case");
+
+    // Even a newly supported plan cannot replace Bee’s own unsent words.
+    await step.selectOption("update");
+    await update.fill("Keep the south entrance clear.");
+    await step.selectOption("access");
+    await button("Ask Ari").dblclick();
+    assert.equal(await step.inputValue(), "space", "A double click must not ask the follow-up for Bee");
+    await step.selectOption("update");
+    assert.equal(await update.inputValue(), "Keep the south entrance clear.");
+    await step.selectOption("space");
+    await click("Ask Ari");
+    assert.equal(await update.inputValue(), "Keep the south entrance clear.");
+    assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /south entrance|east wall/);
+    await tool("Reset case");
+
     // Bee can write the plan directly without asking Ari or committing a draft.
     await step.selectOption({ label: "Update task" });
     await update.fill("Use the library foyer.");
@@ -432,7 +486,7 @@ async function exercise(width, height) {
     await state("TASK");
     await progress(0);
     await check();
-    console.log(width + "px · 6 exercises, editable replies, queue, progress, handoff, restart, hash links, print and no network passed");
+    console.log(width + "px · 6 exercises, partial replies, prepared plan, draft recovery, queue, progress, handoff, restart, hash links, print and no network passed");
   } catch (error) {
     console.error(errors);
     await page.screenshot({ path: directory + "/" + width + "-error.png", fullPage: true });
@@ -443,7 +497,7 @@ async function exercise(width, height) {
 }
 
 try {
-  await Promise.all([exercise(1280, 880), exercise(320, 640)]);
+  await Promise.all([exercise(1280, 880), exercise(390, 844), exercise(320, 640)]);
 } finally {
   await browser.close();
 }

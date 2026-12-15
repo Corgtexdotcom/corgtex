@@ -45,11 +45,12 @@ export async function loadQueue(workspaceId: string, signal: AbortSignal): Promi
   return response.json();
 }
 
-export async function placeTask(workspaceId: string, item: FocusItem, placement: Placement) {
+export async function placeTask(workspaceId: string, item: FocusItem, placement: Placement, expectedDiscussionRevision?: string) {
   const response = await fetch(queueEndpoint(workspaceId), {
     method: "PATCH", redirect: "error",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actionId: item.id, expectedVersion: item.version, expectedUpdatedAt: item.updatedAt, placement }),
+    body: JSON.stringify({ actionId: item.id, expectedVersion: item.version, expectedUpdatedAt: item.updatedAt, placement,
+      expectedDiscussionRevision }),
   });
   if ([401, 403, 404].includes(response.status)) throw new Error("unavailable");
   if (!response.ok) throw new Error(response.status === 409 ? "stale" : "unknown");
