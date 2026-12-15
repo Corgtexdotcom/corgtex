@@ -51,6 +51,8 @@ NODE_ENV=test node_modules/.bin/tsx scripts/login-focus-local-smoke.ts
 
 Chromium submits a wrong password and then signs in through the actual form, using fresh fictional accounts on an English desktop and a Spanish phone. It reloads the workspace, opens Focus from Today and Actions, exercises the queue icons and checks that signing out blocks a protected link. After another login, it signs out through the API. Both exits must remove the browser cookie and revoke the server session. Screenshots go to `.artifacts/release-auth/`.
 
+The check also returns to an open Focus tab after sign-out and tries the Back button. Append `--reuse` to exercise 30 full navigations through Today, Team and Focus in each signed-in tab. The check records browser errors even when React recovers and the task appears.
+
 ## Work through assigned tasks
 
 With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. A task without instructions opens with two editable replies. Select a question or a call proposal, or type directly into **Other**. Confirm to post just the selected reply to the team discussion. A call proposal leaves scheduling to the participants. If the card opens on a checklist step, reminder or task note, **Reply** opens the same choices. **More task actions** (the three dots) includes editing and completion.
