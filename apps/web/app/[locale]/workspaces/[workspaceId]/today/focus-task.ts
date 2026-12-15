@@ -1,0 +1,61 @@
+import { queueEndpoint } from "./focus-order";
+
+export type FocusDetail = {
+  id: string;
+  version: number;
+  updatedAt: string;
+  body: string | null;
+  canEdit: boolean;
+  canDiscuss: boolean;
+  checklist: { done: number; total: number };
+  discussion: { id: string; author: string | null; body: string; kind: string }[];
+};
+
+type Changes = {
+  status?: "IN_PROGRESS" | "COMPLETED";
+  completedVia?: string;
+  title?: string;
+  bodyMd?: string | null;
+  dueAt?: string | null;
+};
+
+async function request(workspaceId: string, actionId: string, init: RequestInit) {
+  const path = `${queueEndpoint(workspaceId)}/${encodeURIComponent(actionId)}`;
+  const response = await fetch(path, { cache: "no-store", redirect: "error", ...init })
+    .catch(() => { throw new Error("unknown"); });
+  if (response.status === 409) throw new Error("stale");
+  if ([401, 403, 404].includes(response.status)) throw new Error("unavailable");
+  if ([400, 422].includes(response.status)) throw new Error("invalid");
+  if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw new Error("unknown");
+  return response.json().catch(() => { throw new Error("unknown"); });
+}
+
+export async function loadFocusTask(workspaceId: string, actionId: string, signal: AbortSignal): Promise<FocusDetail> {
+  const detail = await request(workspaceId, actionId, { signal });
+  if (detail?.id !== actionId || !Number.isInteger(detail.version) || !Number.isFinite(Date.parse(detail.updatedAt))
+    || !detail.checklist || !Array.isArray(detail.discussion)) {
+    throw new Error("unknown");
+  }
+  return detail;
+}
+
+async function write(workspaceId: string, actionId: string, method: "PATCH" | "POST", body: object) {
+  const saved = await request(workspaceId, actionId, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  // A lost response may follow a successful commit. Never retry a reply automatically.
+  if (saved?.ok !== true) throw new Error("unknown");
+}
+
+export function updateFocusTask(
+  workspaceId: string, actionId: string, expectedVersion: number, changes: Changes, expectedUpdatedAt: string,
+) {
+  return write(workspaceId, actionId, "PATCH", { ...changes, expectedVersion, expectedUpdatedAt });
+}
+
+export function postFocusReply(
+  workspaceId: string, actionId: string, kind: "question" | "call" | "comment", body: string,
+  expectedVersion: number, expectedUpdatedAt: string,
+) {
+  return write(workspaceId, actionId, "POST", { kind, body: body.trim(), expectedVersion, expectedUpdatedAt });
+}

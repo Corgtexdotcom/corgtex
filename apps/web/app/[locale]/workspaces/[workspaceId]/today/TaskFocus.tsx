@@ -1,0 +1,269 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocale } from "next-intl";
+import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
+import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
+import { loadQueue, orderTasks, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
+import { loadFocusTask, type FocusDetail } from "./focus-task";
+import { FocusComposer } from "./FocusComposer";
+import styles from "./focus.module.css";
+
+type Move = "skip" | Placement;
+type Outcome = Move | Intent;
+type Panel = "card" | "organize" | "work" | "queue";
+type Snapshot = { queue: FocusQueue; order: ReturnType<typeof orderTasks>; current: { item: FocusItem; detail: FocusDetail } | null };
+
+function Organize({ item, t, canOrganize, active, move, close }: {
+  item: FocusItem; t: FocusCopy; canOrganize: boolean; active: boolean; move: (action: Move) => void; close: () => void;
+}) {
+  const option = (action: Move, text: string, description: string) =>
+    <button type="button" data-move={action} className={styles.choice} onClick={() => move(action)}>
+      <strong>{text}</strong><span>{description}</span>
+    </button>;
+  return <div className={styles.options}>
+    <p className={styles.meta}>{t.personal}</p>
+    {canOrganize && item.placement !== "NORMAL" &&
+      option("NORMAL", item.placement === "PRIORITY" ? t.remove : t.restore, t.normalNote)}
+    {active && option("skip", t.skip, t.skipNote)}
+    {canOrganize && <>
+      {option("REMIND", t.remind, t.remindNote)}
+      {item.placement !== "PRIORITY" && option("PRIORITY", t.priority, t.priorityNote)}
+      {item.placement !== "BACKLOG" && option("BACKLOG", t.backlog, t.backlogNote)}
+    </>}
+    <button type="button" className={styles.link} onClick={close}>{t.cancel}</button>
+  </div>;
+}
+
+function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
+  const body = detail.body?.trim();
+  const last = detail.discussion.at(-1);
+  return <>
+    {!body ? !last && <p>{t.noNotes}</p> : body.length <= 360 ? <p className={styles.note}>{body}</p> :
+      <details><summary>{body.slice(0, 220)}… <span>{t.more}</span></summary>
+        <p className={styles.note}>{body}</p></details>}
+    {last && <details className={styles.thread}>
+      <summary><span><strong>{last.author ?? t.member}</strong>{" · "}
+        {last.body.length > 120 ? last.body.slice(0, 120) + "…" : last.body}</span>
+        <ChevronDown aria-hidden size={16}/>
+      </summary>
+      <h2>{t.recent}</h2>
+      {detail.discussion.map(entry => <p key={entry.id} className={styles.note}>
+        <strong>{entry.author ?? t.member}</strong>{" · "}{entry.body}
+      </p>)}
+    </details>}
+  </>;
+}
+
+export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: string }) {
+  const locale = useLocale();
+  const t = focusCopy(locale);
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [panel, setPanel] = useState<Panel>("card");
+  const [notice, setNotice] = useState<Outcome>();
+  const [error, setError] = useState<"stale" | "invalid" | "unknown" | "unavailable">();
+  const [busy, setBusy] = useState(false);
+  const skipped = useRef(new Map<string, string>());
+  const reading = useRef<AbortController | null>(null);
+  const writing = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const current = snapshot?.current;
+  const selected = current?.item.id;
+  const updated = current?.item.updatedAt;
+
+  function focusCard() {
+    requestAnimationFrame(() => {
+      heading.current?.focus({ preventScroll: true });
+      viewport.current?.scrollIntoView({ block: "start" });
+    });
+  }
+
+  const refresh = useCallback(async (id?: string, outcome?: Outcome, checkUpdated?: string) => {
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    const silent = checkUpdated !== undefined;
+    if (!silent) setBusy(true);
+    try {
+      const queue = await loadQueue(workspaceId, controller.signal);
+      const order = orderTasks(queue, skipped.current);
+      const item = id ? queue.items.find(task => task.id === id) : order.active[0];
+      if (id && (!item || (silent && item.updatedAt !== checkUpdated))) throw new Error("stale");
+      const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
+      if (reading.current !== controller) return;
+      if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
+      setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
+      if (!silent) {
+        setError(undefined);
+        setNotice(outcome);
+        setPanel("card");
+        if (outcome || id) focusCard();
+      }
+    } catch (reason) {
+      if (reading.current !== controller) return;
+      setSnapshot(undefined);
+      setPanel("card");
+      setNotice(undefined);
+      setError(reason instanceof Error && reason.message === "stale" ? "stale" : "unavailable");
+    } finally {
+      clearTimeout(timer);
+      if (reading.current === controller) {
+        reading.current = null;
+        setBusy(false);
+      }
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    void refresh();
+    return () => { reading.current?.abort(); reading.current = null; };
+  }, [refresh]);
+
+  // Check assignment, permission and version again when returning to the tab.
+  // A background check for the same task must not clear an unfinished reply.
+  useEffect(() => {
+    if (!snapshot) return;
+    const check = () => {
+      if (!document.hidden && !writing.current && !reading.current) void refresh(selected, undefined, updated);
+    };
+    const restore = (e: PageTransitionEvent) => { if (e.persisted) check(); };
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", restore);
+    document.addEventListener("visibilitychange", check);
+    const due = snapshot.order.groups.REMIND[0]?.remindAt;
+    const wake = due ? setTimeout(check, Math.max(0, Date.parse(due) - Date.parse(snapshot.queue.now)) + 100) : undefined;
+    return () => {
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", restore);
+      document.removeEventListener("visibilitychange", check);
+      clearTimeout(wake);
+    };
+  }, [refresh, selected, updated, snapshot]);
+
+  async function save(outcome: Outcome, write: () => Promise<void>) {
+    if (writing.current || !current) return;
+    writing.current = true;
+    reading.current?.abort();
+    reading.current = null;
+    setBusy(true);
+    setNotice(undefined);
+    setError(undefined);
+    try {
+      await write();
+      const advance = ["skip", "REMIND", "BACKLOG", "complete"].includes(outcome);
+      await refresh(advance ? undefined : current.item.id, outcome);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "unknown";
+      if (code === "stale" || code === "unavailable") {
+        setSnapshot(undefined);
+        setPanel("card");
+        setError(code);
+      } else setError(code === "invalid" ? "invalid" : "unknown");
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }
+
+  function move(action: Move) {
+    if (!current) return;
+    const { item } = current;
+    void save(action, async () => {
+      if (action === "skip") skipped.current.set(item.id, item.updatedAt);
+      else await placeTask(workspaceId, item, action);
+    });
+  }
+
+  function show(next: Panel) {
+    setPanel(next);
+    setNotice(undefined);
+    setError(undefined);
+    requestAnimationFrame(() => {
+      const target = viewport.current?.querySelector<HTMLElement>("select[name=intent], [data-move], [data-pick], [data-work-on]");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  const date = (value: string, time = false) => new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium", timeZone: "UTC", ...(time && { timeStyle: "short" }),
+  }).format(new Date(value)) + (time ? " UTC" : "");
+  const groups = snapshot?.order.groups;
+  const ready = snapshot?.order.active.length ?? 0;
+  const count = snapshot?.queue.items.length ?? 0;
+  const item = current?.item;
+  const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
+  const close = () => show("card");
+  return <div ref={viewport} className={styles.root} data-task-focus>
+    <header>
+      <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>
+      {snapshot && count > 0 && panel !== "work" && <button className={styles.link} data-queue disabled={busy}
+        aria-expanded={panel === "queue"} onClick={() => show(panel === "queue" ? "card" : "queue")}>
+        {panel === "queue" ? t.close : t.queue + " · " + count} <ChevronDown size={16} aria-hidden/>
+      </button>}
+    </header>
+    <div role="status" className={styles.notice} data-focus-notice={!busy ? notice : undefined}>
+      {busy ? (writing.current ? t.saving : t.loading) : notice && t.notice[notice]}
+    </div>
+    {error && <p role="alert" className="form-message form-message-error">{t[error]}{" "}
+      {error !== "invalid" && <a href={base + "/today?focus=1"}>{t.retry}</a>}
+    </p>}
+    {snapshot && <fieldset className={styles.surface} disabled={busy || error === "unknown"}>
+      {panel === "queue" && groups ? <div className={styles.list}>
+        <h1>{t.mine}</h1>
+        {(Object.keys(groups) as Array<keyof typeof groups>).map(group => groups[group].length > 0 &&
+          <section key={group}>
+            <h2>{t.groups[group]} · {groups[group].length}</h2>
+            {groups[group].map(task => <button key={task.id} data-pick={task.id} data-placement={task.placement}
+              className={styles.choice} onClick={() => {
+                skipped.current.delete(task.id);
+                void refresh(task.id);
+              }}>
+              <strong>{task.title}</strong>
+              {task.remindAt && group === "REMIND" ?
+                <span>{t.returns} {date(task.remindAt, true)}</span> : task.due && <span>{t.due} {date(task.due)}</span>}
+            </button>)}
+          </section>)}
+      </div> : item && current && hold ? <article key={item.id + "-" + item.version} data-focus-task={item.id}>
+        <div className={styles.info}>
+          <span>{item.status === "OPEN" ? t.open : t.progress}</span>
+          {hold !== "NORMAL" && <span>{t.groups[hold]}</span>}
+          {item.due && <time dateTime={item.due}>
+            {item.due.slice(0, 10) < snapshot.queue.now.slice(0, 10) ? t.late : t.due} {date(item.due)}
+          </time>}
+        </div>
+        <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
+        {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
+        {panel === "card" && <TaskNotes detail={current.detail} t={t}/>}
+        {panel === "work" ? <FocusComposer item={item} detail={current.detail} t={t}
+          workspaceId={workspaceId} save={save} close={close}/> :
+          panel === "organize" ? <Organize item={item} t={t} canOrganize={snapshot.queue.canOrganize}
+            active={hold !== "REMIND" && hold !== "BACKLOG"} move={move} close={close}/> : <div className={styles.actions}>
+            {(current.detail.canEdit || current.detail.canDiscuss) &&
+              <button data-work-on onClick={() => show("work")}>{t.work}</button>}
+            <button className={styles.link} data-organize onClick={() => show("organize")}>
+              {t.later} <ChevronDown size={16} aria-hidden/>
+            </button>
+          </div>}
+        <footer>
+          <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>
+          <a href={base + "/actions/" + encodeURIComponent(item.id)}>
+            {current.detail.checklist.total > 0 && t.checklist + " " + current.detail.checklist.done + "/" + current.detail.checklist.total + " · "}
+            {t.view} <ChevronRight size={15} aria-hidden/>
+          </a>
+        </footer>
+      </article> : <div>
+        <h1 tabIndex={-1} ref={heading}>{count ? t.caughtUp : t.empty}</h1>
+        {count > 0 && <p>{t.parked}</p>}
+        <div className={styles.actions}>
+          {groups && groups.SKIPPED.length > 0 ?
+            <button onClick={() => { skipped.current.clear(); void refresh(); }}>{t.again}</button>
+            : count > 0 ? <button onClick={() => show("queue")}>{t.show}</button> :
+              <a href={base + "/today?start=1"}>{t.start}</a>}
+        </div>
+      </div>}
+    </fieldset>}
+  </div>;
+}

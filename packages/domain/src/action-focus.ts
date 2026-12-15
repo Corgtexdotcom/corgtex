@@ -1,0 +1,137 @@
+import type { Action, FocusPlacement, Prisma } from "@prisma/client";
+import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
+import { requireWorkspaceOperation } from "./agent-operation-authorization";
+import { isGlobalOperator } from "./auth";
+import { invariant } from "./errors";
+import { resolveSingleModuleAccess } from "./module-access";
+import { getModuleByKey } from "./modules";
+import { practiceMemberWhere } from "./practices";
+import { readableArtifactIds } from "./source-lineage";
+import { readableWorkItemPage, readWorkItemListSnapshot } from "./work-item-readable-page";
+import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
+
+type Tx = Prisma.TransactionClient;
+type Placement = FocusPlacement | "NORMAL";
+type FocusItem = Pick<Action, "id" | "title" | "version"> & {
+  updatedAt: string;
+  status: "OPEN" | "IN_PROGRESS";
+  due: string | null;
+  placement: Placement;
+  remindAt: string | null;
+};
+
+export async function requireFocusMember(actor: AppActor, workspaceId: string, db: Tx = prisma) {
+  invariant(process.env.CORGTEX_MEMBER_HOME === "1", 404, "NOT_FOUND", "Today is unavailable.");
+  invariant(actor.kind === "user" && !actor.user.isSupportAccount && !isGlobalOperator(actor) && !getMcpOrigin(),
+    403, "FORBIDDEN", "Use a direct member session.");
+  const membership = await requireWorkspaceOperation({ actor, workspaceId, operation: "list_actions", tx: db });
+  invariant(membership && !getSupportAuthorizationContext()?.origin, 403, "FORBIDDEN", "Direct membership required.");
+  const member = await db.member.findFirst({
+    where: { ...practiceMemberWhere(workspaceId), id: membership.id, userId: actor.user.id },
+    select: { id: true, role: true, practiceEpoch: true, workspace: { select: { slug: true } },
+      user: { select: { globalRole: true, displayName: true } } },
+  });
+  invariant(member && member.user.globalRole !== "OPERATOR" && member.user.displayName !== null,
+    403, "FORBIDDEN", "Active human membership required.");
+  // Navigation 'read' is the default for all roles. The shared action and
+  // discussion writers enforce their own mutation policies independently.
+  const actions = getModuleByKey("actions");
+  invariant(actions && await resolveSingleModuleAccess({
+    workspaceId, memberId: member.id, role: member.role, module: actions, db,
+  }) !== "none", 403, "FORBIDDEN", "Work is unavailable.");
+  return { id: member.id, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo" };
+}
+
+function assignedWork(workspaceId: string, memberId: string): Prisma.ActionWhereInput {
+  return {
+    workspaceId, assigneeMemberId: memberId, isPrivate: false, archivedAt: null,
+    duplicateOfActionId: null, status: { in: ["OPEN", "IN_PROGRESS"] },
+  };
+}
+
+export async function readActionFocus(actor: AppActor, workspaceId: string) {
+  const { member, items } = await readWorkItemListSnapshot(actor, workspaceId, async release => {
+    const db = release.db;
+    const member = await requireFocusMember(actor, workspaceId, db);
+    const where = assignedWork(workspaceId, member.id);
+    const saved = await db.actionFocus.findMany({
+      where: { workspaceId, memberId: member.id, memberEpoch: member.practiceEpoch, action: where },
+      select: { actionId: true, actionVersion: true, actionUpdatedAt: true, placement: true, remindAt: true },
+    });
+    const byId = new Map(saved.map(row => [row.actionId, row]));
+    const items: FocusItem[] = [];
+    // Admit the same bounded canonical pages as the Actions list. Retain only
+    // the compact authorized cards, never a second inventory of task bodies.
+    await readableWorkItemPage<Action>({
+      actor, workspaceId, release, kind: "Action", take: 0, skip: 0,
+      load: after => db.action.findMany({
+        where, take: 100, ...(after && { cursor: { id: after.id }, skip: 1 }),
+        orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }],
+      }),
+      includeInResult: ({ id, version, updatedAt, title, status, dueAt }) => {
+        invariant(status === "OPEN" || status === "IN_PROGRESS", 409, "SOURCE_CHANGED", "Work changed.");
+        const previous = byId.get(id);
+        // Status-only transitions and checklist updates can keep the same
+        // content version. Revisit that work even when a task was reopened.
+        const current = previous?.actionVersion === version
+          && previous.actionUpdatedAt.getTime() === updatedAt.getTime() ? previous : null;
+        items.push({ id, version, updatedAt: updatedAt.toISOString(), title, status, due: dueAt?.toISOString() ?? null,
+          placement: current?.placement ?? "NORMAL", remindAt: current?.remindAt?.toISOString() ?? null });
+        return true;
+      },
+    });
+    return { member, items };
+  }, "Action");
+
+  const latest = await requireFocusMember(actor, workspaceId);
+  invariant(latest.id === member.id && latest.practiceEpoch === member.practiceEpoch,
+    409, "SOURCE_CHANGED", "Membership changed.");
+  return { now: new Date().toISOString(), canOrganize: latest.canWrite, items };
+}
+
+// Use the same lock as updates to the shared action. This result is for
+// transaction-local checks only and must never be serialized to a client.
+export async function requireFocusedActionForWrite(
+  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expectedVersion: number, expectedUpdatedAt: string,
+) {
+  await acquireWorkItemAdvisoryLock(tx, "Action", actionId);
+  const member = await requireFocusMember(actor, workspaceId, tx);
+  invariant(member.canWrite, 403, "DEMO_MODE", "This workspace is read-only.");
+  // Checklist writers touch updatedAt without acquiring the version lock.
+  // As in action completion, lock the assignment before the membership and
+  // validate both while the caller's transaction still holds those rows.
+  const assigned = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Action" WHERE id = ${actionId} AND "workspaceId" = ${workspaceId}
+    AND "assigneeMemberId" = ${member.id} FOR UPDATE`;
+  invariant(assigned.length === 1, 404, "NOT_FOUND", "Action not found.");
+  const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Member" WHERE id = ${member.id}
+    AND "workspaceId" = ${workspaceId} AND "practiceEpoch" = ${member.practiceEpoch} FOR SHARE`;
+  invariant(locked.length === 1, 403, "FORBIDDEN", "Membership changed.");
+  const action = await tx.action.findFirst({ where: { ...assignedWork(workspaceId, member.id), id: actionId } });
+  invariant(action && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(actionId),
+    404, "NOT_FOUND", "Action not found.");
+  invariant(action.version === expectedVersion && action.updatedAt.toISOString() === expectedUpdatedAt,
+    409, "CONFLICT", "The action changed. Reload to continue.");
+  return { member, action };
+}
+
+export function setActionFocus(actor: AppActor, workspaceId: string, input: {
+  actionId: string; expectedVersion: number; expectedUpdatedAt: string; placement: Placement;
+}) {
+  const { actionId, expectedVersion, placement } = input;
+  return prisma.$transaction(async tx => {
+    const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, input.expectedUpdatedAt);
+    const key = { workspaceId, memberId: member.id, actionId };
+    const now = new Date();
+    const remindAt = placement === "REMIND" ? new Date(now.getTime() + 48 * 60 * 60 * 1000) : null;
+    if (placement === "NORMAL") {
+      await tx.actionFocus.deleteMany({ where: key });
+    } else {
+      const values = { memberEpoch: member.practiceEpoch, actionVersion: action.version, actionUpdatedAt: action.updatedAt,
+        placement, remindAt };
+      await tx.actionFocus.upsert({
+        where: { workspaceId_memberId_actionId: key }, create: { ...key, ...values }, update: values,
+      });
+    }
+    return { actionId, placement, now: now.toISOString(), remindAt: remindAt?.toISOString() ?? null };
+  });
+}

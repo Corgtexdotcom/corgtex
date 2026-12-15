@@ -41,6 +41,20 @@ For a production build, replace the development server command above with `(cd a
 
 The check starts with an authenticated founder in a new fictional workspace. It skips the tour, publishes one shared task and checks the owner, notes and deadline. It activates a fictional colleague without sending an invitation. The colleague opens Team on a 320-pixel Spanish screen. The founder opens a shift and a spending decision. In a separate workspace a member compares two proposed prices against one record. The browser checks that the comparison sends only the original search and page to the server. Screenshots go to `.artifacts/first-week/`. Timings measure the script on this machine. Signup and human completion time are outside this check.
 
+## Work through assigned tasks
+
+With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. You'll see one open assignment at a time. **Reply or update** opens a choice of actions. You can edit a suggested question, propose a call in the discussion, post progress, edit the task or record what you finished. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants.
+
+**Organize** changes your personal order. Skip lasts for this pass. Priorities, 48-hour reminders and backlog choices follow you across devices. Reminders return in Focus without email or push notifications. Open **Queue** to recover a task early. Changes to the underlying task or membership invalidate the saved position so updated work can resurface. Team deadlines and shared priorities stay unchanged.
+
+Run this check against the production build of the local test app. Omit `--built` for the development server.
+
+```sh
+NODE_ENV=test node_modules/.bin/tsx scripts/practices-focus.ts --built
+```
+
+The check creates three fictional assignments and opens two sessions for one member. It verifies the discussion, queue, editing and completion against the database, with captures in `.artifacts/task-focus/`.
+
 ## Check six organizations
 
 For changes across a quarter, including a departure, a new volunteer and an overdue task, see [Rehearse 90 days of work](practices-quarter.md).

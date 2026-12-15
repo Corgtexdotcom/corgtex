@@ -442,8 +442,8 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
   targetMemberId?: string;
   targetCircleId?: string;
   adviceRequestId?: string;
-}) {
-  const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
+}, transaction?: Prisma.TransactionClient) {
+  const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId, tx: transaction });
   const authorUserId = await actorUserIdForWorkspace(actor, params.workspaceId);
 
   validateEntryType(params.entryType);
@@ -453,7 +453,8 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
   invariant(bodyMd.length > 0, 400, "INVALID_INPUT", "Deliberation entries require a non-empty bodyMd.");
   invariant(!(params.targetMemberId && params.targetCircleId), 400, "INVALID_INPUT", "Choose either a person or a circle target, not both.");
 
-  return prisma.$transaction(async (tx) => {
+  // A focused reply must share the transaction that locked and verified its assignment.
+  const run = async (tx: Prisma.TransactionClient) => {
     let explicitTargetUserId: string | null = null;
     let explicitTargetUserIds: string[] = [];
     let skipManualMentionParsing = false;
@@ -721,7 +722,8 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
     ]);
 
     return entry;
-  });
+  };
+  return transaction ? run(transaction) : prisma.$transaction(run);
 }
 
 export async function resolveDeliberationEntry(actor: AppActor, params: ProducerLineageParams & {

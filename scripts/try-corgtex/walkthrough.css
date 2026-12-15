@@ -19,7 +19,7 @@ body {
   overflow-wrap: anywhere;
 }
 .wrap { width: min(1200px, 100% - var(--gutter) * 2); margin-inline: auto; }
-button, input, select { color: inherit; font: inherit; }
+button, input, select, textarea { color: inherit; font: inherit; }
 button, summary, select { cursor: pointer; }
 button, select { background: transparent; border: 0; border-radius: 0; min-height: 44px; }
 button, summary {
@@ -40,6 +40,7 @@ button.primary {
   transition: background .18s;
 }
 button.primary:hover { background: var(--navy); }
+button.primary:disabled { cursor: default; background: var(--muted); }
 :focus-visible { outline: 3px solid var(--navy); outline-offset: 4px; }
 article:focus { outline: none; }
 select {
@@ -79,6 +80,26 @@ header { border-bottom: 1px solid var(--line); }
   color: var(--navy);
 }
 .eyebrow { margin-bottom: 18px; }
+.prompt { position: relative; }
+.later { padding: 0; }
+.prompt .later:not([open]) { position: absolute; right: 0; top: -12px; }
+.prompt .later:not([open]) + .decision .eyebrow { padding-right: 164px; }
+.prompt .later[open] { margin-top: -12px; margin-bottom: 26px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.later p, .later li span { font-size: .9rem; color: var(--text); }
+.later .tools { border: 0; }
+.later li { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); }
+.later li button { text-align: left; }
+.later ul { list-style: none; margin-block: 8px; }
+.notice { display: flex; align-items: center; gap: 16px; font-size: .9rem; border-bottom: 1px solid var(--line); padding: 6px 0; }
+.notice button { flex: none; }
+.composer { width: 100%; max-width: 49ch; }
+.composer .select { border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.composer textarea { width: 100%; resize: vertical; padding: 10px 12px; font-size: 1rem; font-weight: 400; border: 1px solid #85827d; }
+.composer .actions { margin-top: 18px; }
+.conversation { margin-top: 30px; }
+.conversation h2 { font: 700 1.35rem/1.2 var(--serif); margin-bottom: 14px; }
+.conversation p, .plan-note p { font-size: .9375rem; line-height: 1.6; margin-top: 8px; white-space: pre-wrap; }
+.conversation strong, .plan-note strong { font-weight: 600; color: var(--ink); }
 h1 { font: 700 clamp(2.6rem, 5.05vw, 4.5rem)/1.1 var(--serif); text-wrap: balance; }
 p { color: var(--text); }
 .decision > p, .week > p { font-size: 1.075rem; line-height: 1.72; margin-top: 22px; max-width: 49ch; }
@@ -129,8 +150,8 @@ ol { list-style: none; }
 footer { padding-top: 38px; padding-bottom: 26px; }
 .week { margin: clamp(42px, 7vw, 80px) auto 0; max-width: 850px; }
 .week ol { margin-top: 36px; border-block: 3px double var(--ink); }
-.week li { padding: 20px 0; display: grid; grid-template-columns: 29% 1fr; gap: 20px; }
-.week li + li { border-top: 1px solid var(--line); }
+.week ol > li { padding: 20px 0; display: grid; grid-template-columns: 29% 1fr; gap: 20px; }
+.week ol > li + li { border-top: 1px solid var(--line); }
 .week small { margin-top: 5px; display: block; }
 .printed { display: none; }
 @media (max-width: 960px) {
@@ -155,7 +176,7 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   .date h3 { font-size: 1rem; }
   .date p, .caption { font-size: .875rem; }
   .caption { padding-block: 12px; }
-  .extra, .week li { grid-template-columns: 1fr; gap: 12px; }
+  .extra, .week ol > li { grid-template-columns: 1fr; gap: 12px; }
   .extra { gap: 24px; }
   button.primary { padding: 12px 20px; }
   footer { padding-top: 24px; }
@@ -180,7 +201,8 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   header { border-color: black; margin-bottom: 18pt; }
   .top { min-height: 35pt; }
   .wrap { width: 100%; max-width: none; }
-  .demo, .picker, .prompt, .bottom, .actions, footer { display: none; }
+  .demo, .picker, .prompt, .bottom, .actions, .conversation, .notice, .later, footer { display: none; }
+  .sheet .plan-note { display: none; }
   .printed, .spread { display: block; padding: 0; }
   .record { margin: 0; }
   .printed > p { margin-top: 12pt; }
@@ -189,7 +211,7 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   .week { margin: 0; }
   .week h1 { font-size: 28pt; }
   .week ol { margin-top: 16pt; }
-  .week li { display: block; padding-block: 10pt; }
+  .week ol > li { display: block; padding-block: 10pt; }
   .week h2, .history h2 { margin-bottom: 3pt; font-size: 14pt; }
   .week > p, .week small { font-size: 10pt; }
   li, .sheet { break-inside: avoid; }

@@ -1,0 +1,58 @@
+export type Placement = "NORMAL" | "PRIORITY" | "REMIND" | "BACKLOG";
+export type FocusItem = {
+  id: string;
+  version: number;
+  updatedAt: string;
+  title: string;
+  status: "OPEN" | "IN_PROGRESS";
+  due: string | null;
+  placement: Placement;
+  remindAt: string | null;
+};
+export type FocusQueue = { items: FocusItem[]; now: string; canOrganize: boolean };
+
+export function sectionOf(item: FocusItem, now: number) {
+  if (item.placement !== "REMIND") return item.placement;
+  return item.remindAt && Date.parse(item.remindAt) > now ? "REMIND" : "RETURNED";
+}
+
+// Preserve the authorized list's due-date order within each group. Skipping
+// lasts for one pass only, and never follows the task into a newer version.
+export function orderTasks(queue: FocusQueue, skipped: ReadonlyMap<string, string>) {
+  const groups: Record<"RETURNED" | Placement | "SKIPPED", FocusItem[]> = {
+    RETURNED: [], PRIORITY: [], NORMAL: [], SKIPPED: [], REMIND: [], BACKLOG: [],
+  };
+  const now = Date.parse(queue.now);
+  for (const item of queue.items) {
+    const section = sectionOf(item, now);
+    if (section !== "REMIND" && section !== "BACKLOG" && skipped.get(item.id) === item.updatedAt) {
+      groups.SKIPPED.push(item);
+    } else {
+      groups[section].push(item);
+    }
+  }
+  groups.REMIND.sort((a, b) => Date.parse(a.remindAt!) - Date.parse(b.remindAt!));
+  return { groups, active: [...groups.RETURNED, ...groups.PRIORITY, ...groups.NORMAL] };
+}
+
+export function queueEndpoint(workspaceId: string) {
+  return "/api/workspaces/" + encodeURIComponent(workspaceId) + "/focus";
+}
+
+export async function loadQueue(workspaceId: string, signal: AbortSignal): Promise<FocusQueue> {
+  const response = await fetch(queueEndpoint(workspaceId), { cache: "no-store", redirect: "error", signal });
+  if (!response.ok) throw new Error("unavailable");
+  return response.json();
+}
+
+export async function placeTask(workspaceId: string, item: FocusItem, placement: Placement) {
+  const response = await fetch(queueEndpoint(workspaceId), {
+    method: "PATCH", redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actionId: item.id, expectedVersion: item.version, expectedUpdatedAt: item.updatedAt, placement }),
+  });
+  if ([401, 403, 404].includes(response.status)) throw new Error("unavailable");
+  if (!response.ok) throw new Error(response.status === 409 ? "stale" : "unknown");
+  const receipt = await response.json();
+  if (receipt?.actionId !== item.id || receipt.placement !== placement) throw new Error("unknown");
+}

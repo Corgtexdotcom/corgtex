@@ -4,13 +4,14 @@ import styles from "./trial.module.css";
 const copy = {
   en: {
     label: "Interactive demo · No sign-in",
-    heading: "How would your team decide?",
-    intro: "Make five decisions with a fictional team, from covering a shift to spending €300.",
+    heading: "What would you do next?",
+    intro: "Help a fictional team choose a room. Ask for details, update the plan or come back to it later.",
     start: "Start the walkthrough",
     choose: "Choose a case or download",
     download: "Download for offline use",
     note: "Your choices stay in this tab. Reload to start over.",
     cases: {
+      "repair-plan": "Choose a room for Saturday’s repairs",
       "friday-review": "Agree on a time for Friday’s review",
       "repair-desk": "Find cover for the repair desk",
       "team-calendar": "Check a quote against a €300 budget",
@@ -20,13 +21,14 @@ const copy = {
   },
   es: {
     label: "Demo interactiva · En inglés",
-    heading: "¿Cómo decidiría tu equipo?",
-    intro: "Toma cinco decisiones con un equipo ficticio, desde cubrir un turno hasta gastar 300 €, sin iniciar sesión.",
+    heading: "¿Qué harías ahora?",
+    intro: "Elige una sala con un equipo ficticio sin iniciar sesión. Pide más detalles, actualiza el plan o vuelve más tarde.",
     start: "Iniciar el recorrido",
     choose: "Elegir un caso o descargar",
     download: "Descargar para usar sin conexión",
     note: "Tus decisiones se quedan en esta pestaña. Vuelve a cargarla para empezar de nuevo.",
     cases: {
+      "repair-plan": "Elegir una sala para el taller del sábado",
       "friday-review": "Acordar la hora de la revisión del viernes",
       "repair-desk": "Cubrir un turno en el taller",
       "team-calendar": "Comprobar si una oferta cumple el límite de 300 €",
