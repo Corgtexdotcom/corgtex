@@ -23,7 +23,10 @@ export function Sheet({ title, sub, children, caption }: {
 }
 
 export function focusDecision() {
+  const origin = document.activeElement;
   requestAnimationFrame(() => {
+    // Someone may already have tabbed to a control on the newly mounted card.
+    if (document.activeElement !== origin && document.activeElement !== document.body) return;
     document.querySelector("article")?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   });

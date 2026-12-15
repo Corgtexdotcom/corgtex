@@ -4,11 +4,11 @@ Open **Try-Corgtex.html** in a current browser with JavaScript enabled. The sing
 
 ## Work through a task
 
-Start with **Repair plan** as Bee. Edit the question beside the workshop requirements, then choose **Ask Ari**. The **Next step** selector also offers **Suggest a call** and **Write my own**. Each option has its own draft and scripted example response. No message or calendar invitation leaves this tab.
+Start with **Repair plan** as Bee. Try **Best room?**, **Step-free?** or **Quick call?** under the draft. You can edit each suggestion or choose **Write my own**. Switching keeps your edits. **Ask Ari** shows a scripted example reply based on your choice. No message or calendar invitation leaves this tab.
 
-To try an incomplete answer, choose **Check access first** on the opening card. Ari confirms that the lobby has a ramp. The draft now asks only whether both benches fit. Edit the follow-up and choose **Ask Ari** again. The example reply confirms where the benches fit and the card prepares a plan for review. An existing update or a draft you edited takes precedence.
+To try an incomplete answer, choose **Step-free?** and then **Ask Ari**. Ari confirms that the lobby has a ramp. The draft now asks only whether both benches fit. Edit the follow-up and choose **Ask Ari** again. The example reply confirms where the benches fit and the card prepares a plan for review. An existing update or a draft you edited takes precedence.
 
-Compare Ari’s example reply with the proposed team note and edit it in place. You can also choose **Update task** directly to write your own plan. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
+Compare Ari’s example reply with the proposed team note and edit it in place. **Ask a follow-up** lets you check the layout or setup time. You can also choose **Update task** directly to write your own plan. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
 
 ## Decide what comes next
 

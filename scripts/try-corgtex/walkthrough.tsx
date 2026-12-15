@@ -6,7 +6,7 @@ import type { PracticeRule } from "../../packages/domain/src/practice-types";
 import { Decision, Sheet, focusDecision } from "./card";
 import { guideFor, handoffFor } from "./guide";
 import { newPlan } from "./plan";
-import { PlanCard, PlanSheet, useDraft } from "./plan-card";
+import { PlanCard, PlanSheet, followUp, useDraft } from "./plan-card";
 import { cases, Later, Notice, useQueue } from "./queue";
 import {
   applyMove, asDate, choiceNames, context, euros, firstSlot, labels, offer, openCase, peerReply,
@@ -391,8 +391,9 @@ function App() {
 
   return <>
     <header><div className="wrap top">
-      <div className="brand">Corgtex</div><span className="demo">Interactive demo</span>
+      <div className="brand">Corgtex</div><span className="demo">One card at a time · Interactive demo</span>
       <div className="picker">
+        {!summary && !paused && <span className="case-index">{index + 1} / {cases.length}</span>}
         <span className="select">
           <select aria-label="Choose a case" value={summary ? "week" : paused ? "later" : index} onChange={event =>
             event.target.value === "week" ? finish() : select(Number(event.target.value))}>
@@ -448,7 +449,7 @@ function App() {
               </div>
               <div className="tools">
                 {plan && plan.update && !plan.done && !draft.step &&
-                  <button onClick={() => draft.open(plan.lastReply?.kind === "access" ? "space" : "details")}>Ask Ari</button>}
+                  <button onClick={() => draft.open(followUp(plan.lastReply?.kind))}>Ask Ari</button>}
                 {current.id === "PEER" && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
                 {canStop && <>
                   {!(current.id === "CONSENT" && phase === "ACTIVE") &&

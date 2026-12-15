@@ -103,16 +103,22 @@ try {
     const message = page.getByLabel("Message to Ari");
     assert.ok(await message.isVisible() && await message.isEditable());
     assert.match(await message.inputValue(), /step-free/i);
+    assert.equal(await page.locator(".composer select").count(), 0);
+    const replies = page.locator("[data-replies]");
+    assert.equal(await replies.locator("button:visible").count(), 3);
     assert.equal(await page.locator("[data-conversation]").isVisible(), false);
     await page.screenshot({ path: folder + "/trial-" + lang + ".png", fullPage: true });
     if (lang === "es") {
-      const step = page.getByLabel("Next step", { exact: true });
       const ask = page.getByRole("button", { name: "Ask Ari", exact: true });
-      await step.selectOption({ label: "Check access first" });
+      const access = replies.locator("button[data-reply=access]");
+      await access.press("Enter");
+      assert.equal(await access.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator("[data-conversation]").isVisible(), false);
       await ask.press("Enter");
-      assert.equal(await step.inputValue(), "space");
+      assert.equal(await replies.locator("button[data-reply=space]").getAttribute("aria-pressed"), "true");
       assert.match(await message.inputValue(), /both benches/);
       await ask.press("Enter");
+      assert.equal(await replies.isVisible(), false);
       assert.match(await page.getByLabel("Team update", { exact: true }).inputValue(), /east wall/);
       assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /east wall/);
       await page.getByLabel("Choose a case").selectOption(String(cases.indexOf("team-calendar")));

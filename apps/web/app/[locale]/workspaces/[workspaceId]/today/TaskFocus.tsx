@@ -219,7 +219,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     setNotice(undefined);
     setError(undefined);
     requestAnimationFrame(() => {
-      const target = viewport.current?.querySelector<HTMLElement>("select[name=intent], [data-move], [data-pick], [data-organize]");
+      const target = viewport.current?.querySelector<HTMLElement>("[data-replies] button, [data-move], [data-pick], [data-organize]");
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "nearest" });
     });
