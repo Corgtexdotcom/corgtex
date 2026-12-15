@@ -151,6 +151,9 @@ async function main() {
     const pick = (id: string, placement: string) => phone.locator('button[data-pick="' + id + '"][data-placement="' + placement + '"]');
     await pick(first.id, "REMIND").waitFor();
     await pick(second.id, "BACKLOG").waitFor();
+    const leftEdges = await phone.locator("[data-pick] strong").evaluateAll(items =>
+      items.map(item => Math.round(item.getBoundingClientRect().left)));
+    assert.equal(new Set(leftEdges).size, 1, "All task titles should align in the queue");
     await capture(phone, "04-queue-es");
     await pick(second.id, "BACKLOG").click();
     await task(phone, second.id).waitFor();
