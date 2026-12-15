@@ -7,8 +7,9 @@ export type FocusDetail = {
   body: string | null;
   canEdit: boolean;
   canDiscuss: boolean;
-  checklist: { done: number; total: number };
-  discussion: { id: string; author: string | null; body: string; kind: string }[];
+  canSuggest: boolean;
+  checklist: { done: number; total: number; next: string | null };
+  discussion: { id: string; author: string | null; mine: boolean; body: string; kind: string }[];
 };
 
 type Changes = {
@@ -19,8 +20,8 @@ type Changes = {
   dueAt?: string | null;
 };
 
-async function request(workspaceId: string, actionId: string, init: RequestInit) {
-  const path = `${queueEndpoint(workspaceId)}/${encodeURIComponent(actionId)}`;
+async function request(workspaceId: string, actionId: string, init: RequestInit, suffix = "") {
+  const path = `${queueEndpoint(workspaceId)}/${encodeURIComponent(actionId)}${suffix}`;
   const response = await fetch(path, { cache: "no-store", redirect: "error", ...init })
     .catch(() => { throw new Error("unknown"); });
   if (response.status === 409) throw new Error("stale");
@@ -28,6 +29,19 @@ async function request(workspaceId: string, actionId: string, init: RequestInit)
   if ([400, 422].includes(response.status)) throw new Error("invalid");
   if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw new Error("unknown");
   return response.json().catch(() => { throw new Error("unknown"); });
+}
+
+export type Suggestion = { draft: string; quote: string; reason: string };
+
+export async function suggestQuestion(workspaceId: string, task: FocusDetail, locale: string, signal: AbortSignal): Promise<Suggestion> {
+  const result = await request(workspaceId, task.id, {
+    method: "POST", signal, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedVersion: task.version, expectedUpdatedAt: task.updatedAt, locale: locale === "es" ? "es" : "en" }),
+  }, "/suggest");
+  if (![result?.draft, result?.quote, result?.reason].every(value => typeof value === "string" && value.trim())) {
+    throw new Error("unknown");
+  }
+  return result;
 }
 
 export async function loadFocusTask(workspaceId: string, actionId: string, signal: AbortSignal): Promise<FocusDetail> {

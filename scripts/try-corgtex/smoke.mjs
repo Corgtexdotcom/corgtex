@@ -9,8 +9,8 @@ const directory = ".artifacts/try-corgtex";
 await mkdir(directory, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
 
-async function exercise(width) {
-  const page = await browser.newPage({ viewport: { width, height: 880 }, serviceWorkers: "block" });
+async function exercise(width, height) {
+  const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: "block" });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", entry => { if (entry.type() === "error") errors.push(entry.text()); });
@@ -49,6 +49,7 @@ async function exercise(width) {
       try {
         assert.equal(await details.isVisible(), false);
         assert.equal(await page.locator(".decision:visible").count(), 0);
+        assert.equal(await page.locator("textarea:visible, [data-conversation]:visible").count(), 0);
         assert.equal(await page.locator("[data-handoff]").isVisible(), true);
         assert.equal(await page.locator(".history:visible").count() === 1, withHistory);
         await verify();
@@ -72,10 +73,65 @@ async function exercise(width) {
       assert.ok(await page.locator("button:visible:not([data-undo])").count() <= 2, "Too many visible actions for " + primary);
     };
 
+    const message = page.getByLabel("Message to Ari");
+    const step = page.getByLabel("Next step", { exact: true });
+    const update = page.getByLabel("Team update", { exact: true });
+    const reply = page.locator("[data-conversation]");
+    const inlineDraft = async editor => {
+      assert.ok(await editor.isVisible() && await editor.isEditable());
+      assert.ok(await editor.evaluate(node => node.scrollHeight <= node.clientHeight + 1), "Draft needs scrolling");
+      const box = await page.locator("[data-goal]").boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= height, "Task context and action must fit together");
+      return editor.inputValue();
+    };
     await state("TASK");
     await progress(0);
     await simple("Ask Ari");
+    assert.equal(await step.inputValue(), "details");
+    const question = await inlineDraft(message);
+    assert.match(question, /step-free/i);
+    assert.equal(await reply.isVisible(), false);
     await check("task");
+
+    // The suggested path takes three explicit decisions, with no editor-opening clicks.
+    await button("Ask Ari").press("Enter");
+    await simple("Save update");
+    assert.ok(await reply.isVisible());
+    assert.match(await reply.innerText(), /Ari/);
+    assert.match(await reply.innerText(), /lobby/i);
+    assert.equal(await step.inputValue(), "update");
+    const suggestion = await inlineDraft(update);
+    assert.match(suggestion, /lobby/i);
+    assert.ok(!(await page.locator("[data-handoff]").innerText()).includes(suggestion));
+    await check("suggestion");
+    await click("Save update");
+    await simple("Mark done");
+    await has(suggestion, "[data-handoff]");
+    await progress(0);
+    await click("Mark done");
+    await state("DONE");
+    await progress(1);
+    await tool("Reset case");
+    await state("TASK");
+    await progress(0);
+
+    // Bee can write the plan directly without asking Ari or committing a draft.
+    await step.selectOption({ label: "Update task" });
+    await update.fill("Use the library foyer.");
+    await step.selectOption({ label: "Ask for details" });
+    assert.equal(await message.inputValue(), question);
+    await step.selectOption("update");
+    assert.equal(await update.inputValue(), "Use the library foyer.");
+    assert.equal(await reply.isVisible(), false);
+    await printView(false, async () => {
+      assert.doesNotMatch(await page.locator("body").innerText(), /library foyer/);
+    });
+    await click("Save update");
+    await has("Use the library foyer.", "[data-handoff]");
+    assert.equal(await reply.isVisible(), false);
+    await tool("Reset case");
+    await simple("Ask Ari");
+
     await choose(3);
     await at("team-calendar");
     await manage("Prioritize");
@@ -100,40 +156,45 @@ async function exercise(width) {
     await at("repair-plan");
     await page.locator('article[data-position="normal"]').waitFor();
     await manage("Prioritize");
-    await button("Ask Ari").press("Enter");
-    const message = page.getByLabel("Message to Ari");
-    const reply = page.getByLabel("Type of reply");
     const privateText = "Can we enter the lobby through the side door?";
-    assert.ok((await message.inputValue()).trim().length);
     await message.fill("   ");
-    assert.ok(await button("Send to Ari").isDisabled());
+    assert.ok(await button("Ask Ari").isDisabled());
     await message.fill(privateText);
-    await reply.selectOption({ label: "Write my own" });
+    await step.selectOption({ label: "Write my own" });
     assert.equal(await message.inputValue(), "");
-    await reply.selectOption({ label: "Ask for details" });
+    await step.selectOption({ label: "Ask for details" });
     assert.equal(await message.inputValue(), privateText);
     await manage("Skip for now");
     await at("friday-review");
     await click("Undo");
     await at("repair-plan");
     assert.equal(await message.inputValue(), privateText);
+    assert.equal(await reply.isVisible(), false);
     await check("ask");
-    await click("Send to Ari");
-    await has(privateText, "[data-conversation]");
+    // At desktop width the second click can land on the new Save update button.
+    await button("Ask Ari").dblclick();
+    assert.ok(await update.isVisible(), "Double-clicking Ask Ari must leave the suggestion open for review");
+    assert.ok(!(await page.locator("[data-handoff]").innerText()).includes(suggestion));
+    assert.ok(await reply.isVisible());
+    await options();
+    await has(privateText, "[data-options] .history");
+    await options(false);
     await page.locator('article[data-position="priority"]').waitFor();
     await progress(0);
-    await click("Ask Ari");
-    await reply.selectOption({ label: "Suggest a call" });
+    await update.fill("Draft plan for Saturday.");
+    await step.selectOption({ label: "Suggest a call" });
     assert.match(await message.inputValue(), /14:00/);
-    await click("Send to Ari");
     await click("Ask Ari");
-    await reply.selectOption({ label: "Write my own" });
+    await has("14:00", "[data-conversation]");
+    assert.equal(await update.inputValue(), "Draft plan for Saturday.");
+    await step.selectOption({ label: "Write my own" });
     await message.fill("I can bring a toolbox.");
-    await click("Send to Ari");
-    await has("I can bring a toolbox.", "[data-conversation]");
+    await click("Ask Ari");
+    await options();
+    await has("I can bring a toolbox.", "[data-options] .history");
+    await options(false);
     await check("conversation");
-    await click("Update task");
-    const update = page.getByLabel("Team update");
+    assert.equal(await update.inputValue(), "Draft plan for Saturday.");
     await update.fill("   ");
     assert.ok(await button("Save update").isDisabled());
     await update.fill("Draft plan for Saturday.");
@@ -143,12 +204,16 @@ async function exercise(width) {
     assert.equal(await update.inputValue(), "Draft plan for Saturday.");
     const sharedText = "Set up the repair desk in the lobby at 08:45.";
     await update.fill(sharedText);
+    await click("Back to saved plan");
+    await has("Draft plan for Saturday.", "[data-handoff]");
+    await click("Edit update");
+    assert.equal(await update.inputValue(), sharedText);
     await click("Save update");
     await page.locator('article[data-position="priority"]').waitFor();
     await has(sharedText, "[data-handoff]");
     await printView(false, async () => {
       await has(sharedText, "body");
-      assert.doesNotMatch(await page.locator("body").innerText(), /side door|toolbox|Draft plan/);
+      assert.doesNotMatch(await page.locator("body").innerText(), /side door|toolbox|Draft plan|14:00/);
     });
     await manage("Move to backlog");
     await at("friday-review");
@@ -378,7 +443,7 @@ async function exercise(width) {
 }
 
 try {
-  await Promise.all([exercise(1280), exercise(320)]);
+  await Promise.all([exercise(1280, 880), exercise(320, 640)]);
 } finally {
   await browser.close();
 }

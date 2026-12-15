@@ -4,9 +4,9 @@ Open **Try-Corgtex.html** in a current browser with JavaScript enabled. The sing
 
 ## Work through a task
 
-Start with **Repair plan** as Bee. **Ask Ari** opens a suggested question you can edit. Choose **Suggest a call** to propose a time or **Write my own** to compose a reply. Each option has its own draft and scripted example response. No message or calendar invitation leaves this tab.
+Start with **Repair plan** as Bee. Edit the question beside the workshop requirements, then choose **Ask Ari**. The **Next step** selector also offers **Suggest a call** and **Write my own**. Each option has its own draft and scripted example response. No message or calendar invitation leaves this tab.
 
-Use **Update task** to write a team note. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
+Compare Ari’s example reply with the proposed team note and edit it in place. You can also choose **Update task** directly to write your own plan. **Save update** leaves the task open. Edit it again or ask another question in **Details & options**. Choose **Mark done** when the team can use the plan. **Reopen task** keeps the saved note. Only the latest saved note goes into the printed handoff.
 
 ## Decide what comes next
 

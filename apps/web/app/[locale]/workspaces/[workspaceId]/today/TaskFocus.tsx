@@ -6,12 +6,13 @@ import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, orderTasks, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
-import { FocusComposer } from "./FocusComposer";
+import { FocusComposer, type FocusDraft } from "./FocusComposer";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
 type Outcome = Move | Intent;
-type Panel = "card" | "organize" | "work" | "queue";
+type Panel = "card" | "organize" | "queue";
+const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof orderTasks>; current: { item: FocusItem; detail: FocusDetail } | null };
 
 function Organize({ item, t, canOrganize, active, move, close }: {
@@ -39,17 +40,19 @@ function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   const body = detail.body?.trim();
   const last = detail.discussion.at(-1);
   return <>
-    {!body ? !last && <p>{t.noNotes}</p> : body.length <= 360 ? <p className={styles.note}>{body}</p> :
-      <details><summary>{body.slice(0, 220)}… <span>{t.more}</span></summary>
+    {!body ? !last && !detail.checklist.next && <p>{t.noNotes}</p> :
+      body.length <= 200 && body.split("\n").length <= 4 ? <p className={styles.note}>{body}</p> :
+      <details><summary>{body.slice(0, 140)}… <span>{t.more}</span></summary>
         <p className={styles.note}>{body}</p></details>}
+    {detail.checklist.next && <p className={styles.next}><strong>{t.next}</strong> · {detail.checklist.next}</p>}
     {last && <details className={styles.thread}>
-      <summary><span><strong>{last.author ?? t.member}</strong>{" · "}
+      <summary><span><strong>{last.mine ? t.you : last.author ?? t.member}</strong>{" · "}
         {last.body.length > 120 ? last.body.slice(0, 120) + "…" : last.body}</span>
         <ChevronDown aria-hidden size={16}/>
       </summary>
       <h2>{t.recent}</h2>
       {detail.discussion.map(entry => <p key={entry.id} className={styles.note}>
-        <strong>{entry.author ?? t.member}</strong>{" · "}{entry.body}
+        <strong>{entry.mine ? t.you : entry.author ?? t.member}</strong>{" · "}{entry.body}
       </p>)}
     </details>}
   </>;
@@ -60,6 +63,8 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
   const t = focusCopy(locale);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [panel, setPanel] = useState<Panel>("card");
+  // Private drafts live only for this pass and the exact assigned revision.
+  const [drafts, setDrafts] = useState<Record<string, FocusDraft>>({});
   const [notice, setNotice] = useState<Outcome>();
   const [error, setError] = useState<"stale" | "invalid" | "unknown" | "unavailable">();
   const [busy, setBusy] = useState(false);
@@ -94,6 +99,14 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
+      const allowed = new Set(queue.items.map(revision));
+      setDrafts(previous => {
+        const retained = Object.fromEntries(Object.entries(previous).filter(([key]) => allowed.has(key)));
+        if (item && !detail?.canSuggest && retained[revision(item)]?.preview) {
+          retained[revision(item)] = { ...retained[revision(item)], preview: undefined };
+        }
+        return retained;
+      });
       setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
       if (!silent) {
         setError(undefined);
@@ -103,6 +116,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
       }
     } catch (reason) {
       if (reading.current !== controller) return;
+      setDrafts({});
       setSnapshot(undefined);
       setPanel("card");
       setNotice(undefined);
@@ -142,6 +156,17 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     };
   }, [refresh, selected, updated, snapshot]);
 
+  function invalidate(code: "unavailable" | "stale") {
+    reading.current?.abort();
+    reading.current = null;
+    setDrafts({});
+    setSnapshot(undefined);
+    setPanel("card");
+    setNotice(undefined);
+    setBusy(false);
+    setError(code);
+  }
+
   async function save(outcome: Outcome, write: () => Promise<void>) {
     if (writing.current || !current) return;
     writing.current = true;
@@ -152,14 +177,19 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     setError(undefined);
     try {
       await write();
+      if (outcome in t.submit) {
+        setDrafts(previous => {
+          const next = { ...previous };
+          delete next[revision(current.item)];
+          return next;
+        });
+      }
       const advance = ["skip", "REMIND", "BACKLOG", "complete"].includes(outcome);
       await refresh(advance ? undefined : current.item.id, outcome);
     } catch (err) {
       const code = err instanceof Error ? err.message : "unknown";
       if (code === "stale" || code === "unavailable") {
-        setSnapshot(undefined);
-        setPanel("card");
-        setError(code);
+        invalidate(code);
       } else setError(code === "invalid" ? "invalid" : "unknown");
     } finally {
       writing.current = false;
@@ -181,7 +211,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     setNotice(undefined);
     setError(undefined);
     requestAnimationFrame(() => {
-      const target = viewport.current?.querySelector<HTMLElement>("select[name=intent], [data-move], [data-pick], [data-work-on]");
+      const target = viewport.current?.querySelector<HTMLElement>("select[name=intent], [data-move], [data-pick], [data-organize]");
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "nearest" });
     });
@@ -196,10 +226,13 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
   const item = current?.item;
   const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
   const close = () => show("card");
+  const organize = <button type="button" className={styles.link} data-organize onClick={() => show("organize")}>
+    {t.later} <ChevronDown size={16} aria-hidden/>
+  </button>;
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
       <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>
-      {snapshot && count > 0 && panel !== "work" && <button className={styles.link} data-queue disabled={busy}
+      {snapshot && count > 0 && <button className={styles.link} data-queue disabled={busy || error === "unknown"}
         aria-expanded={panel === "queue"} onClick={() => show(panel === "queue" ? "card" : "queue")}>
         {panel === "queue" ? t.close : t.queue + " · " + count} <ChevronDown size={16} aria-hidden/>
       </button>}
@@ -236,17 +269,20 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
         {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
-        {panel === "card" && <TaskNotes detail={current.detail} t={t}/>}
-        {panel === "work" ? <FocusComposer item={item} detail={current.detail} t={t}
-          workspaceId={workspaceId} save={save} close={close}/> :
-          panel === "organize" ? <Organize item={item} t={t} canOrganize={snapshot.queue.canOrganize}
-            active={hold !== "REMIND" && hold !== "BACKLOG"} move={move} close={close}/> : <div className={styles.actions}>
-            {(current.detail.canEdit || current.detail.canDiscuss) &&
-              <button data-work-on onClick={() => show("work")}>{t.work}</button>}
-            <button className={styles.link} data-organize onClick={() => show("organize")}>
-              {t.later} <ChevronDown size={16} aria-hidden/>
-            </button>
-          </div>}
+        {panel === "organize" ? <Organize item={item} t={t} canOrganize={snapshot.queue.canOrganize}
+          active={hold !== "REMIND" && hold !== "BACKLOG"} move={move} close={close}/> : <>
+          <TaskNotes detail={current.detail} t={t}/>
+          {current.detail.canEdit || current.detail.canDiscuss ?
+            <FocusComposer key={revision(item) + String(current.detail.canSuggest)}
+              item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
+              draft={drafts[revision(item)] ?? {}} save={save} invalidate={invalidate}
+              change={draft => {
+                setNotice(undefined);
+                setDrafts(previous => ({ ...previous, [revision(item)]: draft }));
+              }}>
+              {organize}
+            </FocusComposer> : organize}
+        </>}
         <footer>
           <span>{ready} {t.ready} · {count - ready} {t.onHold}</span>
           <a href={base + "/actions/" + encodeURIComponent(item.id)}>

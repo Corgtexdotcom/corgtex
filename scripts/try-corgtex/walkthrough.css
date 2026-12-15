@@ -92,14 +92,23 @@ header { border-bottom: 1px solid var(--line); }
 .later ul { list-style: none; margin-block: 8px; }
 .notice { display: flex; align-items: center; gap: 16px; font-size: .9rem; border-bottom: 1px solid var(--line); padding: 6px 0; }
 .notice button { flex: none; }
-.composer { width: 100%; max-width: 49ch; }
-.composer .select { border-bottom: 1px solid var(--line); margin-bottom: 18px; }
-.composer textarea { width: 100%; resize: vertical; padding: 10px 12px; font-size: 1rem; font-weight: 400; border: 1px solid #85827d; }
-.composer .actions { margin-top: 18px; }
-.conversation { margin-top: 30px; }
-.conversation h2 { font: 700 1.35rem/1.2 var(--serif); margin-bottom: 14px; }
-.conversation p, .plan-note p { font-size: .9375rem; line-height: 1.6; margin-top: 8px; white-space: pre-wrap; }
-.conversation strong, .plan-note strong { font-weight: 600; color: var(--ink); }
+.plan-note p { font-size: .9375rem; line-height: 1.6; margin-top: 8px; white-space: pre-wrap; }
+.plan-note strong { font-weight: 600; color: var(--ink); }
+[data-state=TASK] .spread { padding-block: clamp(36px, 6vh, 80px); }
+.plan .byline, .plan .source strong, .plan #effect { font-size: .875rem; line-height: 1.45; color: var(--muted); }
+.plan .byline { margin-top: 12px; }
+.plan .source { max-width: 51ch; font-size: 1.075rem; line-height: 1.55; margin-top: 18px; }
+.plan .source strong { display: block; margin-bottom: 4px; }
+.composer { width: 100%; max-width: 51ch; margin-top: 24px; }
+.composer .cue { display: flex; align-items: baseline; gap: 9px; color: var(--navy); font-size: .95rem; font-weight: 600; }
+.cue svg { position: relative; top: 3px; flex-shrink: 0; }
+.draft { background: #fff; border: 1px solid #afa99f; margin-top: 10px; }
+.draft .select { margin-inline: 14px; max-width: calc(100% - 28px); color: var(--navy); }
+.draft textarea { display: block; border: 0; resize: vertical; width: 100%; padding: 0 14px 10px; font-size: 1rem; line-height: 1.45; }
+.draft textarea:focus-visible { outline: 2px solid var(--navy); outline-offset: -1px; }
+.composer .actions { margin-top: 16px; gap: 14px; flex-wrap: nowrap; }
+.composer #effect { flex: 1; }
+.composer button.primary { flex-shrink: 0; }
 h1 { font: 700 clamp(2.6rem, 5.05vw, 4.5rem)/1.1 var(--serif); text-wrap: balance; }
 p { color: var(--text); }
 .decision > p, .week > p { font-size: 1.075rem; line-height: 1.72; margin-top: 22px; max-width: 49ch; }
@@ -160,7 +169,16 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   .date { grid-template-columns: 94px 1fr; gap: 16px; }
   .date > div:first-child { padding-right: 11px; }
 }
+@media (min-width: 761px) and (max-height: 700px) {
+  [data-state=TASK] .spread { padding-block: 12px; }
+}
 @media (max-width: 760px) {
+  [data-state=TASK] .spread { padding-block: 26px; }
+  .plan .source { margin-top: 12px; font-size: 1rem; line-height: 1.45; }
+  .plan .byline { margin-top: 8px; }
+  .composer { margin-top: 16px; }
+  .composer .cue { font-size: .9rem; }
+  .plan #effect { font-size: .8125rem; }
   .wrap { max-width: 560px; }
   .top { gap: 14px; }
   .demo { display: none; }
@@ -193,6 +211,11 @@ footer { padding-top: 38px; padding-bottom: 26px; }
   .quote button { margin-top: 10px; }
 }
 @media (max-width: 355px) {
+  [data-state=TASK] .spread { padding-block: 18px; }
+  [data-state=TASK] .plan h1 { font-size: 1.85rem; }
+  .plan .source { font-size: .9375rem; }
+  .composer .actions { margin-top: 12px; gap: 10px; }
+  .composer button.primary { padding-inline: 15px; }
   .picker select { font-size: .8125rem; padding-right: 22px; }
 }
 @media print {

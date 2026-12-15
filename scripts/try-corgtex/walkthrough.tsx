@@ -447,8 +447,8 @@ function App() {
                 <History entries={entry.entries}/>
               </div>
               <div className="tools">
-                {plan && plan.update && !plan.done && !draft.editor &&
-                  <button onClick={() => draft.open("message")}>Ask Ari</button>}
+                {plan && plan.update && !plan.done && !draft.step &&
+                  <button onClick={() => draft.open("details")}>Ask Ari</button>}
                 {current.id === "PEER" && !guides[index].done && <button onClick={() => reply(book.PEER.by, "WITHDRAW")}>Withdraw offer</button>}
                 {canStop && <>
                   {!(current.id === "CONSENT" && phase === "ACTIVE") &&

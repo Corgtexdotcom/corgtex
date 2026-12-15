@@ -100,6 +100,10 @@ try {
     await page.locator('article[data-case-slug="repair-plan"]').waitFor();
     assert.equal(new URL(page.url()).hash, lang === "es" ? "#repair-plan" : "");
     assert.equal(await page.evaluate(() => document.referrer), "");
+    const message = page.getByLabel("Message to Ari");
+    assert.ok(await message.isVisible() && await message.isEditable());
+    assert.match(await message.inputValue(), /step-free/i);
+    assert.equal(await page.locator("[data-conversation]").isVisible(), false);
     await page.screenshot({ path: folder + "/trial-" + lang + ".png", fullPage: true });
     if (lang === "es") {
       await page.getByLabel("Choose a case").selectOption(String(cases.indexOf("team-calendar")));
@@ -141,12 +145,15 @@ try {
   const click = name => page.getByRole("button", { name, exact: true }).click();
   const choose = slug => page.getByLabel("Choose a case").selectOption(String(cases.indexOf(slug)));
   await choose("repair-plan");
-  await click("Ask Ari");
   await page.getByLabel("Message to Ari").fill("Can I pick up the keys on Friday?");
-  await click("Send to Ari");
-  await click("Update task");
-  await page.getByLabel("Team update").fill("I will set up the tables in the lobby before the shift.");
+  assert.equal(await page.locator("[data-conversation]").isVisible(), false);
+  await click("Ask Ari");
+  await page.locator("[data-conversation]").waitFor();
+  const update = page.getByLabel("Team update", { exact: true });
+  assert.match(await update.inputValue(), /lobby/i);
+  await update.fill("I will set up the tables in the lobby before the shift.");
   await click("Save update");
+  assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /pick up the keys/);
   await click("Mark done");
   await click("Next · Friday review");
   await page.locator('article[data-case-slug="friday-review"]').waitFor();

@@ -41,7 +41,8 @@ it("works on one assigned action, with the same discussion, edits and completion
   expect(response.headers.get("cache-control")).toBe("private, no-store");
   const task = await response.json();
   expect(task).toMatchObject({ id: actionId, version, updatedAt: expectedUpdatedAt, body: "Bring keys", canEdit: true, canDiscuss: true,
-    checklist: { total: 1, done: 0 }, discussion: [{ body: "Second" }, { body: "Third" }, { body: "Which keys?" }] });
+    checklist: { total: 1, done: 0, next: "Call key holder" },
+    discussion: [{ body: "Second", mine: false }, { body: "Third" }, { body: "Which keys?", mine: true }] });
   expect(JSON.stringify(task)).not.toMatch(/@example|authorUserId|targetMember|assignee|first/i);
   expect((await request("PATCH", { ...original, status: "IN_PROGRESS" })).status).toBe(200);
   // A status-only change advances updatedAt, even though the version is unchanged.
