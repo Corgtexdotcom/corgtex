@@ -43,7 +43,7 @@ The check starts with an authenticated founder in a new fictional workspace. It 
 
 ## Work through assigned tasks
 
-With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. The card keeps the assignment, notes, next checklist item and latest reply in view. A task without instructions opens with an editable question. Use the **Next step** selector to propose a call, post progress, edit the task or record what you finished. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants.
+With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. The card keeps the assignment, notes, next checklist item and latest reply in view. A task without instructions opens with an editable question. Choose a suggested question, **Quick call?** or **Write** on the card. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants. Open **More task actions** (the three dots) to edit the task or record what you finished.
 
 Your own draft follows an unchanged task when you switch steps, skip or browse the queue in the same pass. Leaving Focus, reloading, submitting or changing the task clears that task’s draft. Drafts are kept in memory only.
 

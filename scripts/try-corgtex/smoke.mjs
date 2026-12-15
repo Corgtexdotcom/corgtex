@@ -62,6 +62,11 @@ async function exercise(width, height) {
     const check = async label => {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(overflow <= 1, label + " overflow " + overflow);
+      if (await page.locator(".plan .byline").isVisible() && !await later.evaluate(node => node.open)) {
+        const date = await page.locator(".plan .byline").boundingBox();
+        const menu = await later.locator("summary").boundingBox();
+        assert.ok(date.x + date.width <= menu.x || date.y >= menu.y + menu.height, "Date overlaps Later");
+      }
       assert.deepEqual(errors, []);
       if (label) await page.screenshot({ path: directory + "/" + width + "-" + label + ".png", fullPage: true });
     };
@@ -70,11 +75,36 @@ async function exercise(width, height) {
       assert.equal(await details.evaluate(node => node.open), false);
       assert.equal(await later.evaluate(node => node.open), false);
       assert.deepEqual(await page.locator("button.primary:visible").allTextContents(), [primary]);
-      assert.ok(await page.locator("button:visible:not([data-undo])").count() <= 2, "Too many visible actions for " + primary);
+      const actions = page.locator("button:visible:not([data-undo], .composer [data-reply])");
+      assert.ok(await actions.count() <= 2, "Too many visible actions for " + primary);
     };
 
+    const composer = page.locator(".composer");
+    const step = () => composer.getAttribute("data-step");
+    const quick = key => composer.locator('button[data-reply="' + key + '"]');
+    const editUpdate = () => composer.locator("button[data-edit-update]").click();
+    const followUp = () => composer.locator("button[data-follow-up]").click();
+    const suggestions = async (active, keys) => {
+      assert.equal(await step(), active);
+      assert.equal(await composer.locator("select").count(), 0);
+      assert.equal(await composer.locator("button[data-reply]:visible").count(), keys.length + 1);
+      assert.equal(await composer.locator("[data-replies] button:visible").count(), keys.length);
+      const tops = await composer.locator("[data-replies] button").evaluateAll(nodes =>
+        nodes.map(node => node.getBoundingClientRect().top));
+      assert.equal(new Set(tops).size, 1, "Keep short replies on one line at " + width + "px");
+      for (const key of [...keys, "custom"]) {
+        const chip = quick(key);
+        assert.ok(await chip.isVisible() && await chip.isEnabled());
+        assert.equal(await chip.getAttribute("aria-pressed"), String(key === active));
+        assert.ok(await chip.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return node.tabIndex >= 0 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth &&
+            node.scrollWidth <= node.clientWidth + 1 && node.contains(hit);
+        }), "Unreachable or clipped reply at " + width + "px: " + key);
+      }
+    };
     const message = page.getByLabel("Message to Ari");
-    const step = page.getByLabel("Next step", { exact: true });
     const update = page.getByLabel("Team update", { exact: true });
     const reply = page.locator("[data-conversation]");
     const inlineDraft = async editor => {
@@ -87,7 +117,7 @@ async function exercise(width, height) {
     await state("TASK");
     await progress(0);
     await simple("Ask Ari");
-    assert.equal(await step.inputValue(), "details");
+    await suggestions("details", ["details", "access", "call"]);
     const question = await inlineDraft(message);
     assert.match(question, /step-free/i);
     assert.equal(await reply.isVisible(), false);
@@ -99,7 +129,8 @@ async function exercise(width, height) {
     assert.ok(await reply.isVisible());
     assert.match(await reply.innerText(), /Ari/);
     assert.match(await reply.innerText(), /lobby/i);
-    assert.equal(await step.inputValue(), "update");
+    assert.equal(await step(), "update");
+    assert.equal(await composer.locator("[data-reply]:visible").count(), 0);
     const suggestion = await inlineDraft(update);
     assert.match(suggestion, /lobby/i);
     assert.ok(!(await page.locator("[data-handoff]").innerText()).includes(suggestion));
@@ -116,19 +147,23 @@ async function exercise(width, height) {
     await progress(0);
 
     // One confirmed requirement should lead to one specific follow-up, never a room plan.
-    await step.selectOption({ label: "Check access first" });
+    await quick("access").press("Space");
+    await suggestions("access", ["details", "access", "call"]);
+    assert.equal(await reply.isVisible(), false);
+    assert.notEqual(await message.inputValue(), question);
     assert.match(await inlineDraft(message), /step-free/);
     await click("Ask Ari");
     await simple("Ask Ari");
-    assert.equal(await step.inputValue(), "space");
+    await suggestions("space", ["space", "call"]);
     assert.match(await reply.innerText(), /Ari · example reply.*ramp/s);
     assert.match(await inlineDraft(message), /both benches/);
     await has("Bench space is still unconfirmed.", "#cue");
     await check("follow-up");
-    await step.selectOption("update");
+    await editUpdate();
     assert.equal(await update.inputValue(), "");
     assert.ok(await button("Save update").isDisabled());
-    await step.selectOption({ label: "Check bench space" });
+    await followUp();
+    assert.equal(await step(), "space");
     const clarification = "Can we fit both benches without blocking the ramp or door?";
     await message.fill(clarification);
     await manage("Skip for now");
@@ -155,26 +190,40 @@ async function exercise(width, height) {
     await progress(0);
     await tool("Reset case");
 
+    // The next question reflects what Ari has already answered.
+    await click("Ask Ari");
+    await followUp();
+    await suggestions("layout", ["layout", "call"]);
+    assert.match(await message.inputValue(), /Where in the lobby/);
+    await click("Ask Ari");
+    assert.match(await update.inputValue(), /east wall/);
+    await followUp();
+    await suggestions("setup", ["setup", "call"]);
+    await click("Ask Ari");
+    assert.match(await update.inputValue(), /08:30/);
+    await tool("Reset case");
+
     // Even a newly supported plan cannot replace Bee’s own unsent words.
-    await step.selectOption("update");
+    await editUpdate();
     await update.fill("Keep the south entrance clear.");
-    await step.selectOption("access");
+    await followUp();
+    await quick("access").click();
     await button("Ask Ari").dblclick();
-    assert.equal(await step.inputValue(), "space", "A double click must not ask the follow-up for Bee");
-    await step.selectOption("update");
+    assert.equal(await step(), "space", "A double click must not ask the follow-up for Bee");
+    await editUpdate();
     assert.equal(await update.inputValue(), "Keep the south entrance clear.");
-    await step.selectOption("space");
+    await followUp();
     await click("Ask Ari");
     assert.equal(await update.inputValue(), "Keep the south entrance clear.");
     assert.doesNotMatch(await page.locator("[data-handoff]").innerText(), /south entrance|east wall/);
     await tool("Reset case");
 
     // Bee can write the plan directly without asking Ari or committing a draft.
-    await step.selectOption({ label: "Update task" });
+    await editUpdate();
     await update.fill("Use the library foyer.");
-    await step.selectOption({ label: "Ask for details" });
+    await followUp();
     assert.equal(await message.inputValue(), question);
-    await step.selectOption("update");
+    await editUpdate();
     assert.equal(await update.inputValue(), "Use the library foyer.");
     assert.equal(await reply.isVisible(), false);
     await printView(false, async () => {
@@ -214,9 +263,23 @@ async function exercise(width, height) {
     await message.fill("   ");
     assert.ok(await button("Ask Ari").isDisabled());
     await message.fill(privateText);
-    await step.selectOption({ label: "Write my own" });
+    await quick("custom").click();
     assert.equal(await message.inputValue(), "");
-    await step.selectOption({ label: "Ask for details" });
+    assert.ok(await button("Ask Ari").isDisabled());
+    await message.fill("Where can visitors park?");
+    await editUpdate();
+    await choose(1);
+    await at("friday-review");
+    await choose(0);
+    await at("repair-plan");
+    await followUp();
+    assert.equal(await step(), "custom");
+    assert.equal(await message.inputValue(), "Where can visitors park?");
+    await quick("call").press("Enter");
+    assert.match(await message.inputValue(), /14:00/);
+    await quick("custom").click();
+    assert.equal(await message.inputValue(), "Where can visitors park?");
+    await quick("details").click();
     assert.equal(await message.inputValue(), privateText);
     await manage("Skip for now");
     await at("friday-review");
@@ -236,12 +299,14 @@ async function exercise(width, height) {
     await page.locator('article[data-position="priority"]').waitFor();
     await progress(0);
     await update.fill("Draft plan for Saturday.");
-    await step.selectOption({ label: "Suggest a call" });
+    await followUp();
+    await quick("call").click();
     assert.match(await message.inputValue(), /14:00/);
     await click("Ask Ari");
     await has("14:00", "[data-conversation]");
     assert.equal(await update.inputValue(), "Draft plan for Saturday.");
-    await step.selectOption({ label: "Write my own" });
+    await followUp();
+    await quick("custom").click();
     await message.fill("I can bring a toolbox.");
     await click("Ask Ari");
     await options();
@@ -486,7 +551,7 @@ async function exercise(width, height) {
     await state("TASK");
     await progress(0);
     await check();
-    console.log(width + "px · 6 exercises, partial replies, prepared plan, draft recovery, queue, progress, handoff, restart, hash links, print and no network passed");
+    console.log(width + "px · 6 exercises, inline suggestions, partial replies, prepared plan, draft recovery, queue, progress, handoff, restart, hash links, print and no network passed");
   } catch (error) {
     console.error(errors);
     await page.screenshot({ path: directory + "/" + width + "-error.png", fullPage: true });

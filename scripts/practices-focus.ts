@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Page } from "playwright";
+import { chromium, type Locator, type Page } from "playwright";
 import { hashPassword, prisma, sessionCookieName, sha256 } from "@corgtex/shared";
 import { createAction, createActionChecklistItem } from "../packages/domain/src/actions";
 import { createSession } from "../packages/domain/src/auth";
@@ -88,8 +88,26 @@ async function main() {
     });
     const task = (page: Page, id: string) => page.locator('[data-focus-task="' + id + '"]');
     const message = (page: Page) => page.locator("textarea[name=message]");
-    async function compose(page: Page, intent: string) {
-      await page.locator("select[name=intent]").selectOption(intent);
+    const intent = (card: Locator) => card.locator("form[data-intent]").getAttribute("data-intent");
+    const choice = (page: Page, value: string) => page.locator('button[data-intent-choice="' + value + '"]');
+    async function checkReplies(page: Page) {
+      assert.equal(await page.locator("[data-focus-task] select").count(), 0);
+      // Inspect layout rows independently of the button's hover animation.
+      const rows = await page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>("[data-replies] button"), node => node.offsetTop));
+      assert.equal(new Set(rows).size, 1, "Keep quick replies on one line");
+      for (const value of ["question", "call", "comment"]) {
+        const option = choice(page, value);
+        assert.ok(await option.isVisible() && await option.isEnabled(), value + " must be available directly");
+        assert.equal(await option.getAttribute("type"), "button");
+        assert.ok((await option.innerText()).trim(), value + " needs a visible label");
+        assert.ok(await option.evaluate(el => el.getBoundingClientRect().height >= 44), value + " needs a touch target");
+      }
+    }
+    async function compose(page: Page, value: string) {
+      if (!["question", "call", "comment"].includes(value)) await page.locator("[data-task-actions]").click();
+      await choice(page, value).click();
+      assert.equal(await intent(page.locator("[data-focus-task]")), value);
     }
     async function submit(page: Page, intent: string) {
       await page.locator("button[data-submit-task]").click();
@@ -110,23 +128,45 @@ async function main() {
     assert.equal(await desktop.locator("[data-focus-task]:visible").count(), 1);
     assert.equal(await card.locator("h1").innerText(), first.title);
     assert.equal(await card.locator("[data-suggest]").count(), 0, "Fake provider must not offer AI");
-    assert.equal(await card.locator("select[name=intent]").inputValue(), "question");
+    assert.equal(await intent(card), "question");
+    await checkReplies(desktop);
+    assert.equal(await choice(desktop, "question").getAttribute("aria-pressed"), "true");
     assert.ok(await message(desktop).isVisible() && await message(desktop).isEditable());
     await capture(desktop, "01-question");
     const draft = await message(desktop).inputValue();
     assert.ok(draft.trim());
     const question = "Can you confirm when the last booking should end on Saturday?";
     await message(desktop).fill(question);
-    await compose(desktop, "call");
+    const more = card.locator("[data-task-actions]");
+    await more.press("Enter");
+    await choice(desktop, "edit").waitFor();
+    await choice(desktop, "edit").press("Escape");
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    assert.ok(await more.evaluate(el => el === document.activeElement));
+    assert.equal(await message(desktop).inputValue(), question);
+    await choice(desktop, "call").press("Enter");
+    assert.equal(await choice(desktop, "question").getAttribute("aria-pressed"), "false");
+    assert.equal(await choice(desktop, "call").getAttribute("aria-pressed"), "true");
     assert.notEqual(await message(desktop).inputValue(), question);
+    await compose(desktop, "comment");
+    assert.equal(await message(desktop).inputValue(), "");
+    assert.ok(await card.locator("[data-submit-task]").isDisabled());
+    await message(desktop).fill("Checking the booking sheet.");
+    await compose(desktop, "call");
+    await compose(desktop, "comment");
+    assert.equal(await message(desktop).inputValue(), "Checking the booking sheet.");
     await compose(desktop, "question");
     assert.equal(await message(desktop).inputValue(), question);
+    await desktop.setViewportSize({ width: 320, height: 640 });
+    await checkReplies(desktop);
+    await capture(desktop, "02-question-phone");
+    await desktop.setViewportSize({ width: 1280, height: 860 });
     assert.deepEqual(await discussion(), []);
     await capture(desktop, "02-draft");
     await submit(desktop, "question");
     assert.ok((await card.innerText()).includes(question));
     assert.deepEqual(await discussion(), [{ authorUserId: userId, bodyMd: question }]);
-    assert.equal(await card.locator("select[name=intent]").inputValue(), "wait");
+    assert.equal(await intent(card), "wait");
     assert.deepEqual(aiCalls, [], "Asking once must not automatically request another question");
     await capture(desktop, "09-wait");
     await compose(desktop, "call");
@@ -176,6 +216,7 @@ async function main() {
     assert.deepEqual(requests, [], "Opening a task or editing a draft must not call AI");
     await next.locator("[data-suggest]").click();
     await next.locator("[data-dismiss-suggestion]").waitFor();
+    assert.equal(await next.locator("[data-intent-choice]:visible").count(), 0, "Keep the AI preview separate");
     assert.deepEqual(requests, [{ method: "POST", body: {
       expectedVersion: second.version, expectedUpdatedAt: second.updatedAt.toISOString(), locale: "en",
     } }]);
@@ -198,7 +239,7 @@ async function main() {
     await desktop.locator("button[data-queue]").click();
     assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
     await next.locator("[data-dismiss-suggestion]").click();
-    assert.equal(await next.locator("select[name=intent]").inputValue(), "call");
+    assert.equal(await intent(next), "call");
     assert.equal(await message(desktop).inputValue(), privateDraft);
     await next.locator("[data-suggest]").click();
     await next.locator("[data-assist-error]").waitFor();
@@ -225,14 +266,14 @@ async function main() {
     await message(desktop).fill(budgetDraft);
     await budget.locator("[data-suggest]").click();
     await budget.locator("[data-dismiss-suggestion]").waitFor();
-    assert.equal(await budget.locator("select[name=intent]").inputValue(), "comment");
+    assert.equal(await intent(budget), "comment");
     assert.equal(await budget.locator("[data-submit-task]").innerText(), "Post update");
     assert.equal(await message(desktop).inputValue(), plan.draft);
     assert.ok(plan.draft.includes(comparison) && await message(desktop).isEditable());
     await capture(desktop, "10-plan");
     await message(desktop).fill("Compare the quote against the last two months.");
     await budget.locator("[data-dismiss-suggestion]").click();
-    assert.equal(await budget.locator("select[name=intent]").inputValue(), "call");
+    assert.equal(await intent(budget), "call");
     assert.equal(await message(desktop).inputValue(), budgetDraft);
     assert.deepEqual(await discussion(third.id), []);
     await desktop.locator("button[data-queue]").click();
@@ -244,11 +285,12 @@ async function main() {
     // A fresh signed-in browser must see personal ordering, but the same shared deadlines.
     const phone = await open("es", 320, "actions");
     await task(phone, second.id).waitFor();
+    await checkReplies(phone);
     await capture(phone, "03-priority-es");
     await move(phone, "NORMAL");
     await phone.reload();
     await task(phone, first.id).waitFor();
-    assert.equal(await task(phone, first.id).locator("select[name=intent]").inputValue(), "wait");
+    assert.equal(await intent(task(phone, first.id)), "wait");
     const before = Date.now();
     await submit(phone, "REMIND");
     await task(phone, second.id).waitFor();
@@ -357,7 +399,8 @@ async function main() {
     await desktop.reload();
     const blocked = task(desktop, keys.id);
     await blocked.waitFor();
-    assert.equal(await blocked.locator("select[name=intent]").inputValue(), "question");
+    assert.equal(await intent(blocked), "question");
+    await checkReplies(desktop);
     assert.match(await message(desktop).inputValue(), /venue keys/i);
     await capture(desktop, "11-blocked");
     await move(desktop, "skip");
@@ -365,7 +408,7 @@ async function main() {
 
     const checklist = task(desktop, setup.id);
     await checklist.waitFor();
-    assert.equal(await checklist.locator("select[name=intent]").inputValue(), "step");
+    assert.equal(await intent(checklist), "step");
     assert.ok((await checklist.innerText()).includes(steps[0]));
     await capture(desktop, "12-checklist");
     await checklist.locator("[data-submit-task]").click();
@@ -375,7 +418,7 @@ async function main() {
       select: { completedAt: true },
     });
     assert.deepEqual(savedSteps.map(step => Boolean(step.completedAt)), [true, false]);
-    assert.equal(await checklist.locator("select[name=intent]").inputValue(), "step");
+    assert.equal(await intent(checklist), "step");
     const finalStep = desktop.waitForResponse(response =>
       response.url() === taskUrl(setup.id) && response.request().method() === "PATCH");
     await checklist.locator("[data-submit-task]").click();
@@ -388,13 +431,16 @@ async function main() {
 
     const answered = task(desktop, room.id);
     await answered.waitFor();
-    assert.equal(await answered.locator("select[name=intent]").inputValue(), "note");
+    assert.equal(await intent(answered), "note");
     assert.ok((await answered.innerText()).includes(confirmed));
     assert.match(await message(desktop).inputValue(), /use the lobby for both benches/i);
     assert.ok(await message(desktop).isEditable());
     assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed]);
     await capture(desktop, "13-answer");
     await message(desktop).fill("Let's use the lobby and leave the ramp clear.");
+    await compose(desktop, "call");
+    await compose(desktop, "note");
+    assert.equal(await message(desktop).inputValue(), "Let's use the lobby and leave the ramp clear.");
     const correction = "The lobby is now closed for repairs.";
     await reply(correction);
     const stale = desktop.waitForResponse(response =>
@@ -417,9 +463,12 @@ async function main() {
     await submit(desktop, "note");
     assert.equal((await currentRoom()).bodyMd, room.bodyMd + "\n\n" + finalNote);
     assert.equal((await currentRoom()).status, "OPEN");
-    assert.equal(await answered.locator("option[value=note]").count(), 0);
+    assert.notEqual(await intent(answered), "note");
     assert.deepEqual((await discussion(room.id)).map(entry => entry.bodyMd), [confirmed, correction, replacement]);
     await capture(desktop, "14-saved");
+    await answered.locator("[data-task-actions]").click();
+    await choice(desktop, "edit").waitFor();
+    assert.equal(await choice(desktop, "note").count(), 0, "A saved note must not be offered again");
     assert.equal(aiCalls.length, callsBefore, "Local preparations must not send discussion or checklist content to AI");
     assert.deepEqual(errors, []);
     console.log("Two sessions, private queue, draft recovery, simulated AI, checklist progress, stale replies and completion passed.");
