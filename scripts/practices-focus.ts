@@ -6,6 +6,7 @@ import { chromium, type Page } from "playwright";
 import { hashPassword, prisma, sessionCookieName, sha256 } from "@corgtex/shared";
 import { createAction } from "../packages/domain/src/actions";
 import { createSession } from "../packages/domain/src/auth";
+import { renderFocusSuggestion } from "../packages/domain/src/focus-suggestion";
 import { completeUserWorkspaceOnboarding } from "../packages/domain/src/onboarding";
 import { checkCommitmentFixtureTarget, seedCommitmentOrganizations } from "../packages/domain/src/testing/commitment-fixtures";
 
@@ -47,7 +48,8 @@ async function main() {
     workspaceId, assigneeMemberId: memberId, isPrivate: false, title, bodyMd, dueAt: due(days),
   });
   const first = await assign(7, "Confirm Saturday’s booking hours");
-  const second = await assign(14, "Test the cancellation link", "Cancel a sample booking and check that the slot reopens.");
+  const notes = "Cancel a sample booking and check that the slot reopens. Try the web form or the app.";
+  const second = await assign(14, "Test the cancellation link", notes);
   const third = await assign(21, "Review the trial budget", "Compare last month’s scheduling costs with the new quote.");
   await completeUserWorkspaceOnboarding(actor, { workspaceId });
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -79,10 +81,8 @@ async function main() {
     await prisma.user.update({ where: { id: userId }, data: { passwordHash: hashPassword(randomUUID()) } });
     const desktop = await open("en", 1280, "today");
     const task = (page: Page, id: string) => page.locator('[data-focus-task="' + id + '"]');
-    const work = (page: Page) => page.locator("button[data-work-on]");
     const message = (page: Page) => page.locator("textarea[name=message]");
     async function compose(page: Page, intent: string) {
-      await work(page).click();
       await page.locator("select[name=intent]").selectOption(intent);
     }
     async function submit(page: Page, intent: string) {
@@ -95,20 +95,26 @@ async function main() {
       await page.locator('[data-focus-notice="' + placement + '"]').waitFor();
     }
     const action = () => prisma.action.findUniqueOrThrow({ where: { id: first.id } });
-    const discussion = () => prisma.deliberationEntry.findMany({
-      where: { workspaceId, parentType: "ACTION", parentId: first.id }, orderBy: { createdAt: "asc" },
+    const discussion = (parentId = first.id) => prisma.deliberationEntry.findMany({
+      where: { workspaceId, parentType: "ACTION", parentId }, orderBy: { createdAt: "asc" },
       select: { authorUserId: true, bodyMd: true },
     });
     const card = task(desktop, first.id);
     await card.waitFor();
     assert.equal(await desktop.locator("[data-focus-task]:visible").count(), 1);
     assert.equal(await card.locator("h1").innerText(), first.title);
+    assert.equal(await card.locator("[data-suggest]").count(), 0, "Fake provider must not offer AI");
+    assert.equal(await card.locator("select[name=intent]").inputValue(), "question");
+    assert.ok(await message(desktop).isVisible() && await message(desktop).isEditable());
     await capture(desktop, "01-question");
-    await compose(desktop, "question");
     const draft = await message(desktop).inputValue();
     assert.ok(draft.trim());
     const question = "Can you confirm when the last booking should end on Saturday?";
     await message(desktop).fill(question);
+    await compose(desktop, "call");
+    assert.notEqual(await message(desktop).inputValue(), question);
+    await compose(desktop, "question");
+    assert.equal(await message(desktop).inputValue(), question);
     assert.deepEqual(await discussion(), []);
     await capture(desktop, "02-draft");
     await submit(desktop, "question");
@@ -126,9 +132,77 @@ async function main() {
     assert.equal(await card.isVisible(), false);
     await desktop.emulateMedia({ media: null });
 
+    // Only simulate availability and the model response. The task, draft and queue use the real app.
+    const endpoint = origin + "/api/workspaces/" + workspaceId + "/focus/" + second.id;
+    const suggestion = renderFocusSuggestion({
+      issue: "choice", quote: "the web form", alternative: "the app",
+    }, { title: second.title, notes }, "en");
+    const requests: unknown[] = [];
+    await desktop.route(endpoint, async route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch({ headers: await route.request().allHeaders(), maxRedirects: 0 });
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: { ...await response.json(), canSuggest: true } });
+    });
+    let finishSuggestion!: () => void;
+    const delayed = new Promise<void>(resolve => { finishSuggestion = resolve; });
+    await desktop.route(endpoint + "/suggest", async route => {
+      requests.push({ method: route.request().method(), body: route.request().postDataJSON() });
+      if (requests.length === 3) await delayed;
+      return requests.length === 2 ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: suggestion });
+    });
     await move(desktop, "skip");
-    await task(desktop, second.id).waitFor();
+    const next = task(desktop, second.id);
+    await next.waitFor();
     assert.equal(await prisma.actionFocus.count({ where: { workspaceId } }), 0);
+    await compose(desktop, "call");
+    const privateDraft = "Could we test this together on a short call tomorrow?";
+    await message(desktop).fill(privateDraft);
+    assert.ok((await next.innerText()).includes(notes), "Keep instructions visible during composition");
+    await capture(desktop, "08-context");
+    assert.deepEqual(requests, [], "Opening a task or editing a draft must not call AI");
+    await next.locator("[data-suggest]").click();
+    await next.locator("[data-dismiss-suggestion]").waitFor();
+    assert.deepEqual(requests, [{ method: "POST", body: {
+      expectedVersion: second.version, expectedUpdatedAt: second.updatedAt.toISOString(), locale: "en",
+    } }]);
+    const preview = await next.innerText();
+    assert.ok(preview.includes(notes) && preview.includes(suggestion.reason));
+    assert.ok(preview.replace(notes, "").includes(suggestion.quote), "Show the supporting excerpt with the draft");
+    assert.equal(await message(desktop).inputValue(), suggestion.draft);
+    await capture(desktop, "07-assist");
+    await message(desktop).fill("Which platform should we test first?");
+    await desktop.locator("button[data-queue]").click();
+    await desktop.locator("button[data-queue]").click();
+    assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
+    await next.locator("[data-dismiss-suggestion]").click();
+    assert.equal(await next.locator("select[name=intent]").inputValue(), "call");
+    assert.equal(await message(desktop).inputValue(), privateDraft);
+    await next.locator("[data-suggest]").click();
+    await next.locator("[data-assist-error]").waitFor();
+    assert.ok(await message(desktop).isEditable());
+    assert.equal(await message(desktop).inputValue(), privateDraft);
+    assert.equal(requests.length, 2);
+    const pending = desktop.waitForRequest(endpoint + "/suggest");
+    const aborted = desktop.waitForEvent("requestfailed", request => request.url() === endpoint + "/suggest");
+    await next.locator("[data-suggest]").click();
+    await pending;
+    assert.ok(await next.locator("[data-submit-task]").isDisabled());
+    await message(desktop).fill("Draft while waiting");
+    await aborted;
+    finishSuggestion();
+    assert.ok(await next.locator("[data-submit-task]").isEnabled());
+    assert.equal(await message(desktop).inputValue(), "Draft while waiting");
+    await message(desktop).fill(privateDraft);
+    await move(desktop, "skip");
+    await task(desktop, third.id).waitFor();
+    await compose(desktop, "call");
+    assert.notEqual(await message(desktop).inputValue(), privateDraft);
+    await desktop.locator("button[data-queue]").click();
+    await desktop.locator('button[data-pick="' + second.id + '"]').click();
+    await next.waitFor();
+    assert.equal(await message(desktop).inputValue(), privateDraft, "Restore this task's draft after a skip");
+    assert.deepEqual(await discussion(second.id), [], "Preview, editing and skipping must not post a reply");
     await move(desktop, "PRIORITY");
     // A fresh signed-in browser must see personal ordering, but the same shared deadlines.
     const phone = await open("es", 320, "actions");
@@ -212,8 +286,23 @@ async function main() {
     await phone.locator("button[data-queue]").click();
     await pick(second.id, "NORMAL").click();
     await task(phone, second.id).waitFor();
+    // A committed reply with a lost response must be checked on reload.
+    // Opening and closing Queue cannot make the same draft submittable again.
+    await phone.route(endpoint, async route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await route.fetch({ headers: await route.request().allHeaders(), maxRedirects: 0 });
+      assert.equal(response.status(), 201);
+      await route.abort("failed");
+    });
+    await compose(phone, "comment");
+    await message(phone).fill("I tested the web form.");
+    await phone.locator("[data-submit-task]").click();
+    await phone.locator("[data-task-focus] [role=alert]").waitFor();
+    assert.ok(await phone.locator("[data-queue]").isDisabled());
+    assert.ok(await phone.locator("[data-submit-task]").isDisabled());
+    assert.deepEqual((await discussion(second.id)).map(entry => entry.bodyMd), ["I tested the web form."]);
     assert.deepEqual(errors, []);
-    console.log("Two sessions, private queue, editable discussion, task updates and completion passed.");
+    console.log("Two sessions, private queue, draft recovery, simulated AI preview and fallback, task updates and completion passed.");
   } finally {
     await browser.close().catch(() => undefined);
     await prisma.$transaction([

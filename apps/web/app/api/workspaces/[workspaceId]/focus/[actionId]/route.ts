@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
-  AppError, getAction, listActionChecklistItems, listDeliberationEntries, postDeliberationEntry,
+  AppError, getAction, isFocusSuggestionAvailable, listActionChecklistItems, listDeliberationEntries, postDeliberationEntry,
   requireFocusMember, requireFocusedActionForWrite, updateAction,
 } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
@@ -21,9 +21,10 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     || (task.status !== "OPEN" && task.status !== "IN_PROGRESS")) {
     throw new AppError(404, "NOT_FOUND", "Task unavailable.");
   }
-  const [items, entries] = await Promise.all([
+  const [items, entries, suggest] = await Promise.all([
     listActionChecklistItems(actor, { workspaceId, actionId }),
     listDeliberationEntries(actor, { workspaceId, parentType: "ACTION", parentId: actionId }),
+    member.canWrite && isFocusSuggestionAvailable(workspaceId),
   ]);
   // The assignment or access to the parent could change during the child reads.
   const current = await getAction(actor, { workspaceId, actionId });
@@ -38,12 +39,15 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   // recipient metadata on the full record. Never fall back to email for a name.
   const discussion = entries.filter(entry => !entry.adviceRequestId && entry.bodyMd?.trim()).slice(-3).map(entry => {
     const name = entry.author?.displayName?.trim();
-    return { id: entry.id, author: name && !name.includes("@") ? name : null, body: entry.bodyMd, kind: entry.entryType };
+    return { id: entry.id, author: name && !name.includes("@") ? name : null, body: entry.bodyMd,
+      mine: actor.kind === "user" && entry.authorUserId === actor.user.id, kind: entry.entryType };
   });
   return NextResponse.json({
     id: current.id, version: current.version, updatedAt: current.updatedAt.toISOString(),
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite,
-    checklist: { done: items.filter(item => item.completedAt).length, total: items.length }, discussion,
+    canSuggest: latest.canWrite && suggest,
+    checklist: { done: items.filter(item => item.completedAt).length, total: items.length,
+      next: items.find(item => !item.completedAt)?.title ?? null }, discussion,
   }, { headers });
 });
 

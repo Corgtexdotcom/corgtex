@@ -2,6 +2,7 @@ export * from "./agent-operation-capabilities";
 export * from "./agent-operation-authorization";
 export * from "./actions";
 export * from "./action-focus";
+export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";
 export * from "./commitments";
 export * from "./member-brief";
 export * from "./practice-types";

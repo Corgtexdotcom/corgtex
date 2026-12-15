@@ -43,7 +43,11 @@ The check starts with an authenticated founder in a new fictional workspace. It 
 
 ## Work through assigned tasks
 
-With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. You'll see one open assignment at a time. **Reply or update** opens a choice of actions. You can edit a suggested question, propose a call in the discussion, post progress, edit the task or record what you finished. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants.
+With the local database and app above, open **Today** or **Actions** and select **Focus on my tasks**. The card keeps the assignment, notes, next checklist item and latest reply in view. A task without instructions opens with an editable question. Use the **Next step** selector to propose a call, post progress, edit the task or record what you finished. Nothing posts until you confirm. A call suggestion leaves scheduling to the participants.
+
+Your own draft follows an unchanged task when you switch steps, skip or browse the queue in the same pass. Leaving Focus, reloading, submitting or changing the task clears that task’s draft. Drafts are kept in memory only.
+
+In eligible workspaces **Suggest a question** asks the configured model to identify one issue using the saved title and notes. This uses the workspace's model budget. The suggestion quotes the task, explains what to check and offers an editable question. **Dismiss** restores your original wording. Only **Post question** shares the text. The local fake model keeps the option hidden. The browser test simulates availability and the provider response for one task.
 
 **Organize** changes your personal order. Skip lasts for this pass. Priorities, 48-hour reminders and backlog choices follow you across devices. Reminders return in Focus without email or push notifications. Open **Queue** to recover a task early. Changes to the underlying task or membership invalidate the saved position so updated work can resurface. Team deadlines and shared priorities stay unchanged.
 
