@@ -1,3 +1,4 @@
+import { timeSelfserveUpdate } from "./selfserve-timing.mjs";
 import { createManagedAzureReleaseControlPlane } from "./managed-azure-release-control-plane.mjs";
 import { isSelfserveReleaseHost, SELFSERVE_RELEASE_HOST_ID, SELFSERVE_RELEASE_ORIGIN, SELFSERVE_RELEASE_PROFILE } from "./managed-azure-selfserve-profile.mjs";
 import { createManagedAzureExclusiveActivation, snapshotManagedAzureExclusiveActivation } from "./managed-azure-exclusive-activation.mjs";
@@ -941,7 +942,7 @@ function cliInput(argv, env) {
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   const input = cliInput(process.argv.slice(2), process.env);
-  runManagedAzureReleaseTransaction(input, runtimeDependencies())
+  timeSelfserveUpdate(input, () => runManagedAzureReleaseTransaction(input, runtimeDependencies()))
     .then((result) => {
       process.exitCode = writeManagedAzureCliResult(result, input.execute);
     })
