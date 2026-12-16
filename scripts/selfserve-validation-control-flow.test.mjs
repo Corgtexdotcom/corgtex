@@ -72,6 +72,18 @@ describe("scheduled public health", () => {
 describe("guided release validation settings", () => {
   const check = parse(readFileSync(new URL("../.github/actions/check-guided-validation/action.yml", import.meta.url), "utf8"));
   const run = (index, env) => spawnSync("bash", ["-ec", check.runs.steps[index].run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+  it("uses the same Azure-hosted runner as live validation whenever preflight opens the auditor connection", () => {
+    const runner = validation.jobs["selfserve-live"]["runs-on"];
+    const guided = parse(readFileSync(".github/workflows/guided-release.yml", "utf8")).jobs["acceptance-settings"];
+    const readiness = parse(readFileSync(".github/workflows/release-readiness.yml", "utf8")).jobs.validation;
+    expect(readiness["runs-on"]).toBe(runner);
+    expect(guided["runs-on"]).toBe("${{ inputs.record_acceptance && '" + runner + "' || 'ubuntu-24.04' }}");
+    for (const job of [readiness, guided]) {
+      expect(job.steps[0]).toMatchObject({ shell: "bash", run: "git config --global core.autocrlf false" });
+      expect(job.steps.at(-1).with["check-auditor"]).toBe(job === guided ? "${{ inputs.record_acceptance }}" : "true");
+    }
+    expect(check.runs.steps.every(step => step.shell === "bash")).toBe(true);
+  });
   it("checks pinned fixture images before deployment", () => {
     const env = { SELFSERVE_ISOLATED_BROWSER_IMAGE: "mcr.microsoft.com/playwright@sha256:" + "2".repeat(64),
       SELFSERVE_ISOLATED_PG_IMAGE: "pgvector/pgvector@sha256:" + "3".repeat(64) };
