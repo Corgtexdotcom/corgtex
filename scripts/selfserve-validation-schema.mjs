@@ -73,6 +73,8 @@ export function classifySchemaFailure(stage, error) {
   let code = "UNCLASSIFIED_FAILURE";
   if (knownCodes.has(error?.message)) code = error.message;
   else if (connectionCodes.has(error?.code)) code = error.code;
+  // pg's connectionTimeoutMillis timer emits a plain Error without a code.
+  else if (safeStage === "connection-tls" && error?.code === undefined && error?.message === "timeout expired") code = "ETIMEDOUT";
   else if (["ENOENT", "EACCES"].includes(error?.code)) code = error.code;
   else if (safeStage === "introspection") {
     if (error?.status === 2) code = "SCHEMA_DIFF_DETECTED";

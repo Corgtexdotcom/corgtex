@@ -93,9 +93,15 @@ describe("guided release validation settings", () => {
 });
 
 describe("one pinned target through the entire automatic validation chain", () => {
-  it("pins the live Chromium setup to Ubuntu 24.04 supported by the locked Playwright", () => {
-    expect(validation.jobs["selfserve-live"]["runs-on"]).toBe("ubuntu-24.04");
-    expect(validation.jobs["selfserve-live"].steps.some((step) => step.run === "npx playwright install --with-deps chromium")).toBe(true);
+  it("keeps the live auditor on Azure with the same source bytes and Bash arguments", () => {
+    const live = validation.jobs["selfserve-live"];
+    expect(live["runs-on"]).toBe("windows-2025");
+    expect(live.defaults.run.shell).toBe("bash");
+    const preserveBytes = live.steps.findIndex(step => step.run === "git config --global core.autocrlf false");
+    expect(preserveBytes).toBeGreaterThanOrEqual(0);
+    expect(preserveBytes).toBeLessThan(live.steps.findIndex(step => step.uses === "actions/checkout@v5"));
+    expect(live.steps.some(step => step.run === "npx playwright install chromium")).toBe(true);
+    expect(live.steps.some(step => step["working-directory"] === ".accepted-source")).toBe(false);
   });
   it("observes only a completed Selfserve proof from a trusted production validation run", () => {
     const observe = validation.jobs["observe-prod"];

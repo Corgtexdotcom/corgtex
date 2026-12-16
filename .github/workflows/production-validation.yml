@@ -173,12 +173,18 @@ jobs:
     name: Selfserve Named Owner Read-only Acceptance
     needs: [validation-context, selfserve-isolated]
     if: needs.validation-context.outputs.target == 'selfserve-validation' && needs.validation-context.outputs.enabled == 'true'
-    # Playwright 1.60.0 supports Ubuntu 24.04; ubuntu-latest can select unsupported 26.04.
-    runs-on: ubuntu-24.04
+    # Standard Linux runners can land on AWS. GitHub hosts Windows runners on
+    # Azure, keeping the auditor on the existing database network path.
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
     # Manual validation always uses fleet. Only the guided dispatch can select dedicated credentials.
     environment: ${{ github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && !inputs.use_fleet_credentials && 'selfserve-release-validation' || 'fleet-release-production' }}
     timeout-minutes: 15
     steps:
+      - name: Preserve source bytes in both checkouts
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.validation-context.outputs.verifier_sha }}
@@ -202,12 +208,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # Only the verifier executes code here. The accepted checkout supplies
+      # Git blobs for the migration and datamodel checksums.
       - run: npm ci --ignore-scripts
-      - run: npm ci --ignore-scripts
-        working-directory: .accepted-source
-      - run: node node_modules/prisma/build/index.js generate
-        working-directory: .accepted-source
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
       - name: Download expected catalog from this run's successful isolation
         uses: actions/download-artifact@v4
         with:
