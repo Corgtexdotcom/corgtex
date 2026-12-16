@@ -123,42 +123,6 @@ export async function reportSchemaFailure(error, directory) {
   }
 }
 
-// Exercise the exact auditor connection before allocating a deployment window.
-// Only the full validation below can issue a schema receipt.
-export async function checkSchemaAuditor(env) {
-  const url = await atStage("configuration", () => schemaAuditConnection(env));
-  await withAuditor(url, async () => {});
-}
-
-async function withAuditor(url, read) {
-  const client = await atStage("connection-tls", async () => {
-    const { default: pg } = await import("pg");
-    return new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 10000 });
-  });
-  let failure;
-  try {
-    await atStage("connection-tls", () => client.connect());
-    await atStage("read-only-context", async () => {
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const settings = await client.query("SELECT current_database() AS database, current_schema() AS schema, current_setting('default_transaction_read_only') AS default_read_only, current_setting('transaction_read_only') AS read_only");
-      requireValidation(settings.rows[0]?.database === decodeURIComponent(url.pathname.slice(1)) && settings.rows[0]?.schema === "public"
-        && settings.rows[0]?.default_read_only === "on" && settings.rows[0]?.read_only === "on", "SCHEMA_READ_ONLY_CONTEXT_MISMATCH");
-    });
-    await atStage("privilege", async () => {
-      const privileges = await client.query(AUDITOR_PRIVILEGES_SQL);
-      requireValidation(privileges.rows[0]?.can_write === false, "SCHEMA_AUDITOR_HAS_WRITE_PRIVILEGES");
-    });
-    await read(client);
-  } catch (error) {
-    failure = error;
-  } finally {
-    await client.query("ROLLBACK").catch(() => {});
-    try { await atStage("cleanup", () => client.end()); }
-    catch (error) { failure ||= error; }
-  }
-  if (failure) throw failure;
-}
-
 export async function verifySelfserveSchema(env = process.env) {
   const expectedSha = await atStage("source", () => fullReleaseSha(env.SELFSERVE_VALIDATION_EXPECTED_SHA));
   const source = resolve(env.SELFSERVE_VALIDATION_SOURCE_DIR || ".accepted-source");
@@ -193,6 +157,42 @@ export async function verifySelfserveSchema(env = process.env) {
     datamodelSha256: manifest.datamodelSha256, exactLedgerMatch: true, supportedSchemaMatch: true,
     catalogAlgorithm: comparison.algorithm, expectedCatalogSha256: comparison.expectedCatalogSha256,
     actualCatalogSha256: comparison.actualCatalogSha256 };
+}
+
+// Exercise the exact auditor connection before allocating a deployment window.
+// Only the full validation above can issue a schema receipt.
+export async function checkSchemaAuditor(env) {
+  const url = await atStage("configuration", () => schemaAuditConnection(env));
+  await withAuditor(url, async () => {});
+}
+
+async function withAuditor(url, read) {
+  const client = await atStage("connection-tls", async () => {
+    const { default: pg } = await import("pg");
+    return new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 10000 });
+  });
+  let failure;
+  try {
+    await atStage("connection-tls", () => client.connect());
+    await atStage("read-only-context", async () => {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const settings = await client.query("SELECT current_database() AS database, current_schema() AS schema, current_setting('default_transaction_read_only') AS default_read_only, current_setting('transaction_read_only') AS read_only");
+      requireValidation(settings.rows[0]?.database === decodeURIComponent(url.pathname.slice(1)) && settings.rows[0]?.schema === "public"
+        && settings.rows[0]?.default_read_only === "on" && settings.rows[0]?.read_only === "on", "SCHEMA_READ_ONLY_CONTEXT_MISMATCH");
+    });
+    await atStage("privilege", async () => {
+      const privileges = await client.query(AUDITOR_PRIVILEGES_SQL);
+      requireValidation(privileges.rows[0]?.can_write === false, "SCHEMA_AUDITOR_HAS_WRITE_PRIVILEGES");
+    });
+    await read(client);
+  } catch (error) {
+    failure = error;
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    try { await atStage("cleanup", () => client.end()); }
+    catch (error) { failure ||= error; }
+  }
+  if (failure) throw failure;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
