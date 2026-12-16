@@ -2,6 +2,9 @@ name: Prepare guided release images
 
 on:
   workflow_call:
+    secrets:
+      NEXT_SERVER_ACTIONS_ENCRYPTION_KEY:
+        required: true
     inputs:
       use_fleet_credentials:
         required: true

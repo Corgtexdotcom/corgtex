@@ -164,6 +164,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # GitHub also requires explicit forwarding for environment-only secrets.
+    secrets:
+      NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
     with:
       use_fleet_credentials: ${{ inputs.credential_source == 'fleet' }}
       release_sha: ${{ github.sha }}
@@ -328,6 +331,10 @@ jobs:
       packages: read
       pull-requests: read
       id-token: write
+    secrets:
+      SELFSERVE_VALIDATION_EMAIL: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
+      SELFSERVE_VALIDATION_PASSWORD: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
+      SELFSERVE_SCHEMA_AUDITOR_URL: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
     with:
       use_fleet_credentials: ${{ inputs.credential_source == 'fleet' }}
       validation_target: selfserve-validation

@@ -72,10 +72,15 @@ describe("guided main-only release", () => {
     expect(settings.if).toBeUndefined();
     expect(settings.environment).toBe("${{ inputs.credential_source == 'fleet' && 'fleet-release-production' || 'selfserve-release-validation' }}");
     expect(jobs.images.if).toContain("needs.acceptance-settings.result == 'success'");
-    for (const job of [jobs.images, jobs.validation]) {
-      expect(job.secrets).toBeUndefined();
+    for (const [job, names] of [
+      [jobs.images, ["NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"]],
+      [jobs.validation, ["SELFSERVE_VALIDATION_EMAIL", "SELFSERVE_VALIDATION_PASSWORD", "SELFSERVE_SCHEMA_AUDITOR_URL"]],
+    ]) {
       expect(job.with.use_fleet_credentials).toBe("${{ inputs.credential_source == 'fleet' }}");
       const called = parse(readFileSync(job.uses, "utf8"));
+      // Environment-only secrets also need a named pass through the reusable workflow boundary.
+      expect(job.secrets).toEqual(Object.fromEntries(names.map(name => [name, "${{ secrets." + name + " }}"])));
+      expect(called.on.workflow_call.secrets).toEqual(Object.fromEntries(names.map(name => [name, { required: true }])));
       expect(called.on.workflow_call.inputs.use_fleet_credentials).toEqual({ type: "boolean", required: true });
       expect(called.on.workflow_dispatch?.inputs.use_fleet_credentials).toBeUndefined();
     }
