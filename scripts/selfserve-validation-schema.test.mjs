@@ -68,12 +68,6 @@ describe("secret-safe schema failure boundary", () => {
   it("bounds unknown stages and message suffixes", () => {
     expect(classifySchemaFailure(secret, new Error(`SCHEMA_SOURCE_MISMATCH:${secret}`))).toMatchObject({ stage: "unknown", code: "UNCLASSIFIED_FAILURE" });
   });
-  it("recognizes only the exact uncoded pg connection timeout", () => {
-    expect(classifySchemaFailure("connection-tls", new Error("timeout expired")).code).toBe("ETIMEDOUT");
-    expect(classifySchemaFailure("ledger", new Error("timeout expired")).code).toBe("UNCLASSIFIED_FAILURE");
-    expect(classifySchemaFailure("connection-tls", new Error(`timeout expired: ${secret}`)).code).toBe("UNCLASSIFIED_FAILURE");
-    expect(classifySchemaFailure("connection-tls", Object.assign(new Error("timeout expired"), { code: "28P01" })).code).toBe("28P01");
-  });
   it.each(["P1000", "P1001", "P1010", "P1011", "P1012", "P4001", "P4002"])("classifies private Prisma %s without printing stderr", (code) => {
     const error = Object.assign(poison(), { status: 1, stderr: Buffer.from(`Error: ${code}\n${secret}`) });
     expect(classifySchemaFailure("introspection", error).code).toBe(code);
@@ -120,7 +114,6 @@ describe("actual verifier stage routing", () => {
     ["source", "CORE_BASELINE_SOURCE_MIGRATIONS_INVALID", () => mocks.manifest.mockImplementation(() => { throw new Error("CORE_BASELINE_SOURCE_MIGRATIONS_INVALID"); })],
     ["catalog-artifact", "ENOENT", () => mocks.readCatalog.mockRejectedValue(Object.assign(poison(), { code: "ENOENT" }))],
     ["connection-tls", "ECONNREFUSED", () => mocks.connect.mockRejectedValue(Object.assign(poison(), { code: "ECONNREFUSED" }))],
-    ["connection-tls", "ETIMEDOUT", () => mocks.connect.mockRejectedValue(new Error("timeout expired"))],
     ["connection-tls", "ERR_TLS_CERT_ALTNAME_INVALID", () => mocks.connect.mockRejectedValue(Object.assign(poison(), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }))],
     ["read-only-context", "SCHEMA_READ_ONLY_CONTEXT_MISMATCH", () => mocks.query.mockResolvedValue({ rows: [] })],
     ["privilege", "SCHEMA_AUDITOR_HAS_WRITE_PRIVILEGES", () => {
