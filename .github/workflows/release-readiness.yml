@@ -58,9 +58,13 @@ jobs:
     needs: source
     if: inputs.target == 'app'
     environment: selfserve-release-validation
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    # Match the Azure-hosted live auditor whenever the preflight connects to PostgreSQL.
+    runs-on: windows-2025
+    timeout-minutes: 10
     steps:
+      - name: Preserve the same source bytes as live validation
+        shell: bash
+        run: git config --global core.autocrlf false
       - *checkout
       - *node
       - uses: ./.github/actions/check-guided-validation

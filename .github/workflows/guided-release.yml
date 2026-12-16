@@ -98,10 +98,15 @@ jobs:
   acceptance-settings:
     # Never request fleet approval while Ops is blocking this release.
     needs: readiness
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Match the Azure-hosted live auditor whenever the preflight connects to PostgreSQL.
+    runs-on: ${{ inputs.record_acceptance && 'windows-2025' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     environment: ${{ inputs.credential_source == 'fleet' && 'fleet-release-production' || 'selfserve-release-validation' }}
     steps:
+      - name: Preserve the same source bytes as live validation
+        if: inputs.record_acceptance
+        shell: bash
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with: *checkout
       - uses: actions/setup-node@v5
