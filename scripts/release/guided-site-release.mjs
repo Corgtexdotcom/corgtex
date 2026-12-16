@@ -187,8 +187,9 @@ export async function importSite(env, target, receipt, az, wait = ms => new Prom
   throw new Stop("Import unconfirmed. Inspect the registry before retrying.");
 }
 
-export async function smokeSite(origin, trial, fetchImpl = fetch) {
-  await checkSiteCandidate({ origin, signupOrigin: "https://selfserve.corgtex.com", fetchImpl });
+export async function smokeSite(origin, trial, expectedSha, fetchImpl = fetch) {
+  check(/^[a-f0-9]{40}$/.test(expectedSha), "Missing approved site revision.");
+  await checkSiteCandidate({ origin, signupOrigin: "https://selfserve.corgtex.com", expectedSha, fetchImpl });
   for (const path of ["/try", "/try?download=1"]) {
     const response = await fetchImpl(new URL(path, origin), { redirect: "error", signal: AbortSignal.timeout(30000) });
     check(response.status === 200 && response.headers.get("content-security-policy")?.includes("sandbox allow-scripts")
@@ -227,8 +228,8 @@ export async function executeSite(env, receipt, dependencies) {
   });
   check(result.status === "READY", "Site update unconfirmed. Reconcile the plan before another write.");
   record("Azure verified the candidate digest, configuration and ready revision.");
-  for (const origin of [runtime, ...target.domains.map(domain => "https://" + domain)]) await smoke(origin, proof.trial);
-  record("Verified site routes, sign-in links, exercise and download on the runtime and all public origins.");
+  for (const origin of [runtime, ...target.domains.map(domain => "https://" + domain)]) await smoke(origin, proof.trial, receipt.sourceCommit);
+  record("Verified site revision, routes, sign-in links, exercise and download on the runtime and all public origins.");
 }
 
 async function main(mode, env) {

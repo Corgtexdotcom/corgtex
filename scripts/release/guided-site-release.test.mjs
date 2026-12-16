@@ -134,6 +134,7 @@ it("uses the real image-only writer once, then checks the runtime and all bound 
   await executeSite(bound, receipt, deps);
   expect(deps.stage).toHaveBeenCalledOnce();
   expect(deps.az.mock.calls.filter(([args]) => args.includes("update"))).toHaveLength(1);
+  for (const args of deps.smoke.mock.calls) expect(args[2]).toBe(receipt.sourceCommit);
   expect(deps.smoke.mock.calls.map(args => args[0])).toEqual([
     "https://private-site.region.azurecontainerapps.io", "https://corgtex.com", "https://www.corgtex.com",
   ]);
@@ -235,7 +236,7 @@ it("extracts the enabled exercise from the exact published revision without runn
 it("checks both live exercise endpoints against the published bytes and rejects stale downloads", async () => {
   const trial = createHash("sha256").update("exercise").digest("hex");
   const respond = async url => {
-    if (url.pathname === "/api/health") return Response.json({ status: "ok", app: "corgtex-site" });
+    if (url.pathname === "/api/health") return Response.json({ status: "ok", app: "corgtex-site", gitSha: sha });
     if (url.pathname === "/try") return new Response("exercise", { headers: {
       "Content-Security-Policy": "sandbox allow-scripts allow-modals",
       "Content-Disposition": url.search ? "attachment; filename=x" : "inline",
@@ -243,6 +244,14 @@ it("checks both live exercise endpoints against the published bytes and rejects 
     const prefix = "https://selfserve.corgtex.com" + (url.pathname.startsWith("/es") ? "/es" : "");
     return new Response(["login", "signup", "login", "demo"].map(path => '<a href="' + prefix + "/" + path + '"></a>').join("") + "/es/about");
   };
-  await smokeSite("https://corgtex.com", trial, respond);
-  await expect(smokeSite("https://corgtex.com", trial, url => url.search ? new Response("old") : respond(url))).rejects.toThrow();
+  await smokeSite("https://corgtex.com", trial, sha, respond);
+  await expect(smokeSite("https://corgtex.com", trial, sha, url => url.search ? new Response("old") : respond(url))).rejects.toThrow();
+});
+
+it.each([undefined, "unknown", "b".repeat(40)])("rejects an absent or stale public build %s even if the exercise is unchanged", async gitSha => {
+  const respond = vi.fn(async () => Response.json({ status: "ok", app: "corgtex-site", gitSha }));
+  await expect(smokeSite("https://corgtex.com", env.TRIAL_SHA256, receipt.sourceCommit, respond)).rejects.toThrow(/revision/);
+  expect(respond).toHaveBeenCalledOnce();
+  expect(respond.mock.calls[0][0].pathname).toBe("/api/health");
+  expect(respond.mock.calls[0][1].cache).toBe("no-store");
 });

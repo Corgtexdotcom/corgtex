@@ -161,7 +161,8 @@ run. An approval for any other environment or run has no effect.
 The workflow imports only the site digest with a unique, non-overwriting tag,
 verifies the digest in ACR, then uses the image-only update below. It verifies
 the ready Azure revision, public routes and sign-in links on the runtime and
-each public origin. It compares both `/try` and `/try?download=1` byte for byte
+each public origin. Each origin must report the approved build commit in
+`/api/health` even if the exercise is unchanged. It compares both `/try` and `/try?download=1` byte for byte
 against the exercise extracted from the published image. Authenticated app
 login testing runs separately in the app release.
 
