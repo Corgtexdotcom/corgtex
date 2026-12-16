@@ -111,6 +111,23 @@ async function exercise(browser: Browser, origin: string, screen: typeof screens
     assert.ok((await cookie())?.value === initial);
     console.log("Verified", label, "invalid password rejection, sign-in and session persistence");
 
+    // A fresh Page per request misses #418 when streamed content resolves mid-hydration.
+    const deep = origin + "/" + locale + base + "/today?focus=1";
+    if (process.argv.includes("--reuse")) {
+      for (let pass = 0; pass < 10; pass++) {
+        for (const view of ["today", "team", "today?focus=1"]) {
+          stage = label + " reused tab pass " + (pass + 1) + " " + view;
+          const url = origin + "/" + locale + base + "/" + view;
+          assert.equal((await page.goto(url))?.status(), 200);
+          const panel = view.includes("?") ? "[data-focus-task]" : '[data-member-day="' + view + '"][data-ready=true]';
+          await page.locator(panel).waitFor();
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        }
+      }
+      console.log("Checked", label, "30 navigations in the original signed-in tab");
+      await page.goto(origin + "/" + locale + base);
+    }
+
     stage = label + " Today and Focus";
     await navigate("today");
     const toolbar = page.locator("[data-queue-actions]");
@@ -133,13 +150,34 @@ async function exercise(browser: Browser, origin: string, screen: typeof screens
     await navigate("actions");
     console.log("Verified", label, "Today, Actions, Focus and queue persistence");
 
+    stage = label + " second tab";
+    const other = await context.newPage();
+    other.on("pageerror", () => errors.push("Page error in second tab during " + stage));
+    await other.goto(deep);
+    await other.locator("[data-focus-task]").waitFor();
+    await page.bringToFront();
+
     stage = label + " workspace logout";
     if (width < 500) await page.locator('button[aria-controls="mobile-more-menu"]:visible').click();
     await page.getByRole("button", { name: logout, exact: true }).click();
     await page.waitForURL(pathEnds("/login"));
     await page.locator("input[name=password]").waitFor();
     await signedOut();
-    await page.goto(origin + "/" + locale + base + "/today?focus=1");
+    stage = label + " return to second tab after sign-out";
+    await other.bringToFront();
+    // Headless Chromium can report both pages focused without firing a focus event.
+    await other.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await other.locator("[data-focus-task]").waitFor({ state: "detached" });
+    assert.equal(await other.evaluate(async url => (await fetch(url)).status, endpoint), 401);
+    await other.reload();
+    await other.waitForURL(pathEnds("/login"));
+    await other.close();
+    stage = label + " protected history and deep link";
+    await page.goBack();
+    await page.waitForURL(pathEnds("/login"));
+    await page.locator("input[name=password]").waitFor();
+    assert.equal(await page.locator("[data-focus-task]").count(), 0);
+    await page.goto(deep);
     await page.waitForURL(pathEnds("/login"));
     await page.locator("input[name=password]").waitFor();
     assert.equal(await page.locator("[data-focus-task]").count(), 0);

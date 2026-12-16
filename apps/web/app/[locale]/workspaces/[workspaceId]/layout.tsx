@@ -1,4 +1,4 @@
-import { Suspense, type ComponentProps } from "react";
+import { Fragment, Suspense, type ComponentProps } from "react";
 import { notificationUnreadCountLabel } from "@/lib/notification-count";
 import { isGlobalOperator, listActorWorkspaces, getUnreadNotificationSummary, listRecentConversations, listDailyCompanyUnderstandingQuestions, requireWorkspaceMembership, getMemberInvitePolicy, getMeetingRecorderConfig, getUserWorkspaceOnboardingState, getAiWorkspaceSelectionState, resolveWorkspaceModuleAccess, getWorkspaceInitialKnowledgeSummary, SELF_SERVE_WORKSPACE_TOUR_KEY, SELF_SERVE_WORKSPACE_TOUR_VERSION } from "@corgtex/domain";
 import { workspaceBranding, prisma } from "@corgtex/shared";
@@ -307,7 +307,9 @@ export default async function WorkspaceLayout({
         />
         <div className="ws-main-content">
           {isDemo && <DemoBanner />}
-          {children}
+          {/* Keep retries of the streamed route on a separate fiber. An unkeyed
+              fragment can be flattened into the already hydrated host div. */}
+          <Fragment key="route">{children}</Fragment>
         </div>
       </main>
 
