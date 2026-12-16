@@ -13,7 +13,8 @@ operations. Template compilation and image builds do not migrate hosting.
 
 ## Build and validate
 
-`Hosting Images` is a manual workflow in `fleet-release-production`. It publishes
+`Hosting Images` defaults to `fleet-release-production`. The explicit `dedicated`
+option uses `site-release-build` on protected main. Both modes publish
 site and monitor images under the repository's GHCR namespace, using
 `build-<run-id>-<attempt>` aliases. Tags are not immutable deployment references:
 the same source commit can build different bytes with changed public settings or
@@ -111,6 +112,71 @@ is no site-owned datastore to synchronize, but form writes must keep their inten
 backend. Do not replay this bootstrap template over a domain-bound app: it has no
 custom-domain configuration. Subsequent releases use image-only Container App
 updates with digest/readiness/public-smoke proof and the previous image retained.
+
+## Guided public site release
+
+One authorized operator can prepare, follow and verify the release. The owner
+reviews the exact plan in GitHub before the first Azure write. This path shares
+the `fleet-release` concurrency group and leaves the fleet, monitor and app
+deployment gates unchanged. Coordinate any external writers separately.
+
+An authorized administrator can run `npm run release:cloud -- site setup` once to
+create missing, empty environments restricted to the `main` branch. Verify the
+owner and policies in GitHub. Configure the following environment settings
+privately. Keep Azure access scoped to the approved site and registry.
+
+| Main-only environment | Required setup |
+| --- | --- |
+| `site-release-build` | Match the public build arguments above. Set `SITE_RELEASE_BUILD_ENABLED=1` after review. |
+| `site-release-read` | Azure OIDC identity with read access to the site, registry and previous manifest. |
+| `site-release-approval` | Required release owner reviewer. No Azure access or secrets. |
+| `site-release-production` | Separate OIDC identity with the same reads plus site revision and tag reads, registry import and site image update access. |
+
+For each Azure environment, set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_SUBSCRIPTION_ID` as variables. Bind each federated credential to that
+repository environment. Set the same `SITE_TARGET_JSON` secret in both using
+the private target schema below. The guided path expects `corgtex.com` and,
+if also bound to this site, `www.corgtex.com`. The workflow reads the live
+digest each time. It uses the job token to read GHCR and requires no stored
+registry password. Setup grants no Azure roles and copies no credentials.
+
+Run with an authorized GitHub CLI login after full CI passes for current main.
+Use a public-safe reason. The check inspects policy and setting presence.
+Preview publishes a fresh Hosting Images receipt and reads Azure. Release
+publishes its own receipt and prepares its own plan. Both require the exact
+current main commit even when earlier site files appear unchanged.
+
+```sh
+npm run release:cloud -- site check
+npm run release:cloud -- site preview "Verify the updated public exercise"
+npm run release:cloud -- site release "Publish the updated public exercise"
+```
+
+Before approving, inspect the run summary for the source commit, publishing
+run, public domains, target fingerprint, previous and candidate digests and
+exercise hash. Match the plan hash to the approval job. The plan expires after
+one hour. A changed baseline, expired approval or newer main requires a new
+run. An approval for any other environment or run has no effect.
+
+The workflow imports only the site digest with a unique, non-overwriting tag,
+verifies the digest in ACR, then uses the image-only update below. It verifies
+the ready Azure revision, public routes and sign-in links on the runtime and
+each public origin. It compares both `/try` and `/try?download=1` byte for byte
+against the exercise extracted from the published image. Authenticated app
+login testing runs separately in the app release.
+
+After an ambiguous submission, stop other writes. Download `site-plan.json`
+from the original `site-plan-RUN_ID` artifact into private `.artifacts/`, set
+`APPROVED_PLAN` to the hash displayed on the approval job and supply the
+original private target. Restore local evidence, then use a read-only Azure
+login to reconcile. Keep command output private. No rollback is automatic.
+
+```sh
+node scripts/release/guided-site-release.mjs restore .artifacts/target.json \
+  .artifacts/site-plan.json "$APPROVED_PLAN" .artifacts/site-intent
+node scripts/azure-site-image-release.mjs --target .artifacts/target.json \
+  --reconcile .artifacts/site-intent --out .artifacts/site-release-reconciled
+```
 
 ## Repeatable site image updates
 
@@ -247,6 +313,7 @@ Provider certificate bindings are checked; DNS, TLS validity, certificate resour
 contents and external identity permissions are outside the configuration proof.
 
 ```sh
+npx vitest run --project unit scripts/release/guided-site-release.test.mjs
 node --test scripts/azure-site-image-release.node-test.mjs
 node scripts/migration/site-candidate-smoke.mjs "$RUNTIME_ORIGIN" "$SIGNUP_ORIGIN"
 node scripts/migration/site-candidate-smoke.mjs "$PUBLIC_SITE_ORIGIN" "$SIGNUP_ORIGIN"

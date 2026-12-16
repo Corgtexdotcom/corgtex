@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ vi.mock("pg", () => ({ default: { Client: class {
 vi.mock("./accepted-core-baseline.mjs", async (original) => ({ ...await original(),
   migrationManifest: mocks.manifest, preparedSchemaEngine: mocks.engine, verifyLedger: mocks.ledger }));
 import { databaseIdentity } from "./accepted-core-baseline.mjs";
-import { classifySchemaFailure, reportSchemaFailure, verifySelfserveSchema } from "./selfserve-validation-schema.mjs";
+import { checkSchemaAuditor, classifySchemaFailure, reportSchemaFailure, verifySelfserveSchema } from "./selfserve-validation-schema.mjs";
 import { loadSelfserveReceipts } from "./selfserve-validation-outcome.mjs";
 import { requiresProductionAppRelease } from "./production-validation-context.mjs";
 import { CATALOG_ALGORITHM, CATALOG_QUERIES, expectedCatalogArtifact } from "./lib/selfserve-schema-catalog.mjs";
@@ -61,9 +62,37 @@ describe("secret-safe schema failure boundary", () => {
   it.each(["source", "configuration", "prepared-engine", "connection-tls", "read-only-context", "privilege", "ledger", "cleanup"])("bounds %s errors", (stage) => {
     expect(classifySchemaFailure(stage, poison())).toEqual({ schemaVersion: 1, status: "failed", stage, code: "UNCLASSIFIED_FAILURE" });
   });
-  it.each(["ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "28P01", "42501"])("allows exact %s only", (code) => {
+  it.each(["ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "ENETUNREACH", "ERR_TLS_HANDSHAKE_TIMEOUT", "ERR_TLS_CERT_ALTNAME_INVALID",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "08004", "28P01", "42501", "57P03"])("allows exact %s only", (code) => {
     expect(classifySchemaFailure("connection-tls", Object.assign(poison(), { code })).code).toBe(code);
     expect(classifySchemaFailure("connection-tls", Object.assign(poison(), { code: `${code}:${secret}` })).code).toBe("UNCLASSIFIED_FAILURE");
+  });
+  it.each([
+    ["timeout expired", "PG_CONNECT_TIMEOUT"],
+    ["Connection terminated unexpectedly", "PG_CONNECT_TERMINATED"],
+    ["The server does not support SSL connections", "PG_SSL_UNSUPPORTED"],
+    ["There was an error establishing an SSL connection", "PG_SSL_NEGOTIATION_FAILED"],
+    ["SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string", "PG_PASSWORD_REQUIRED"],
+    ["SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a non-empty string", "PG_PASSWORD_REQUIRED"],
+  ])("maps only the exact pg connect message %s", (message, code) => {
+    const error = Object.assign(poison(), { message });
+    expect(classifySchemaFailure("connection-tls", error)).toEqual({ schemaVersion: 1, status: "failed", stage: "connection-tls", code });
+    expect(classifySchemaFailure("ledger", error).code).toBe("UNCLASSIFIED_FAILURE");
+    expect(classifySchemaFailure("connection-tls", new Error(message + secret)).code).toBe("UNCLASSIFIED_FAILURE");
+  });
+  it("identifies the installed pg driver's 10-second timeout without opening a socket", async () => {
+    const { default: pg } = await vi.importActual("pg");
+    const stream = Object.assign(new EventEmitter(), {
+      connect: vi.fn(), setNoDelay: vi.fn(), destroy(error) { this.emit("error", error); },
+    });
+    const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10000, stream });
+    vi.useFakeTimers();
+    try {
+      const result = client.connect().catch(error => classifySchemaFailure("connection-tls", error));
+      vi.advanceTimersByTime(10_000);
+      expect(stream.connect).toHaveBeenCalledOnce();
+      await expect(result).resolves.toMatchObject({ status: "failed", code: "PG_CONNECT_TIMEOUT" });
+    } finally { vi.useRealTimers(); }
   });
   it("bounds unknown stages and message suffixes", () => {
     expect(classifySchemaFailure(secret, new Error(`SCHEMA_SOURCE_MISMATCH:${secret}`))).toMatchObject({ stage: "unknown", code: "UNCLASSIFIED_FAILURE" });
@@ -114,6 +143,7 @@ describe("actual verifier stage routing", () => {
     ["source", "CORE_BASELINE_SOURCE_MIGRATIONS_INVALID", () => mocks.manifest.mockImplementation(() => { throw new Error("CORE_BASELINE_SOURCE_MIGRATIONS_INVALID"); })],
     ["catalog-artifact", "ENOENT", () => mocks.readCatalog.mockRejectedValue(Object.assign(poison(), { code: "ENOENT" }))],
     ["connection-tls", "ECONNREFUSED", () => mocks.connect.mockRejectedValue(Object.assign(poison(), { code: "ECONNREFUSED" }))],
+    ["connection-tls", "PG_CONNECT_TIMEOUT", () => mocks.connect.mockRejectedValue(Object.assign(poison(), { message: "timeout expired" }))],
     ["connection-tls", "ERR_TLS_CERT_ALTNAME_INVALID", () => mocks.connect.mockRejectedValue(Object.assign(poison(), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }))],
     ["read-only-context", "SCHEMA_READ_ONLY_CONTEXT_MISMATCH", () => mocks.query.mockResolvedValue({ rows: [] })],
     ["privilege", "SCHEMA_AUDITOR_HAS_WRITE_PRIVILEGES", () => {
@@ -202,4 +232,23 @@ describe("actual verifier stage routing", () => {
       ]);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+});
+
+it("checks only the auditor connection and effective privileges before deployment, without issuing a receipt", async () => {
+  await checkSchemaAuditor(env);
+  expect(mocks.connect).toHaveBeenCalledOnce();
+  expect(mocks.query).toHaveBeenCalledTimes(4);
+  expect(mocks.query.mock.calls[2][0]).toContain("pg_has_role");
+  expect(mocks.query).toHaveBeenLastCalledWith("ROLLBACK");
+  expect(mocks.end).toHaveBeenCalledOnce();
+  expect(mocks.catalog).not.toHaveBeenCalled();
+  expect(mocks.ledger).not.toHaveBeenCalled();
+  expect(await readdir(env.SELFSERVE_VALIDATION_OUT_DIR)).toEqual([]);
+});
+
+it("stops early with a safe diagnostic on auditor timeout", async () => {
+  mocks.connect.mockRejectedValueOnce(new Error("timeout expired"));
+  await expect(checkSchemaAuditor(env)).rejects.toThrow("connection-tls/PG_CONNECT_TIMEOUT");
+  expect(mocks.end).toHaveBeenCalledOnce();
+  expect(mocks.catalog).not.toHaveBeenCalled();
 });

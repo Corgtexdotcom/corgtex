@@ -9,7 +9,7 @@ const sha = (s) => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
 const digest = (s) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 const version = (s) => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(s);
 
-// All public diagnostics come from this list, including errors returned by Ops.
+// Only these error codes and actions may be surfaced from Ops.
 const actions = {
   INPUT_INVALID: "Check the protected registry, primary deployment ID, release SHA and reason (8 to 256 characters).",
   CONTROL_PLANE_UNAVAILABLE: "Check the protected Ops endpoint and release credential.",
@@ -161,6 +161,29 @@ async function recoveryDetail(env, fetchImpl) {
   return "";
 }
 
+// This separate read can explain a rejection, never overturn it. The deployment
+// row contains private data, so emit only fixed messages for the exact host.
+async function selfserveIneligibleDetail(env, fetchImpl) {
+  const unverified = "Selfserve status unverified. Check the deployment record and read access in Ops.";
+  let row;
+  try {
+    row = await call(env, fetchImpl, "get_customer_deployment_status", { deploymentId: SELFSERVE_RELEASE_HOST_ID });
+  } catch { return unverified; }
+  if (row?.id !== SELFSERVE_RELEASE_HOST_ID || ![SELFSERVE_RELEASE_ORIGIN, `${SELFSERVE_RELEASE_ORIGIN}/`].includes(row.url)) {
+    return unverified;
+  }
+  if (row.cloudProvider !== "AZURE" || row.environment !== "production" || row.deploymentKind !== "REMOTE_MANAGED") {
+    return "Check the Selfserve provider, environment and deployment kind in Ops.";
+  }
+  if (!row.customerAccountId) return "Verify the Selfserve customer account binding in Ops.";
+  if (row.deploymentStatus === "DEGRADED") return "Ops reports degraded Selfserve health. Review the last health check and the serving web and worker versions.";
+  if (["SUSPENDED", "RETIRED"].includes(row.deploymentStatus)) return "Ops reports Selfserve suspended or retired. Confirm the intended lifecycle with the owner.";
+  if (["DRAFT", "PROVISIONING", "BOOTSTRAPPING"].includes(row.deploymentStatus)) return "Review the incomplete Selfserve setup in Ops.";
+  if (row.deploymentStatus !== "ACTIVE" || typeof row.provisioningStatus !== "string") return unverified;
+  if (row.provisioningStatus !== "active") return "Selfserve provisioning is not active. Review the provisioning history in Ops.";
+  return "Selfserve now reports active. Reconcile the rejected preflight with the current Ops record before retrying.";
+}
+
 export async function readiness(mode, env, fetchImpl = fetch) {
   try {
     const target = targetInput(env);
@@ -178,6 +201,9 @@ export async function readiness(mode, env, fetchImpl = fetch) {
     return { outputs: verifyTarget({ ...target, workloadClass, releaseSha, acrResourceGroup }, preflight, config, mode) };
   } catch (error) {
     let code = error instanceof Blocker ? error.message : "UNKNOWN";
+    if (code === "MANAGED_RELEASE_TARGET_INELIGIBLE" && env.RELEASE_INPUT_DEPLOYMENT_ID === SELFSERVE_RELEASE_HOST_ID) {
+      return { error: `${code} ${actions[code]} ${await selfserveIneligibleDetail(env, fetchImpl)}` };
+    }
     const detail = code === "UNKNOWN" || code.startsWith("MANAGED_RELEASE_LEASE_") || code === "MANAGED_RELEASE_RECOVERY_REQUIRED"
       ? await recoveryDetail(env, fetchImpl) : "";
     if (detail) code = "MANAGED_RELEASE_RECOVERY_REQUIRED";

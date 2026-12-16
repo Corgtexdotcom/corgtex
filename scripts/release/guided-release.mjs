@@ -102,6 +102,7 @@ export async function guidedTransaction(env, execute, deps, now = Date.now) {
       // Hash only, never log templates or private control-plane inputs.
       plan = createHash("sha256").update(JSON.stringify({
         run: env.GITHUB_RUN_ID, input: { ...input, execute: false }, validUntil, targetDigest, rollback,
+        recordAcceptance: env.RECORD_ACCEPTANCE === "true",
       })).digest("hex");
       if (execute) requireFact(plan === env.APPROVED_PLAN, "The preview changed after approval. Start a new run.");
     },
@@ -136,6 +137,7 @@ async function main(mode, env) {
     const target = JSON.parse(env.READINESS);
     const images = JSON.parse(env.PROVEN_IMAGES);
     summary(["", "Target " + SELFSERVE_RELEASE_HOST_ID, "Serving " + target.baseline_sha,
+      env.RECORD_ACCEPTANCE === "true" ? "After verified deployment, record this image and revision as accepted." : "Acceptance recording is manual.",
       "Candidate web " + images.web_digest, "Candidate worker " + images.worker_digest,
       "Recovery " + target.recovery_sha, "Recovery web " + images.recovery_web_digest,
       "Recovery worker " + images.recovery_worker_digest, "Schema approval " + schemaDigest, "Recovery approval " + recoveryDigest,

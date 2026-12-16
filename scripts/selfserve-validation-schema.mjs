@@ -63,9 +63,21 @@ const knownCodes = new Set(["SCHEMA_SOURCE_MISMATCH", "VALIDATION_SHA_REQUIRED",
   "CATALOG_SNAPSHOT_REQUIRED", "CATALOG_OBJECT_UNSUPPORTED", "CATALOG_BINDING_INVALID", "CATALOG_ARTIFACT_MISBOUND",
   "CATALOG_ARTIFACT_DIGEST_MISMATCH", "CATALOG_ARTIFACT_TOO_LARGE", "CATALOG_SCHEMA_MISMATCH"]);
 const connectionCodes = new Set(["ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET",
+  "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "ERR_TLS_HANDSHAKE_TIMEOUT",
   "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "ERR_TLS_CERT_ALTNAME_INVALID",
-  "28P01", "28000", "42501", "3D000", "53300", "57014", "57P01"]);
+  "08001", "08004", "08006", "08P01", "22023", "28P01", "28000", "42501", "3D000", "53300", "57014", "57P01", "57P03"]);
+
+// pg 8 raises plain Error instances for its own connection timer and several
+// handshake failures. Match only complete driver messages and emit constants.
+const pgConnectMessages = new Map([
+  ["timeout expired", "PG_CONNECT_TIMEOUT"],
+  ["Connection terminated unexpectedly", "PG_CONNECT_TERMINATED"],
+  ["The server does not support SSL connections", "PG_SSL_UNSUPPORTED"],
+  ["There was an error establishing an SSL connection", "PG_SSL_NEGOTIATION_FAILED"],
+  ["SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string", "PG_PASSWORD_REQUIRED"],
+  ["SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a non-empty string", "PG_PASSWORD_REQUIRED"],
+]);
 
 // Keep PR1141's exact-code boundary, including the real CORE_BASELINE_ helper codes.
 export function classifySchemaFailure(stage, error) {
@@ -74,6 +86,7 @@ export function classifySchemaFailure(stage, error) {
   if (knownCodes.has(error?.message)) code = error.message;
   else if (connectionCodes.has(error?.code)) code = error.code;
   else if (["ENOENT", "EACCES"].includes(error?.code)) code = error.code;
+  else if (safeStage === "connection-tls") code = pgConnectMessages.get(error?.message) ?? code;
   else if (safeStage === "introspection") {
     if (error?.status === 2) code = "SCHEMA_DIFF_DETECTED";
     else if (error?.code === "ETIMEDOUT" || error?.signal) code = "ENGINE_INTERRUPTED";
@@ -110,24 +123,18 @@ export async function reportSchemaFailure(error, directory) {
   }
 }
 
-export async function verifySelfserveSchema(env = process.env) {
-  const expectedSha = await atStage("source", () => fullReleaseSha(env.SELFSERVE_VALIDATION_EXPECTED_SHA));
-  const source = resolve(env.SELFSERVE_VALIDATION_SOURCE_DIR || ".accepted-source");
-  const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  await atStage("source", () => requireValidation(git("rev-parse", "HEAD") === expectedSha && !git("status", "--porcelain", "--untracked-files=no"), "SCHEMA_SOURCE_MISMATCH"));
+// Exercise the exact auditor connection before allocating a deployment window.
+// Only the full validation below can issue a schema receipt.
+export async function checkSchemaAuditor(env) {
   const url = await atStage("configuration", () => schemaAuditConnection(env));
-  const manifest = await atStage("source", () => migrationManifest(source));
-  const binding = { expectedSha, manifest, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT };
-  const expectedCatalog = await atStage("catalog-artifact", async () => {
-    const rawCatalog = await readFile(env.SELFSERVE_VALIDATION_EXPECTED_CATALOG || ".artifacts/selfserve-catalog/expected-catalog.json", "utf8");
-    requireValidation(rawCatalog.length <= 17 * 1024 * 1024, "CATALOG_ARTIFACT_TOO_LARGE");
-    return assertExpectedCatalog(JSON.parse(rawCatalog), binding);
-  });
+  await withAuditor(url, async () => {});
+}
+
+async function withAuditor(url, read) {
   const client = await atStage("connection-tls", async () => {
     const { default: pg } = await import("pg");
     return new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 10000 });
   });
-  let comparison;
   let failure;
   try {
     await atStage("connection-tls", () => client.connect());
@@ -141,6 +148,32 @@ export async function verifySelfserveSchema(env = process.env) {
       const privileges = await client.query(AUDITOR_PRIVILEGES_SQL);
       requireValidation(privileges.rows[0]?.can_write === false, "SCHEMA_AUDITOR_HAS_WRITE_PRIVILEGES");
     });
+    await read(client);
+  } catch (error) {
+    failure = error;
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    try { await atStage("cleanup", () => client.end()); }
+    catch (error) { failure ||= error; }
+  }
+  if (failure) throw failure;
+}
+
+export async function verifySelfserveSchema(env = process.env) {
+  const expectedSha = await atStage("source", () => fullReleaseSha(env.SELFSERVE_VALIDATION_EXPECTED_SHA));
+  const source = resolve(env.SELFSERVE_VALIDATION_SOURCE_DIR || ".accepted-source");
+  const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  await atStage("source", () => requireValidation(git("rev-parse", "HEAD") === expectedSha && !git("status", "--porcelain", "--untracked-files=no"), "SCHEMA_SOURCE_MISMATCH"));
+  const url = await atStage("configuration", () => schemaAuditConnection(env));
+  const manifest = await atStage("source", () => migrationManifest(source));
+  const binding = { expectedSha, manifest, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT };
+  const expectedCatalog = await atStage("catalog-artifact", async () => {
+    const rawCatalog = await readFile(env.SELFSERVE_VALIDATION_EXPECTED_CATALOG || ".artifacts/selfserve-catalog/expected-catalog.json", "utf8");
+    requireValidation(rawCatalog.length <= 17 * 1024 * 1024, "CATALOG_ARTIFACT_TOO_LARGE");
+    return assertExpectedCatalog(JSON.parse(rawCatalog), binding);
+  });
+  let comparison;
+  await withAuditor(url, async client => {
     await atStage("ledger", async () => {
       const rows = await client.query("SELECT migration_name, checksum, finished_at, rolled_back_at FROM public._prisma_migrations ORDER BY migration_name LIMIT 10001");
       requireValidation(verifyLedger(manifest, rows.rows, expectedSha).exactLedgerMatch === true, "SCHEMA_LEDGER_NOT_EXACT");
@@ -153,14 +186,7 @@ export async function verifySelfserveSchema(env = process.env) {
       await writeFile(join(output, "schema.catalog-comparison.json"), `${JSON.stringify(comparison)}\n`);
       requireValidation(comparison.supportedSchemaMatch, "CATALOG_SCHEMA_MISMATCH");
     });
-  } catch (error) {
-    failure = error;
-  } finally {
-    await client.query("ROLLBACK").catch(() => {});
-    try { await atStage("cleanup", () => client.end()); }
-    catch (error) { failure ||= error; }
-  }
-  if (failure) throw failure;
+  });
   return { schemaVersion: 1, lane: "selfserve-schema-read-only", target: SELFSERVE_VALIDATION_TARGET.name,
     gitSha: expectedSha, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT,
     scope: "live-read-only", status: "passed", cleanup: "completed", manifestSha256: manifest.manifestSha256,

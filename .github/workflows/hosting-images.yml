@@ -1,7 +1,17 @@
 name: Hosting Images
+run-name: "Hosting Images from ${{ github.ref_name }} by ${{ github.actor }} #${{ inputs.request_id }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      dedicated:
+        description: Use the separately configured public site build environment on protected main
+        type: boolean
+        default: false
+      request_id:
+        description: Optional release client request ID
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -15,9 +25,20 @@ jobs:
   publish:
     name: Build site and ops-monitor images
     runs-on: ubuntu-latest
-    environment: fleet-release-production
+    if: >-
+      !inputs.dedicated || (github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      (github.actor == 'puncar-dev' || github.actor == 'beepto-codex' || github.actor == 'Corgtex-builder'))
+    environment: ${{ inputs.dedicated && 'site-release-build' || 'fleet-release-production' }}
     steps:
+      - name: Require reviewed public settings for the dedicated build
+        if: inputs.dedicated
+        env:
+          ENABLED: ${{ vars.SITE_RELEASE_BUILD_ENABLED }}
+        run: test "$ENABLED" = 1
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:

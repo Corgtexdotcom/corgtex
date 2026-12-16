@@ -1,5 +1,5 @@
 name: Release Selfserve
-run-name: Selfserve ${{ inputs.operation }} with ${{ inputs.credential_source }} credentials from ${{ github.ref_name }} by ${{ github.actor }}
+run-name: "Selfserve ${{ inputs.operation }} with ${{ inputs.credential_source }} credentials from ${{ github.ref_name }} by ${{ github.actor }} #${{ inputs.request_id }}"
 
 on:
   workflow_dispatch:
@@ -16,6 +16,14 @@ on:
         type: choice
         options: [dedicated, fleet]
         default: dedicated
+      request_id:
+        description: Optional release client request ID
+        type: string
+        default: ""
+      record_acceptance:
+        description: Update both acceptance variables after verified dedicated rollout and Focus checks
+        type: boolean
+        default: false
       reason:
         description: Public-safe reason for this release (8 to 256 characters)
         required: true
@@ -63,6 +71,8 @@ jobs:
       - id: check
         env:
           CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+          UPDATE_RECORD: ${{ inputs.record_acceptance }}
+          OPERATION: ${{ inputs.operation }}
           GITHUB_TOKEN: ${{ github.token }}
           HOTFIX_SOURCE_ROOT: .
           HOTFIX_SOURCE_SHA: ${{ github.sha }}
@@ -71,6 +81,9 @@ jobs:
             dedicated|fleet) ;;
             *) echo "::error::Choose dedicated or fleet credentials for this run."; exit 1 ;;
           esac
+          if [[ "${UPDATE_RECORD:-false}" == true ]]; then
+            test "$CREDENTIAL_SOURCE:$OPERATION" = dedicated:release
+          fi
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
           node scripts/release/selfserve-hotfix-gate.mjs release
           node scripts/release/guided-release.mjs ci
@@ -99,6 +112,7 @@ jobs:
           SELFSERVE_ISOLATED_BROWSER_IMAGE: ${{ vars.SELFSERVE_ISOLATED_BROWSER_IMAGE }}
           SELFSERVE_ISOLATED_PG_IMAGE: ${{ vars.SELFSERVE_ISOLATED_PG_IMAGE }}
         with:
+          check-auditor: ${{ inputs.record_acceptance }}
           email: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
           password: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
           schema-auditor-url: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
@@ -151,10 +165,34 @@ jobs:
       recovery_sha: ${{ needs.readiness.outputs.recovery_sha }}
       baseline_sha: ${{ needs.readiness.outputs.baseline_sha }}
 
+  record-check:
+    name: Verify the existing accepted version and image before approval
+    needs: [readiness, images]
+    if: "!cancelled() && inputs.record_acceptance && needs.readiness.result == 'success' && needs.images.result == 'success'"
+    environment: selfserve-release-record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - env:
+          OPERATION: ${{ inputs.operation }}
+          CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
+          BASELINE: ${{ needs.readiness.outputs.baseline_sha }}
+          BASELINE_DIGEST: ${{ needs.images.outputs.baseline_web_digest }}
+          WEB_DIGEST: ${{ needs.images.outputs.web_digest }}
+          RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
+        run: node scripts/release/accepted-selfserve.mjs check
+
   preview:
     name: Check the exact pair, freeze once and preview with zero provider writes
-    needs: [readiness, images]
-    if: "!cancelled() && needs.images.result == 'success' && needs.readiness.result == 'success'"
+    needs: [readiness, images, record-check]
+    if: >-
+      !cancelled() && needs.images.result == 'success' && needs.readiness.result == 'success' &&
+      (!inputs.record_acceptance || needs.record-check.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: managed-azure-release-production
@@ -208,6 +246,7 @@ jobs:
         env:
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}
           PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
           INVENTORY_REF: ${{ steps.inventory.outputs.ref }}
@@ -245,6 +284,8 @@ jobs:
     permissions: *managed
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    outputs:
+      plan: ${{ steps.rollout.outputs.plan }}
     steps:
       - uses: actions/checkout@v5
         with: *checkout
@@ -257,11 +298,13 @@ jobs:
       - *registry
       - *azure
       - name: Bind digests and verify both roles under the managed lease
+        id: rollout
         env:
           CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
           GHCR_IMPORT_USERNAME: ${{ secrets.GHCR_IMPORT_TOKEN && vars.GHCR_IMPORT_USERNAME || github.actor }}
           GHCR_IMPORT_TOKEN: ${{ secrets.GHCR_IMPORT_TOKEN || github.token }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}
           PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
           INVENTORY_REF: ${{ needs.preview.outputs.ref }}
@@ -287,9 +330,45 @@ jobs:
       web_digest: ${{ needs.images.outputs.web_digest }}
       client_readiness_routes: leads
 
+  record:
+    name: Record the verified web image and accepted serving revision
+    needs: [readiness, images, preview, approve, execute, validation]
+    if: >-
+      !cancelled() && inputs.record_acceptance && inputs.credential_source == 'dedicated' &&
+      inputs.operation == 'release' && needs.approve.result == 'success' &&
+      needs.execute.result == 'success' && needs.validation.result == 'success' &&
+      needs.validation.outputs.smoke_proof == 'true' && needs.validation.outputs.observed == 'true' &&
+      needs.validation.outputs.focus_passed == 'true' && needs.validation.outputs.expected_git_sha == github.sha
+    environment: selfserve-release-record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - env:
+          OPERATION: ${{ inputs.operation }}
+          CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
+          BASELINE: ${{ needs.readiness.outputs.baseline_sha }}
+          BASELINE_DIGEST: ${{ needs.images.outputs.baseline_web_digest }}
+          WEB_DIGEST: ${{ needs.images.outputs.web_digest }}
+          RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
+          APPROVAL: ${{ needs.approve.result }}
+          APPROVED_PLAN: ${{ needs.preview.outputs.plan }}
+          EXECUTED_PLAN: ${{ needs.execute.outputs.plan }}
+          EXECUTE: ${{ needs.execute.result }}
+          VALIDATION: ${{ needs.validation.result }}
+          VERIFIED_SHA: ${{ needs.validation.outputs.expected_git_sha }}
+          SMOKE: ${{ needs.validation.outputs.smoke_proof }}
+          FOCUS: ${{ needs.validation.outputs.focus_passed }}
+          OBSERVED: ${{ needs.validation.outputs.observed }}
+        run: node scripts/release/accepted-selfserve.mjs record
+
   result:
     name: Confirm the release outcome
-    needs: [preview, execute, validation]
+    needs: [preview, execute, validation, record]
     if: "!cancelled()"
     runs-on: ubuntu-24.04
     permissions: {}
@@ -297,10 +376,13 @@ jobs:
       - env:
           OPERATION: ${{ inputs.operation }}
           PREVIEW: ${{ needs.preview.result }}
+          UPDATE_RECORD: ${{ inputs.record_acceptance }}
+          RECORDED: ${{ needs.record.result }}
           EXECUTE: ${{ needs.execute.result }}
           VALIDATION: ${{ needs.validation.result }}
           VERIFIED_SHA: ${{ needs.validation.outputs.expected_git_sha }}
           SMOKE: ${{ needs.validation.outputs.smoke_proof }}
+          FOCUS: ${{ needs.validation.outputs.focus_passed }}
           OBSERVED: ${{ needs.validation.outputs.observed }}
         run: |
           if [[ "$PREVIEW" != success ]]; then
@@ -309,7 +391,17 @@ jobs:
           elif [[ "$OPERATION" == preview ]]; then
             echo "Preview only. No serving changes." >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$EXECUTE:$VALIDATION:$SMOKE:$OBSERVED" == success:success:true:true && "$VERIFIED_SHA" == "$GITHUB_SHA" ]]; then
-            echo "Selfserve $GITHUB_SHA passed web, worker, schema, smoke and observation checks. Confirm affected customer behavior before updating the accepted version." >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$UPDATE_RECORD" == true && "$FOCUS" != true ]]; then
+              echo "Focus verification missing. Check desktop, mobile and sign-out before recording acceptance." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            elif [[ "$UPDATE_RECORD" == true && "$RECORDED" != success ]]; then
+              echo "Serving checks passed but recording failed. Inspect both acceptance variables before any new release." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            elif [[ "$UPDATE_RECORD" == true ]]; then
+              echo "Selfserve $GITHUB_SHA passed web, worker, schema, Focus and observation checks. Both acceptance variables verified." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Selfserve $GITHUB_SHA passed web, worker, schema, smoke and observation checks. Confirm affected customer behavior before updating the accepted version." >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
             echo "Release unverified. Inspect both roles and the retained lease before retrying. Keep the incident open." >> "$GITHUB_STEP_SUMMARY"
             exit 1
