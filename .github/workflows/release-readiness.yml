@@ -1,0 +1,189 @@
+name: Check dedicated release settings
+run-name: "Check ${{ inputs.target }} release by ${{ github.actor }} #${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        required: true
+        options: [app, site]
+      request_id:
+        type: string
+        default: ""
+      check_record:
+        description: Required for a green app check. Enable only after provisioning the main-only record environment.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: >-
+      github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      (github.actor == 'puncar-dev' || github.actor == 'beepto-codex' || github.actor == 'Corgtex-builder')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+
+  build:
+    needs: source
+    if: inputs.target == 'app'
+    environment: release-images-main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - *checkout
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          package-manager-cache: false
+      - name: Check the dedicated build key
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
+        run: node scripts/verify-next-server-actions-key.mjs --required
+
+  validation:
+    needs: source
+    if: inputs.target == 'app'
+    environment: selfserve-release-validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - *checkout
+      - *node
+      - uses: ./.github/actions/check-guided-validation
+        env:
+          SELFSERVE_DATABASE_IDENTITY_SHA256: ${{ vars.SELFSERVE_DATABASE_IDENTITY_SHA256 }}
+          SELFSERVE_ISOLATED_BROWSER_IMAGE: ${{ vars.SELFSERVE_ISOLATED_BROWSER_IMAGE }}
+          SELFSERVE_ISOLATED_PG_IMAGE: ${{ vars.SELFSERVE_ISOLATED_PG_IMAGE }}
+        with:
+          check-auditor: "true"
+          email: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
+          password: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
+          schema-auditor-url: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
+
+  baseline:
+    needs: source
+    if: inputs.target == 'app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - *checkout
+      - *node
+      - name: Compare baked public health with the existing acceptance record
+        env:
+          SELFSERVE_VALIDATION_ACCEPTED_SHA: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
+        run: node scripts/production-scheduled-health.mjs
+
+  ops:
+    needs: source
+    if: inputs.target == 'app'
+    environment: managed-azure-release-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - *checkout
+      - *node
+      - name: Check only the registered Selfserve host and recovery state
+        id: target
+        env:
+          RELEASE_INPUT_DEPLOYMENT_ID: e0d34b24-bd86-4cb2-8ccb-f2f84309ca16
+          RELEASE_INPUT_WORKLOAD_CLASS: ACTIVE_CLIENT_PRIMARY
+          RELEASE_INPUT_RELEASE_SHA: ${{ github.sha }}
+          RELEASE_INPUT_REASON: Check the dedicated Selfserve release settings
+          MANAGED_AZURE_ACR_NAME: acrcorgtexssstgwus3
+          MANAGED_AZURE_ACR_RESOURCE_GROUP: rg-corgtex-selfserve-staging-wus3
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+        run: node scripts/release/managed-azure-readiness.mjs prepare
+      - name: Require exact registered schema and matching Ops baseline
+        env:
+          ACCEPTED: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
+          BASELINE: ${{ steps.target.outputs.baseline_sha }}
+          APPROVAL: ${{ steps.target.outputs.schema_approval_digest }}
+        run: |
+          test -n "$APPROVAL" || { echo "::error::Register the exact candidate schema in Ops."; exit 1; }
+          test "$ACCEPTED" = "$BASELINE" || { echo "::error::Reconcile the accepted version after validation."; exit 1; }
+
+  record:
+    needs: source
+    if: inputs.target == 'app' && inputs.check_record
+    environment: selfserve-release-record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Check recording is provisioned without reading the token
+        env:
+          CONFIGURED: ${{ secrets.SELFSERVE_RECORD_TOKEN != '' }}
+        run: test "$CONFIGURED" = true
+
+  site-build:
+    needs: source
+    if: inputs.target == 'site'
+    environment: site-release-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          ENABLED: ${{ vars.SITE_RELEASE_BUILD_ENABLED }}
+        run: test "$ENABLED" = 1
+
+  site:
+    needs: source
+    if: inputs.target == 'site'
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [site-release-read, site-release-production]
+    environment: ${{ matrix.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Check presence of scoped Azure settings without signing in
+        env:
+          CONFIGURED: ${{ secrets.SITE_TARGET_JSON != '' && vars.AZURE_CLIENT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != '' && vars.AZURE_TENANT_ID != '' }}
+        run: test "$CONFIGURED" = true
+
+  summary:
+    name: Summarize readiness
+    needs: [source, build, validation, baseline, ops, record, site-build, site]
+    if: "!cancelled()"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          TARGET: ${{ inputs.target }}
+          SOURCE: ${{ needs.source.result }}
+          BUILD: ${{ needs.build.result }}
+          VALIDATION: ${{ needs.validation.result }}
+          BASELINE: ${{ needs.baseline.result }}
+          OPS: ${{ needs.ops.result }}
+          RECORD: ${{ needs.record.result }}
+          SITE_BUILD: ${{ needs.site-build.result }}
+          SITE: ${{ needs.site.result }}
+        run: |
+          node <<'NODE'
+          const result = key => process.env[key.replace("-", "_").toUpperCase()];
+          const required = process.env.TARGET === 'app'
+            ? ['source', 'build', 'validation', 'baseline', 'ops', 'record'] : ['source', 'site-build', 'site'];
+          const rows = required.map(key => '- ' + key + ' · ' + result(key));
+          if (required.includes('record') && result("record") === 'skipped') rows.push('- Configure the main-only record environment and run the check through the release client.');
+          require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, rows.join('\n') + '\n');
+          if (required.some(key => result(key) !== 'success')) process.exitCode = 1;
+          NODE

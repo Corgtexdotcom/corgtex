@@ -79,6 +79,7 @@
     "ops:smoke": "node scripts/ops/smoke-orchestrator.mjs",
     "ops:load-smoke": "node scripts/nightly-load-smoke.mjs",
     "ops:nightly-research": "node scripts/nightly-research-report.mjs",
+    "release:cloud": "node scripts/release/cloud-release.mjs",
     "release:fleet": "node scripts/release-fleet.mjs",
     "release:db": "node scripts/release-db.mjs",
     "control-plane": "node scripts/control-plane.mjs",

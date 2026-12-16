@@ -1,6 +1,10 @@
 name: Check guided validation settings
 description: Require the named acceptance account, matching read-only schema connection and pinned fixture images before release.
 inputs:
+  check-auditor:
+    description: Verify the dedicated read-only connection before a guided release
+    required: false
+    default: "false"
   email:
     required: true
     description: Internal validation account email
@@ -36,5 +40,25 @@ runs:
           schemaAuditConnection(process.env);
         } catch {
           throw new Error("Check the schema auditor URL, verified TLS and database identity in the selected GitHub environment.");
+        }
+        NODE
+
+    - name: Install locked PostgreSQL driver without lifecycle hooks
+      if: inputs.check-auditor == 'true'
+      shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: Check TLS, read-only context and auditor privileges before rollout
+      if: inputs.check-auditor == 'true'
+      shell: bash
+      env:
+        SELFSERVE_SCHEMA_AUDITOR_URL: ${{ inputs.schema-auditor-url }}
+      run: |
+        node --input-type=module <<'NODE'
+        import { checkSchemaAuditor } from "./scripts/selfserve-validation-schema.mjs";
+        try {
+          await checkSchemaAuditor(process.env);
+        } catch (error) {
+          console.error(JSON.stringify(error.diagnostic ?? { code: "AUDITOR_CHECK_FAILED" }));
+          process.exitCode = 1;
         }
         NODE

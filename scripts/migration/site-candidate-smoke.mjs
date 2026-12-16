@@ -2,7 +2,7 @@
 
 import { pathToFileURL } from "node:url";
 
-export async function checkSiteCandidate({ origin, signupOrigin, fetchImpl = fetch }) {
+export async function checkSiteCandidate({ origin, signupOrigin, expectedSha, fetchImpl = fetch }) {
   const candidate = new URL(origin);
   const signup = new URL(signupOrigin);
   const paths = ["/api/health", "/", "/es", "/about", "/es/about", "/demo", "/es/demo", "/sitemap.xml", "/llms.txt"];
@@ -14,7 +14,7 @@ export async function checkSiteCandidate({ origin, signupOrigin, fetchImpl = fet
     let url = requested;
     let response;
     for (let redirects = 0; redirects <= 5; redirects += 1) {
-      response = await fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
+      response = await fetchImpl(url, { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30_000) });
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get("location");
       if (!location) throw new Error(`${path}: redirect is missing Location`);
@@ -30,6 +30,9 @@ export async function checkSiteCandidate({ origin, signupOrigin, fetchImpl = fet
     if (path === "/api/health") {
       const health = JSON.parse(text);
       if (health.status !== "ok" || health.app !== "corgtex-site") throw new Error("Wrong site health response");
+      if (expectedSha !== undefined && (!/^[a-f0-9]{40}$/.test(expectedSha) || health.gitSha !== expectedSha)) {
+        throw new Error("Site revision does not match the approved image");
+      }
     } else if (path === "/" || path === "/es") {
       const prefix = `${signup.origin}${path === "/es" ? "/es" : ""}`;
       for (const route of ["signup", "login"]) {

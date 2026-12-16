@@ -1,0 +1,168 @@
+name: Release public site
+run-name: "Public site ${{ inputs.operation }} from ${{ inputs.hosting_run_id }}/${{ inputs.hosting_run_attempt }} by ${{ github.actor }} #${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview reads the live baseline and published candidate without any production writes
+        type: choice
+        required: true
+        options: [preview, release]
+        default: preview
+      hosting_run_id:
+        description: Successful Hosting Images run on the current main commit
+        type: string
+        required: true
+      hosting_run_attempt:
+        description: Attempt that published the immutable images
+        type: string
+        required: true
+      request_id:
+        description: Optional correlation ID from the release client
+        type: string
+        required: false
+        default: ""
+      reason:
+        description: Public-safe reason for this release (8 to 256 characters)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-release
+  cancel-in-progress: false
+
+env:
+  SITE_OPERATION: ${{ inputs.operation }}
+  HOSTING_RUN_ID: ${{ inputs.hosting_run_id }}
+  HOSTING_RUN_ATTEMPT: ${{ inputs.hosting_run_attempt }}
+  RELEASE_INPUT_REASON: ${{ inputs.reason }}
+  AZURE_CORE_OUTPUT: none
+  AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no"
+
+jobs:
+  prepare:
+    name: Verify published receipt and read the live site baseline
+    if: github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: site-release-read
+    permissions: &site
+      contents: read
+      actions: read
+      packages: read
+      id-token: write
+    outputs:
+      plan: ${{ steps.preview.outputs.plan }}
+      expires: ${{ steps.preview.outputs.expires }}
+      trial: ${{ steps.preview.outputs.trial }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          package-manager-cache: false
+      - &source
+        name: Require protected main, authorized operator, exact CI and successful publishing run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/guided-site-release.mjs source
+      - &receipt
+        uses: actions/download-artifact@v4
+        with:
+          name: hosting-images-${{ inputs.hosting_run_id }}-${{ inputs.hosting_run_attempt }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.hosting_run_id }}
+          path: ${{ runner.temp }}/site-receipt
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - &azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: preview
+        env:
+          SITE_TARGET_JSON: ${{ secrets.SITE_TARGET_JSON }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/guided-site-release.mjs prepare
+      - name: Save digest-only recovery evidence before approval
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/site-plan.json
+          if-no-files-found: error
+
+  approve:
+    name: Approve site plan ${{ needs.prepare.outputs.plan }}
+    needs: prepare
+    if: inputs.operation == 'release' && needs.prepare.outputs.plan != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: site-release-approval
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *checkout
+      - *node
+      - &review
+        name: Require the actual site owner review for this run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/guided-site-release.mjs approval
+
+  execute:
+    name: Verify the plan, import, release and check the public site
+    needs: [prepare, approve]
+    if: inputs.operation == 'release' && needs.approve.result == 'success' && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: site-release-production
+    permissions: *site
+    steps:
+      - *checkout
+      - *node
+      - *review
+      - *source
+      - *receipt
+      - *azure
+      - name: Recheck the approved baseline and run the image-only site update
+        env:
+          SITE_TARGET_JSON: ${{ secrets.SITE_TARGET_JSON }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+          APPROVED_PLAN: ${{ needs.prepare.outputs.plan }}
+          PLAN_EXPIRES: ${{ needs.prepare.outputs.expires }}
+          TRIAL_SHA256: ${{ needs.prepare.outputs.trial }}
+        run: node scripts/release/guided-site-release.mjs execute
+
+  result:
+    name: Require the requested site outcome
+    needs: [prepare, approve, execute]
+    if: "!cancelled()"
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - env:
+          PREPARE: ${{ needs.prepare.result }}
+          APPROVE: ${{ needs.approve.result }}
+          EXECUTE: ${{ needs.execute.result }}
+        run: |
+          case "$SITE_OPERATION:$PREPARE:$APPROVE:$EXECUTE" in
+            preview:success:skipped:skipped|release:success:success:success) ;;
+            *) echo "::error::Site operation incomplete. Inspect evidence before any further write."; exit 1 ;;
+          esac

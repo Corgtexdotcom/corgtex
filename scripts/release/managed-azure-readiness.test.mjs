@@ -174,6 +174,62 @@ describe("read-only managed Azure readiness", () => {
     expect(requests).toHaveLength(1);
   });
 
+  describe("ineligible Selfserve primary", () => {
+    const code = "MANAGED_RELEASE_TARGET_INELIGIBLE";
+    const rejection = (status = 409) => Response.json({ error: { code, message: "private detail" } }, { status });
+    const row = {
+      id: deploymentId, url: origin, cloudProvider: "AZURE", environment: "production", deploymentKind: "REMOTE_MANAGED",
+      customerAccountId: "private-account", deploymentStatus: "ACTIVE", provisioningStatus: "active",
+      releaseLeaseOwner: "private-owner", notes: "private\n::notice::injected",
+    };
+
+    it("reads only the exact deployment after a refused preflight and keeps the block", async () => {
+      const { replies, mock, requests } = fixture();
+      replies.preflight = rejection();
+      replies.get_customer_deployment_status = { ...row, url: `${origin}/`, deploymentStatus: "DEGRADED" };
+      const result = await readiness("prepare", env, mock);
+      expect(requests.map(r => r.params)).toEqual([
+        { name: "managed_release_lease", arguments: { ...request, operation: "preflight" } },
+        { name: "get_customer_deployment_status", arguments: { deploymentId } },
+      ]);
+      expect(result).toEqual({ error: `${code} Verify this is the active managed primary host. Ops reports degraded Selfserve health. Review the last health check and the serving web and worker versions.` });
+    });
+
+    it.each([
+      [{ ...row, deploymentStatus: "SUSPENDED" }, "suspended or retired"],
+      [{ ...row, deploymentStatus: "PROVISIONING" }, "incomplete Selfserve setup"],
+      [{ ...row, provisioningStatus: "private\n::notice::injected" }, "provisioning is not active"],
+      [{ ...row, customerAccountId: null }, "customer account binding"],
+      [{ ...row, deploymentKind: "HOSTED_DEDICATED" }, "provider, environment and deployment kind"],
+      [row, "Reconcile the rejected preflight"],
+      [{ ...row, id: "other" }, "status unverified"],
+      [{ ...row, url: `${origin}/private` }, "status unverified"],
+      [{ ...row, deploymentStatus: "private" }, "status unverified"],
+      [rejection(403), "status unverified"],
+      [null, "status unverified"],
+    ])("keeps the original block and emits only fixed guidance for case %#", async (status, detail) => {
+      const { replies, mock, requests } = fixture();
+      replies.preflight = rejection();
+      replies.get_customer_deployment_status = status;
+      const result = await readiness("check", env, mock);
+      expect(result.outputs).toBeUndefined();
+      expect(result.error).toMatch(/^MANAGED_RELEASE_TARGET_INELIGIBLE /);
+      expect(result.error).toContain(detail);
+      expect(result.error).not.toMatch(/private|injected|synthetic-api-key|\n/);
+      expect(requests).toHaveLength(2);
+    });
+
+    it("skips the status lookup for other deployments and permission denials", async () => {
+      for (const [id, status] of [["123e4567-e89b-42d3-a456-426614174003", 409], [deploymentId, 403]]) {
+        const { replies, mock, requests } = fixture();
+        replies.preflight = rejection(status);
+        const result = await readiness("prepare", { ...env, RELEASE_INPUT_DEPLOYMENT_ID: id }, mock);
+        expect(result.error).toContain(status === 403 ? "CONTROL_PLANE_PERMISSION_DENIED" : code);
+        expect(requests).toHaveLength(1);
+      }
+    });
+  });
+
   it("checks retained recovery once on generic rejection and prints only the bound phase, fence and expiry", async () => {
     const { replies, mock, requests } = fixture();
     replies.preflight = Response.json({ error: { code: "PRIVATE", message: "private" } }, { status: 409 });

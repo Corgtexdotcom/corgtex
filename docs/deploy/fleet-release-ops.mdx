@@ -117,11 +117,47 @@ reviewer is available through validation before starting. A fleet review cannot
 approve the final plan. A missing credential stops the run without switching
 environments.
 
+### One operator for the app and public site
+
+Use a clean checkout of current protected main, Node 22 and an authorized
+GitHub CLI login. Wait for full CI on the exact commit. Check for existing
+deployments, reviews and retained leases before starting. One operator can
+follow both targets in order from one terminal.
+
+```sh
+npm run release:cloud -- both check
+npm run release:cloud -- both release "Publish the reviewed app and site changes"
+```
+
+Use `app` or `site` to run only that target. Replace `release` with `preview`
+to prepare evidence without switching traffic. A preview can publish images.
+Use a public-safe reason. The site settings and recovery process are in
+`infra/azure/hosting/README.md` under **Guided public site release**.
+
+The combined release checks both configurations first. It waits for a human
+to approve the exact Selfserve plan in GitHub. The operator follows deployment,
+authenticated acceptance, observation and recording. Only after a successful
+app result will it publish the site images and wait for the site's own plan
+approval. Each target has its own review, evidence and recovery procedure.
+The command prints the run links and never submits a review.
+
+If the terminal disconnects, inspect the printed run in Actions. A dispatched
+job can continue. Match the request ID, actor, attempt and commit before taking
+any further action. On failure or a changed main, stop and reconcile live state.
+If the app succeeded but the site stopped, resume only the site after reviewing
+the current commit. No automatic rollback spans the two targets.
+
 ### One-time GitHub setup
 
 Restrict the following environments to the protected main branch. Keep existing
 fleet protections in place. A repository administrator provisions credentials
 through GitHub settings. Do not copy them through runners, logs or PRs.
+After configuring the existing build, validation and approval environments,
+an administrator can run `npm run release:cloud -- both setup`. It creates
+missing empty recording and site environments, checks the main-only policies
+and uses the existing Selfserve owner for the new site review. Verify these
+settings before adding credentials. It cannot grant provider access or repair
+existing policies.
 
 - `release-images-main` needs the existing `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`
   for a missing web build. No Azure or customer credentials belong here.
@@ -134,6 +170,13 @@ through GitHub settings. Do not copy them through runners, logs or PRs.
   owner as reviewer and allow the sole owner to approve their own dispatch.
   Execution requires an actual approval on this run. Unprotected or missing
   approval environments cannot authorize a rollout.
+- `selfserve-release-record` needs only the environment secret
+  `SELFSERVE_RECORD_TOKEN`. Use an expiring fine-grained credential scoped to
+  this repository with Variables read and write. GitHub grants this permission
+  for all repository variables. The recorder restricts its requests to the two
+  existing acceptance variables. Keep this token out of build and validation.
+  The settings check confirms presence. The app release reads the existing pair
+  before review. Only the final verified write confirms write access.
 - Reuse the existing `managed-azure-release-production` connection. Both
   Selfserve workflows pin this host's registry independently of the shared
   environment defaults. The registry and serving apps use different resource
@@ -176,6 +219,22 @@ as failed checks. These timings do not measure worker availability or decide
 whether a release passes. Previews skip sampling.
 
 ### After rollout
+
+The release client requests automatic recording for the dedicated app path.
+Before the rollout it tests the auditor connection, TLS, read-only transaction
+and effective privileges. A connection timeout requires checking approved runner
+connectivity to the configured database. Keep certificate and identity checks
+enabled. The later full schema audit still must pass.
+
+After approval, the exact same plan, serving revision, validation, desktop
+and mobile Focus checks, sign-out, observation and current health must all
+pass. The recorder checks the old pair for drift, updates and verifies
+`SELFSERVE_ISOLATED_WEB_IMAGE` first, then updates and verifies
+`SELFSERVE_VALIDATION_ACCEPTED_SHA`. GitHub cannot write both atomically.
+On any failure inspect the serving pair and **both** values before continuing.
+Never change a pin just to make a check green.
+
+For manual releases without recording, follow the steps below.
 
 Confirm both roles, schema, smoke and observation. Verify the reported customer
 workflow separately with authorized access. Keep missing acceptance visible.
