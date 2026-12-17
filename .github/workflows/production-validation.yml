@@ -2,6 +2,14 @@ name: Production Validation
 
 on:
   workflow_call:
+    # Only the authenticated job selects the environment holding these values.
+    secrets:
+      SELFSERVE_VALIDATION_EMAIL:
+        required: true
+      SELFSERVE_VALIDATION_PASSWORD:
+        required: true
+      SELFSERVE_SCHEMA_AUDITOR_URL:
+        required: true
     inputs:
       use_fleet_credentials:
         required: true
@@ -20,8 +28,6 @@ on:
       client_readiness_routes:
         type: string
         required: false
-    # Authenticated jobs use their own restricted environments. Callers do not
-    # need to inherit any credentials.
     outputs:
       target:
         value: ${{ jobs.validation-context.outputs.target }}
