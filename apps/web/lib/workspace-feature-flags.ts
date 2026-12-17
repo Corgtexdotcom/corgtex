@@ -11,7 +11,7 @@ import {
 import type { NavGroup, WorkspaceNavCapability } from "@/lib/nav-config";
 
 /** Effective module access by module key, used to hide `none`-access nav items. */
-export type WorkspaceModuleAccessMap = Record<string, ModuleAccessLevel>;
+type WorkspaceModuleAccessMap = Record<string, ModuleAccessLevel>;
 
 // Derived from the Module Manifest registry (single source of truth).
 export type WorkspaceFeatureFlag = WorkspaceFeatureFlagKey;
@@ -64,7 +64,7 @@ export async function isWorkspaceFeatureEnabled(workspaceId: string, flag: Works
   return flags[flag];
 }
 
-export type WorkspaceNavCapabilityMap = Partial<Record<WorkspaceNavCapability, boolean>>;
+type WorkspaceNavCapabilityMap = Partial<Record<WorkspaceNavCapability, boolean>>;
 
 export function filterNavGroupsByWorkspaceAccess(
   navGroups: NavGroup[],

@@ -49,7 +49,6 @@ export async function calculateGovernanceScore(workspaceId: string, periodStart:
     }),
   ]);
 
-  // 1. Participation rate (0-100)
   let participationPct = 0;
   if (approvalFlows.length > 0 && totalMembers > 0) {
     const totalParticipation = approvalFlows.reduce((sum, flow) => {
@@ -58,7 +57,6 @@ export async function calculateGovernanceScore(workspaceId: string, periodStart:
     participationPct = Math.round(totalParticipation / approvalFlows.length);
   }
 
-  // 2. Decision velocity (0-100, lower hours = higher score)
   let decisionVelocityHrs = 0;
   let velocityScore = 0;
   if (approvalFlows.length > 0) {
@@ -72,20 +70,17 @@ export async function calculateGovernanceScore(workspaceId: string, periodStart:
     velocityScore = Math.max(0, Math.min(100, Math.round(100 - (decisionVelocityHrs / 168) * 100)));
   }
 
-  // 3. Policy coverage (0-100)
   let policyCoverage = 0;
   if (proposalCount > 0) {
     policyCoverage = Math.min(100, Math.round((policyCount / proposalCount) * 100));
   }
 
-  // 4. Tension resolution (0-100)
   let tensionResolutionPct = 0;
   if (tensions.length > 0) {
     const resolved = tensions.filter((t) => t.status === "RESOLVED").length;
     tensionResolutionPct = Math.round((resolved / tensions.length) * 100);
   }
 
-  // 5. Constitution freshness (0-100)
   let constitutionFreshness = 0;
   if (latestConstitution) {
     const daysSinceUpdate = (periodEnd.getTime() - latestConstitution.createdAt.getTime()) / (1000 * 60 * 60 * 24);
@@ -93,7 +88,6 @@ export async function calculateGovernanceScore(workspaceId: string, periodStart:
     constitutionFreshness = Math.max(0, Math.min(100, Math.round(100 - (daysSinceUpdate / 180) * 100)));
   }
 
-  // Overall score: weighted average
   const overallScore = Math.round(
     participationPct * 0.25 +
     velocityScore * 0.20 +
@@ -130,7 +124,6 @@ export async function recordGovernanceScore(workspaceId: string, periodStart: Da
     },
   });
 
-  // Calculate and update individual member impact footprints automatically
   await refreshImpactFootprints(workspaceId, periodStart, periodEnd).catch(err => {
     console.error("Failed to refresh impact footprints during governance scoring", err);
   });

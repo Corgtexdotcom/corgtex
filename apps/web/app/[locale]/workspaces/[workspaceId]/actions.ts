@@ -13,4 +13,3 @@ export {
 } from "./proposals/actions";
 export * from "./leads/actions";
 export * from "./governance/actions";
-// Note: runtime and webhooks were mapped to governance and settings respectively by our script.

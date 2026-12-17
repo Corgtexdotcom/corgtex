@@ -3,7 +3,7 @@ import { captureReadableDigestInputs, DigestReadRelease, invariant } from "@corg
 type ReadableArguments = Parameters<DigestReadRelease["capture"]>;
 export const READABLE_ARTIFACT_PAGE_SIZE = 100;
 export const READABLE_ARTIFACT_SCAN_LIMIT = 200;
-export type ReadableArtifactWindow = { count: number; complete: boolean; nextCursor: string | null };
+type ReadableArtifactWindow = { count: number; complete: boolean; nextCursor: string | null };
 
 type ReadReleaseOptions = {
   actor: DigestReadRelease["actor"];

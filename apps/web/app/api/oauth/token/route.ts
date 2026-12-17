@@ -26,7 +26,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Sometimes credentials come in via Basic auth header
     let clientId = bodyData.client_id;
     let clientSecret = bodyData.client_secret;
 
@@ -51,7 +50,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "invalid_client", error_description: "Missing client credentials" }, { status: 401 });
     }
 
-    // Authorization Code Exchange
     if (grantType === "authorization_code") {
       const code = bodyData.code;
       const redirectUri = bodyData.redirect_uri;
@@ -102,7 +100,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Refresh Token Grant
     else if (grantType === "refresh_token") {
       const refreshToken = bodyData.refresh_token;
 

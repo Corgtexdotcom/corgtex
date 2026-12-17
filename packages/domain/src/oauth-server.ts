@@ -367,9 +367,6 @@ export async function resolveOAuthAccessToken(tokenString: string) {
     return null;
   }
 
-  // Convert to an AppActor so we can reuse our existing permission logic.
-  // We represent them as a user since they are authenticating on behalf of a user.
-  // But we could add scopes or oauth properties if needed.
   const user = await prisma.user.findUnique({
     where: { id: token.userId },
   });

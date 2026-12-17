@@ -21,7 +21,7 @@ import { capturePermissionEpochs, isArtifactPermissionEpochProofCurrent,
   parsePermissionEpochProof } from "./source-permission-epochs";
 import { isArtifactInputPermissionEpochCoverageComplete } from "./source-permission-coverage";
 
-export type ActionCompletionResult = Readonly<{ id: string; status: "COMPLETED" }>;
+type ActionCompletionResult = Readonly<{ id: string; status: "COMPLETED" }>;
 export const ACTION_COMPLETION_PUBLIC_NOTE = "ACTION_COMPLETION_PUBLIC_NOTE";
 const resultReceipts = new WeakMap<object, ConversationInputReceipt>();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
