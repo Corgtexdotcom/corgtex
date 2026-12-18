@@ -70,7 +70,7 @@ it("requires a fresh authorized main run, exact CI, published receipt, source, a
   expect(verifyReceipt(env, receipt)).toEqual(receipt);
   for (const key of Object.keys(env).filter(key => !["SITE_TARGET_JSON", "AZURE_SUBSCRIPTION_ID", "GITHUB_TOKEN",
     "TRIAL_SHA256", "PLAN_EXPIRES"].includes(key))) {
-    expect(() => trustedDispatch({ ...env, [key]: "bad" })).toThrow();
+    await expect(trustedDispatch({ ...env, [key]: "bad" }, github)).rejects.toThrow();
   }
   for (const override of [{ head_sha: "c".repeat(40) }, { run_attempt: 2 }, { path: "other" }, { head_branch: "old" },
     { conclusion: "failure" }, { head_repository: {} }, { triggering_actor: { login: "outsider" } }]) {
@@ -79,6 +79,23 @@ it("requires a fresh authorized main run, exact CI, published receipt, source, a
   await expect(verifySource(env, path => path.startsWith("actions/workflows/") ? { workflow_runs: [] } : github(path))).rejects.toThrow();
   expect(() => verifyReceipt(env, { ...receipt, sourceCommit: "c".repeat(40) })).toThrow();
   expect(() => verifyReceipt({ ...env, HOSTING_RUN_ID: "42" }, receipt)).toThrow();
+});
+
+it("checks the site operator and both publication actors independently of the owner review", async () => {
+  const admin = { login: "release-admin", id: 71 };
+  const operator = { ...env, GITHUB_ACTOR: admin.login, GITHUB_ACTOR_ID: "71" };
+  const read = (overrides = {}) => path => {
+    if (path === "actions/runs/12") return { ...source, actor: admin, triggering_actor: admin, ...overrides };
+    if (path === "collaborators/release-admin/permission") return { user: admin, permission: "admin" };
+    return github(path);
+  };
+  await verifySource(operator, read());
+  await verifyApproval(operator, read());
+  for (const field of ["actor", "triggering_actor"]) {
+    await expect(verifySource(operator, read({ [field]: { ...admin, id: 72 } }))).rejects.toThrow(/Hosting Images/);
+  }
+  await expect(verifyApproval(operator, path => path.endsWith("/approvals")
+    ? [{ ...authorized, user: admin }] : read()(path))).rejects.toThrow(/owner approval/);
 });
 
 it("requires an authenticated site review on this run even if GitHub created an empty environment", async () => {

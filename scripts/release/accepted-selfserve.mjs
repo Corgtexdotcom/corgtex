@@ -15,7 +15,7 @@ function requireProof(ok, code) {
 }
 
 export async function recordSelfserve(mode, env, { fetchImpl = fetch, health = scheduledHealth } = {}) {
-  trustedRun(env);
+  await trustedRun(env);
   requireProof(mode === "check" || mode === "record", "INVALID_MODE");
   requireProof(env.RECORD_TOKEN?.trim(), "TOKEN_MISSING");
   requireProof(env.CREDENTIAL_SOURCE === "dedicated" && env.OPERATION === "release"

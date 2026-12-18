@@ -17,10 +17,24 @@ const env = {
 };
 
 describe("guided main-only release", () => {
-  it("rejects every untrusted source, different target, or replay", () => {
-    expect(() => trustedRun(env)).not.toThrow();
+  it("rejects every untrusted source, different target, or replay", async () => {
+    await expect(trustedRun(env)).resolves.toBeUndefined();
     for (const key of Object.keys(env).filter(key => key !== "GITHUB_RUN_ID")) {
-      expect(() => trustedRun({ ...env, [key]: "other" })).toThrow();
+      await expect(trustedRun({ ...env, [key]: "other" })).rejects.toThrow();
+    }
+  });
+
+  it("accepts repository administrators as operators while retaining owner review", async () => {
+    const user = { login: "release-admin", id: 71 };
+    const actor = { ...env, GITHUB_ACTOR: user.login, GITHUB_ACTOR_ID: "71" };
+    await trustedRun(actor, async () => ({ permission: "admin", user }));
+    await expect(trustedRun(actor, async () => ({ permission: "maintain", user }))).rejects.toThrow();
+    await expect(approved(actor, async () => [{ state: "approved", user,
+      environments: [{ name: "selfserve-release-approval" }] }])).rejects.toThrow(/Missing owner/);
+    const { jobs } = read("guided-release");
+    for (const job of ["source", "record-check", "preview", "approve", "execute", "record"]) {
+      const step = jobs[job].steps.find(item => /(?:guided-release|accepted-selfserve)\.mjs /.test(item.run));
+      expect(step.env.GITHUB_TOKEN).toBe("${{ github.token }}");
     }
   });
 

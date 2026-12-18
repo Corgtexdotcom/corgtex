@@ -7,10 +7,10 @@ import { isDeepStrictEqual } from "node:util";
 import { azureCommand, inspectApp, releaseSite, validateTarget } from "../azure-site-image-release.mjs";
 import { buildHostingImageReceipt } from "../migration/hosting-image-receipt.mjs";
 import { checkSiteCandidate } from "../migration/site-candidate-smoke.mjs";
+import { isReleaseOperator, isReleaseOwner, isWorkflowOperator, readReleaseEvidence } from "./release-operator.mjs";
 import { fullCiRun } from "./guided-release.mjs";
 
 const repository = "Corgtexdotcom/corgtex";
-const operators = new Set(["puncar-dev", "beepto-codex", "Corgtex-builder"]);
 const hash = value => createHash("sha256").update(value).digest("hex");
 const sha256 = /^[a-f0-9]{64}$/;
 const lifetime = 60 * 60 * 1000;
@@ -20,11 +20,11 @@ function check(condition, message) {
   if (!condition) throw new Stop(message);
 }
 
-export function trustedDispatch(env) {
+export async function trustedDispatch(env, read) {
   check(env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "workflow_dispatch"
     && env.GITHUB_WORKFLOW_REF === repository + "/.github/workflows/guided-site-release.yml@refs/heads/main"
     && env.GITHUB_REF === "refs/heads/main" && env.GITHUB_REF_PROTECTED === "true"
-    && env.GITHUB_RUN_ATTEMPT === "1" && operators.has(env.GITHUB_ACTOR)
+    && env.GITHUB_RUN_ATTEMPT === "1"
     && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) && /^[1-9]\d{0,19}$/.test(env.GITHUB_RUN_ID),
   "Start a fresh site dispatch from protected main with an authorized operator.");
   check(["preview", "release"].includes(env.SITE_OPERATION)
@@ -32,6 +32,7 @@ export function trustedDispatch(env) {
   "Invalid operation or Hosting Images run identity.");
   const reason = env.RELEASE_INPUT_REASON ?? "";
   check(reason.trim().length >= 8 && reason.length <= 256 && !/[\r\n]/.test(reason), "Invalid release reason.");
+  check(await isWorkflowOperator(env, read), "Use a release owner or a current repository administrator.");
 }
 
 async function requireHead(env, read) {
@@ -40,15 +41,15 @@ async function requireHead(env, read) {
 }
 
 export async function verifySource(env, read) {
-  trustedDispatch(env);
+  await trustedDispatch(env, read);
   await requireHead(env, read);
   const run = await read("actions/runs/" + env.HOSTING_RUN_ID);
   check(run.path === ".github/workflows/hosting-images.yml" && run.event === "workflow_dispatch"
-    && operators.has(run.actor?.login) && operators.has(run.triggering_actor?.login)
     && run.head_repository?.full_name === repository && run.head_branch === "main"
     && run.head_sha === env.GITHUB_SHA && String(run.id) === env.HOSTING_RUN_ID
     && String(run.run_attempt) === env.HOSTING_RUN_ATTEMPT
-    && run.status === "completed" && run.conclusion === "success",
+    && run.status === "completed" && run.conclusion === "success"
+    && await isReleaseOperator(run.actor, read) && await isReleaseOperator(run.triggering_actor, read),
   "Use the successful Hosting Images attempt for the exact main commit.");
   check(await fullCiRun(env.GITHUB_SHA, read), "Complete full CI on this main commit before a site release.");
 }
@@ -62,11 +63,11 @@ export function verifyReceipt(env, receipt) {
 }
 
 export async function verifyApproval(env, read) {
-  trustedDispatch(env);
+  await trustedDispatch(env, read);
   check(env.SITE_OPERATION === "release", "Preview cannot execute.");
   const reviews = await read("actions/runs/" + env.GITHUB_RUN_ID + "/approvals");
   const siteReviews = reviews.filter(review => review.environments?.some(entry => entry.name === "site-release-approval"));
-  check(siteReviews.length === 1 && siteReviews[0].state === "approved" && operators.has(siteReviews[0].user?.login),
+  check(siteReviews.length === 1 && siteReviews[0].state === "approved" && isReleaseOwner(siteReviews[0].user?.login),
   "Missing protected site owner approval for this run.");
 }
 
@@ -241,21 +242,14 @@ async function main(mode, env) {
     writeFileSync(join(out, "intent.json"), JSON.stringify(intent), { mode: 0o600, flag: "wx" });
     return;
   }
-  trustedDispatch(env);
-  const read = async path => {
-    const response = await fetch("https://api.github.com/repos/" + repository + "/" + path, {
-      headers: { Authorization: "Bearer " + env.GITHUB_TOKEN, Accept: "application/vnd.github+json" },
-      redirect: "error", signal: AbortSignal.timeout(20000),
-    });
-    check(response.ok, "Cannot verify GitHub release evidence.");
-    return response.json();
-  };
+  const read = path => readReleaseEvidence(path, env.GITHUB_TOKEN);
   if (mode === "source") return verifySource(env, read);
   if (mode === "approval") return verifyApproval(env, read);
   const receipt = verifyReceipt(env, JSON.parse(readFileSync(join(env.RUNNER_TEMP, "site-receipt", "receipt.json"), "utf8")));
   const record = text => appendFileSync(env.GITHUB_STEP_SUMMARY, text + "\n\n");
   if (mode === "execute") return executeSite(env, receipt, { read, az: azureCommand, record });
   check(mode === "prepare", "Unknown site release mode.");
+  await trustedDispatch(env, read);
   const baseline = await readBaseline(env, azureCommand);
   const trial = trialDigest(receipt, env.RUNNER_TEMP);
   const expires = Date.now() + lifetime;
