@@ -23,8 +23,7 @@ jobs:
   source:
     if: >-
       github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == '1' &&
-      (github.actor == 'puncar-dev' || github.actor == 'beepto-codex' || github.actor == 'Corgtex-builder')
+      github.ref_protected && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -35,6 +34,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+      - name: Verify release operator
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/release-operator.mjs
 
   build:
     needs: source

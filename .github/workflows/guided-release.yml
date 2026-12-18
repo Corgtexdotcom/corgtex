@@ -192,6 +192,7 @@ jobs:
           BASELINE: ${{ needs.readiness.outputs.baseline_sha }}
           BASELINE_DIGEST: ${{ needs.images.outputs.baseline_web_digest }}
           WEB_DIGEST: ${{ needs.images.outputs.web_digest }}
+          GITHUB_TOKEN: ${{ github.token }}
           RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
         run: node scripts/release/accepted-selfserve.mjs check
 
@@ -256,6 +257,7 @@ jobs:
           CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
           RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}
+          GITHUB_TOKEN: ${{ github.token }}
           PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
           INVENTORY_REF: ${{ steps.inventory.outputs.ref }}
           INVENTORY_HASH: ${{ steps.inventory.outputs.sha256 }}
@@ -314,6 +316,7 @@ jobs:
           GHCR_IMPORT_TOKEN: ${{ secrets.GHCR_IMPORT_TOKEN || github.token }}
           RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
           READINESS: ${{ toJSON(needs.readiness.outputs) }}
+          GITHUB_TOKEN: ${{ github.token }}
           PROVEN_IMAGES: ${{ toJSON(needs.images.outputs) }}
           INVENTORY_REF: ${{ needs.preview.outputs.ref }}
           INVENTORY_HASH: ${{ needs.preview.outputs.hash }}
@@ -366,6 +369,7 @@ jobs:
           BASELINE: ${{ needs.readiness.outputs.baseline_sha }}
           BASELINE_DIGEST: ${{ needs.images.outputs.baseline_web_digest }}
           WEB_DIGEST: ${{ needs.images.outputs.web_digest }}
+          GITHUB_TOKEN: ${{ github.token }}
           RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
           APPROVAL: ${{ needs.approve.result }}
           APPROVED_PLAN: ${{ needs.preview.outputs.plan }}

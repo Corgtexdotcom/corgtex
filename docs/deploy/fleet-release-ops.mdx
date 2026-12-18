@@ -119,8 +119,14 @@ environments.
 
 ### One operator for the app and public site
 
-Use a clean checkout of current protected main, Node 22 and an authorized
-GitHub CLI login. Wait for full CI on the exact commit. Check for existing
+Use a clean checkout of current protected main, Node 22 and a GitHub CLI
+login with Actions write access. The existing release owners and current
+repository administrators can run checks, previews and guided releases.
+GitHub verifies each additional administrator by account ID and repository
+permission. A failed lookup stops the release. Only the existing owners can
+run environment setup or approve plans, subject to GitHub's reviewer rules.
+
+Wait for full CI on the exact commit. Check for existing
 deployments, reviews and retained leases before starting. One operator can
 follow both targets in order from one terminal.
 

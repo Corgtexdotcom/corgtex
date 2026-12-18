@@ -1,3 +1,4 @@
+import { isReleaseOwner, isWorkflowOperator, readReleaseEvidence as github } from "./release-operator.mjs";
 import { timeSelfserveUpdate } from "./selfserve-timing.mjs";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -8,7 +9,6 @@ import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs
 
 const repository = "Corgtexdotcom/corgtex";
 const approvalEnvironment = "selfserve-release-approval";
-const operators = new Set(["puncar-dev", "beepto-codex", "Corgtex-builder"]);
 const sha = /^[a-f0-9]{40}$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 class Stop extends Error {}
@@ -21,26 +21,18 @@ function opsSummary({ ops }) {
   return ` Ops rejected ${ops.operation} (${status}${ops.code}).`;
 }
 
-export function trustedRun(env) {
+export async function trustedRun(env, read = github) {
   requireFact(env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "workflow_dispatch"
     && env.GITHUB_WORKFLOW_REF === repository + "/.github/workflows/guided-release.yml@refs/heads/main"
     && env.GITHUB_REF === "refs/heads/main" && env.GITHUB_REF_PROTECTED === "true"
-    && env.GITHUB_RUN_ATTEMPT === "1" && operators.has(env.GITHUB_ACTOR)
+    && env.GITHUB_RUN_ATTEMPT === "1"
     && sha.test(env.GITHUB_SHA) && env.RELEASE_INPUT_DEPLOYMENT_ID === SELFSERVE_RELEASE_HOST_ID
     && env.RELEASE_INPUT_RELEASE_SHA === env.GITHUB_SHA && env.RELEASE_INPUT_WORKLOAD_CLASS === "ACTIVE_CLIENT_PRIMARY",
-  "Start a fresh Selfserve run on protected main with an authorized owner. Do not rerun a previous plan.");
+  "Start a fresh Selfserve run on protected main with an authorized operator. Do not rerun a previous plan.");
   const reason = env.RELEASE_INPUT_REASON ?? "";
   requireFact(reason.trim().length >= 8 && reason.length <= 256 && !/[\r\n]/.test(reason),
     "Give a short public-safe reason of 8–256 characters.");
-}
-
-async function github(path) {
-  const response = await fetch("https://api.github.com/repos/" + repository + "/" + path, {
-    headers: { Authorization: "Bearer " + process.env.GITHUB_TOKEN, Accept: "application/vnd.github+json" },
-    redirect: "error", signal: AbortSignal.timeout(20000),
-  });
-  requireFact(response.ok, "Unable to verify GitHub Actions evidence. Check Actions read permission and the run history.");
-  return response.json();
+  requireFact(await isWorkflowOperator(env, read), "Use a release owner or a current repository administrator.");
 }
 
 // Only exact full-suite results from this repository qualify. A docs route
@@ -60,7 +52,7 @@ export async function approved(env, read = github) {
   // A missing environment is created without protection by GitHub. A successful
   // environment job alone is therefore insufficient evidence of approval.
   const reviews = await read("actions/runs/" + env.GITHUB_RUN_ID + "/approvals");
-  requireFact(reviews.some(r => r.state === "approved" && operators.has(r.user?.login)
+  requireFact(reviews.some(r => r.state === "approved" && isReleaseOwner(r.user?.login)
     && r.environments?.some(e => e.name === approvalEnvironment)),
   "Missing owner approval for this run. Configure required reviewers on selfserve-release-approval.");
 }
@@ -117,7 +109,7 @@ export async function guidedTransaction(env, execute, deps, now = Date.now) {
 }
 
 async function main(mode, env) {
-  trustedRun(env);
+  await trustedRun(env);
   const output = (name, value) => appendFileSync(env.GITHUB_OUTPUT, name + "=" + value + "\n");
   const summary = value => appendFileSync(env.GITHUB_STEP_SUMMARY, value + "\n");
   if (mode === "ci") {
