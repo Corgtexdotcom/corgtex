@@ -2,7 +2,7 @@ export * from "./agent-operation-capabilities";
 export * from "./agent-operation-authorization";
 export * from "./actions";
 export { requireFocusMember, readActionFocus, requireFocusedActionForWrite, completeFocusStep, focusDiscussion, requireFocusDiscussion, setActionFocus } from "./action-focus";
-export { readWorld, commandWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest, type WorldTask, type WorldSnapshot } from "./world";
+export { readWorld, readWorldMap, commandWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest, type WorldTask, type WorldSnapshot } from "./world";
 export { canOpenWorld } from "./world-directory";
 export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";
 export * from "./commitments";

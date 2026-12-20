@@ -37,7 +37,7 @@ export function count(n: number, unit: string) {
   return n + " " + unit + (n === 1 ? "" : "s");
 }
 
-export function makeIndex(data: Data) {
+export function makeIndex(data: Data, mapOnly = false) {
   const pending = new Set(data.inbox.items.filter(i => i.status === "pending").map(i => personId(i, data)));
   const byCircle = new Map<string, Map<string, Entry>>();
   const roles = new Map<string, Data["roles"]>();
@@ -75,7 +75,7 @@ export function makeIndex(data: Data) {
   });
   const circles: Entry[] = data.circles.map(c => {
     const here = [...(byCircle.get(c.id)?.values() ?? [])];
-    return { kind: "circle", id: c.id, name: c.name, detail: count(here.filter(a => a.kind === "task").length, "task"),
+    return { kind: "circle", id: c.id, name: c.name, detail: mapOnly ? "Team" : count(here.filter(a => a.kind === "task").length, "task"),
       question: here.some(a => a.question), handoff: here.some(a => a.handoff) };
   });
   if (byCircle.has("") || !circles.length) {

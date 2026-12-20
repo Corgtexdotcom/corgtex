@@ -46,6 +46,21 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
 
 export type WorldSnapshot = Awaited<ReturnType<typeof readWorld>>;
 
+// Release the navigable map before walking all the workspace's member,
+// assignment and action proofs. No guessed counts or cached user data.
+export async function readWorldMap(actor: AppActor, workspaceId: string): Promise<WorldSnapshot> {
+  const access = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  const directory = await readWorldDirectory(actor, workspaceId, "circles");
+  const operations = await readWorldOperations(actor, workspaceId, directory.circles.map(c => c.id));
+  invariant(directory.viewer.id === access.memberId && isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
+    409, "SOURCE_CHANGED", "Membership changed.");
+  return {
+    ...directory, ...operations, agents: [], canManageAgents: false,
+    inbox: { items: [], nextBefore: null, peerId: null },
+  };
+}
+
 const updateQuery = query.extend({ part: z.enum(["agents", "operations", "inbox"]) });
 
 // Polling a run or moving a shipment must not scan every member and task.

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, createActionChecklistItem } from "./actions";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
-import { commandWorld, readWorld, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
+import { commandWorld, readWorld, readWorldMap, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
 
 beforeEach(() => {
   vi.stubEnv("CORGTEX_WORLD", "1");
@@ -24,10 +24,14 @@ describe("workspace world transport", () => {
     expect(reply).toMatchObject({ id: (await worldInboxSignal(partner.actor, workspaceId)).event });
     const inbox = await readWorldUpdate(partner.actor, workspaceId, { part: "inbox" });
     expect(inbox.changes.inbox).toEqual((await readWorld(partner.actor, workspaceId)).inbox);
+    const map = await readWorldMap(partner.actor, workspaceId);
+    expect(map).toMatchObject({ viewer: { id: partner.memberId }, people: [], roles: [], actions: [], agents: [], inbox: { items: [] } });
+    expect(JSON.stringify(map)).not.toContain(command.body);
     expect(inbox.changes).not.toHaveProperty("people");
     await expect(readWorldUpdate(partner.actor, workspaceId, { part: "agents", circleIds: ["other"] }))
       .rejects.toMatchObject({ status: 400 });
     vi.stubEnv("CORGTEX_WORLD", "0");
+    await expect(readWorldMap(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
     await expect(readWorld(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
     await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command }))
       .rejects.toMatchObject({ status: 404 });
@@ -42,6 +46,8 @@ describe("workspace world transport", () => {
     const params = { workspaceId, actionId: action.id };
     await createActionChecklistItem(owner.actor, { ...params, title: "Inspect crate" });
     const snapshot = await readWorld(owner.actor, workspaceId);
+    const map = await readWorldMap(owner.actor, workspaceId);
+    expect(map).toMatchObject({ circles: snapshot.circles, flows: snapshot.flows, batches: snapshot.batches, actions: [] });
     for (const part of ["agents", "operations"]) {
       const update = await readWorldUpdate(owner.actor, workspaceId, { part });
       expect(snapshot).toMatchObject(update.changes);

@@ -18,6 +18,18 @@ function organization(): Data {
 }
 
 describe("shared world navigation", () => {
+  it("keeps the selected room while its directory loads without displaying a false task count", () => {
+    const data = organization();
+    const map = { ...data, people: [], roles: [], actions: [] };
+    const focus = { kind: "circle", id: "c9" };
+    const initial = makeIndex(map, true);
+    expect(initial.byKey.get(entryKey(focus))?.detail).toBe("Team");
+    expect(locate(map, initial, focus)).toMatchObject({ kind: "room", id: "c9", entries: [] });
+    const ready = makeIndex(data);
+    expect(ready.byKey.get(entryKey(focus))?.detail).toBe("50 tasks");
+    expect(locate(data, ready, focus)).toMatchObject({ kind: "room", id: "c9" });
+  });
+
   it("keeps the whole directory searchable but renders only a small page of seats", () => {
     const data = organization();
     const index = makeIndex(data);

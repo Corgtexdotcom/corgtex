@@ -675,6 +675,10 @@ export const AGENT_REST_ROUTE_CAPABILITIES = {
   "/api/workspaces/[workspaceId]/workflow-jobs": {
     GET: { operation: "list_runtime_jobs" },
   },
+  "/api/workspaces/[workspaceId]/world": {
+    GET: { operation: null },
+    POST: { operation: null },
+  },
   "/api/workspaces": {
     GET: { operation: null },
     POST: { operation: null },

@@ -70,6 +70,7 @@ describe("tenant purge derived selector registry", () => {
     expect(() => assertTenantPurgeDerivedSelectorRegistry(schemaModels)).not.toThrow();
     expect([...new Set(TENANT_PURGE_DERIVED_SELECTORS.filter((selector) => selector.kind === "RELATION_PATH" && TENANT_PURGE_INDIRECT_MODELS.includes(selector.model as never)).map((selector) => selector.model))].sort()).toEqual([...TENANT_PURGE_INDIRECT_MODELS].sort());
     const expectedIndirect = {
+      WorldBatch: ["flow.workspace"],
       AdviceRequestRecipient: ["member.workspace", "request.workspace"], AgentStep: ["agentRun.workspace"], AgentToolCall: ["agentRun.workspace"], ApprovalDecision: ["flow.workspace", "member.workspace"], BrainArticleVersion: ["article.workspace"],
       BrainDiscussionComment: ["authorMember.workspace", "thread.article.workspace", "thread.authorMember.workspace"], BrainDiscussionThread: ["article.workspace", "authorMember.workspace"], BuildArtifactAsset: ["artifact.workspace"],
       CircleAgentAssignment: ["agentIdentity.workspace", "circle.workspace", "role.circle.workspace"], ContextMapLayoutItem: ["mapView.workspace", "object.workspace"], ConversationTurn: ["agentRun.workspace", "conversation.workspace", "promptInput.workspace"], CrmConversationMessage: ["conversation.workspace"],
@@ -109,17 +110,19 @@ describe("tenant purge derived selector registry", () => {
   it("composes all exceptional unions without confusing CRM or target modes", () => {
     const scalarTokens = TENANT_PURGE_DERIVED_SELECTORS.flatMap((selector) => selector.kind === "DIRECT_SCALAR" ? [`${selector.model}.${selector.path[0]}:${selector.target}:${selector.modes.length === 2 ? "B" : selector.modes[0] === "ACCOUNT_WORKSPACE" ? "A" : "T"}`] : []).sort();
     expect(scalarTokens).toEqual([
+      "WorldBatch.workspaceId:WORKSPACE:B",
       "EmailDelivery.workspaceId:WORKSPACE:B", "FinanceImportCandidate.workspaceId:WORKSPACE:B", "FinanceReportFact.workspaceId:WORKSPACE:B", "OAuthAccessToken.workspaceId:WORKSPACE:B", "OAuthAuthorizationCode.workspaceId:WORKSPACE:B", "ProcurementIdempotencyKey.workspaceId:WORKSPACE:B",
       "SelfServeEmailCapture.procurementTrialId:TRIAL:T", "SelfServeEmailCapture.workspaceId:WORKSPACE:B", "SelfServeSmokeRun.deploymentId:DEPLOYMENT:B", "SelfServeSmokeRun.procurementTrialId:TRIAL:T", "SelfServeSmokeRun.workspaceId:WORKSPACE:B",
       "SelfServeSupportSession.deploymentId:DEPLOYMENT:B", "SelfServeSupportSession.workspaceId:WORKSPACE:B", "SupportOperation.workspaceId:WORKSPACE:B", "TenantPurgeRun.targetAccountId:ACCOUNT:A", "TenantPurgeRun.targetDeploymentId:DEPLOYMENT:B", "TenantPurgeRun.targetTrialId:TRIAL:T", "TenantPurgeRun.targetWorkspaceId:WORKSPACE:B",
     ].sort());
     const expected: Record<string, readonly string[]> = {
+      WorldBatch: ["flow.workspace", "workspaceId"],
       AppRelease: ["installations.workspace", "runtime.customerDeployment"], AppRuntime: ["customerDeploymentId", "installations.workspace"], ClientMigrationIdMap: ["migrationRun.customerAccount", "migrationRun.destinationDeployment", "migrationRun.sourceDeployment"], ClientMigrationRun: ["customerAccountId", "destinationDeploymentId", "sourceDeploymentId"],
       CrmProspectWorkspace: ["crmWorkspaceId", "targetWorkspaceId"], CustomerDeploymentAccess: ["deploymentId"], CustomerDeploymentEvent: ["deploymentId"], CustomerEntitlement: ["customerAccountId", "deploymentId"], CustomerReleaseTarget: ["customerAccountId", "deploymentId"],
       FleetHealthSnapshot: ["customerAccountId", "deploymentId"], MeetingRecorderSmokeRun: ["deploymentId", "workspaceId"], ProcurementIdempotencyKey: ["setupSessionId>ProcurementSetupSession.id>workspaceId", "workspaceId"],
       ProviderCutover: ["customerAccountId", "destinationDeploymentId", "sourceDeploymentId"], SelfServeEmailCapture: ["procurementTrialId", "workspaceId"], SelfServeSmokeRun: ["deploymentId", "procurementTrialId", "workspaceId"], SelfServeSupportSession: ["deploymentId", "workspaceId"], SupportOperation: ["deploymentId", "workspaceId"],
     };
-    expect(Object.keys(expected)).toHaveLength(17);
+    expect(Object.keys(expected)).toHaveLength(18);
     for (const [model, tokens] of Object.entries(expected)) expect([...new Set(effectiveTargets(model as Prisma.ModelName).map((entry) => entry.token))].sort()).toEqual(tokens);
     expect(effectiveTargets("CrmProspectWorkspace").some((entry) => entry.token === "accountId")).toBe(false);
     for (const selector of TENANT_PURGE_DERIVED_SELECTORS.filter((entry) => entry.kind !== "NO_SELECTOR_PRESERVE")) {

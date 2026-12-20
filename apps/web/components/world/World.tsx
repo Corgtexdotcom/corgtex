@@ -7,19 +7,20 @@ import { entryKey, home, locate, lotsAt, makeIndex, matches, sceneAt, type Data,
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
-type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string };
+type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; mapOnly?: boolean };
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean };
 
-export function World({ initial, api, base, focusEnabled, actionId }: Props) {
+export function World({ initial, api, base, focusEnabled, actionId, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
+  const [opening, setOpening] = useState(mapOnly);
   const [path, setPath] = useState<Focus[]>(actionId ? [home, { kind: "task", id: actionId }] : [home]);
   const [flat, setFlat] = useState(false);
   const [term, setTerm] = useState("");
   const [busy, setBusy] = useState(false);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(mapOnly);
   const [denied, setDenied] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [pages, setPages] = useState<Pages>(first);
@@ -34,7 +35,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
   const me = initial.viewer.id;
   const focus = path[path.length - 1];
   const previous = path.at(-2);
-  const index = useMemo(() => makeIndex(data), [data]);
+  const index = useMemo(() => makeIndex(data, opening), [data, opening]);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
   const pageSize = place.kind === "campus" ? 7 : place.kind === "room" ? 6 : 8;
   const total = Math.max(1, Math.ceil(place.entries.length / pageSize));
@@ -54,7 +55,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
-      if ([401, 403].includes(response.status)) { setDenied(true); return false; }
+      if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
       const fresh: Data | { memberId: string; workspaceId: string; changes: Partial<Data> } = await response.json();
       if (control.signal.aborted) return false;
@@ -65,13 +66,16 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
         return false;
       }
       const patch = partial ? fresh.changes : fresh;
-      if (!partial) fullRead.current = Date.now();
+      if (!partial) {
+        fullRead.current = Date.now();
+        setOpening(false);
+      }
       if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
       setData(previous => ({ ...previous, ...patch }));
       setPages(next);
       return true;
     } catch {
-      if (!control.signal.aborted) setNotice({ error: true, text: "Couldn’t refresh. Your view may be out of date." });
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, text: "Couldn’t refresh. Your view may be out of date." });
       return false;
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
@@ -79,9 +83,10 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
   }, [api, me, initial.workspace.id]);
 
   useEffect(() => {
-    fullRead.current = Date.now();
+    if (mapOnly) void refresh(first);
+    else fullRead.current = Date.now();
     return () => request.current?.abort();
-  }, []);
+  }, [mapOnly, refresh]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -89,7 +94,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
   }, [notice]);
 
   useEffect(() => {
-    if (denied || pages.before) return;
+    if (opening || denied || pages.before) return;
     let stopped = false;
     let last = Date.now();
     let checking = false;
@@ -118,7 +123,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
     const timer = setInterval(check, focus.kind === "person" || watchAgent ? 4000 : 12000);
     document.addEventListener("visibilitychange", check);
     return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
-  }, [api, me, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+  }, [api, me, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
 
   function navigate(nextPath: Focus[]) {
     if (sending.current) return;
@@ -203,7 +208,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
         <Inbox size={19} />{openOffer && <span className={s.dot} />}</button>
       <button className={s.icon} title="My work" aria-label="My work" onClick={() => go("home")}>
         <SquareCheckBig size={18} /><span className={s.brief}>My work</span></button>
-      <span className={s.avatar} title={data.viewer.name}>{data.viewer.name.split(" ").slice(0, 2).map(part => part[0]).join("")}</span>
+      {!opening && <span className={s.avatar} title={data.viewer.name}>{data.viewer.name.split(" ").slice(0, 2).map(part => part[0]).join("")}</span>}
     </header>
     <div className={s.content}>
       <div className={s.map}>
@@ -220,7 +225,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
         {isList ?
           <div className={s.flat} key={place.id + q}>
             <Rows entries={q ? results : place.entries} focus={selection} go={go} size={30}
-              empty={<p>{q ? "No matches on this page." : "This space is empty."}</p>} />
+              empty={<p>{opening ? "Waiting for the directory…" : q ? "No matches on this page." : "This space is empty."}</p>} />
           </div>
           : <View scene={sceneAt(data, place, entries)} entries={entries} lots={lotsAt(data, place)} go={go} focus={selection}
             page={current} pages={total} setPage={setPage}
@@ -228,18 +233,27 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
       </div>
       <aside className={s.panel} ref={panel} aria-label="Work details" aria-busy={busy || reading}>
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
-        <Inspector api={api} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
-          offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
-            ? previous.id : undefined}
-          history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
-          older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
-        <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
-          go("home"); void refresh({ ...first, flowPage });
-        }} />
-        <Pager label="Batches" page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
-          if (place.kind === "factory") go("flow", place.id);
-          void refresh({ ...pages, batchPage });
-        }} />
+        {opening ? <div className={s.stack}>
+          <h2>{place.name}</h2>
+          {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
+            <p role="alert">The directory couldn’t load.</p>
+            <button className={s.primary} onClick={() => refresh(first)}>Try again</button>
+          </>}
+          {base && <a href={base + "/actions"}>Open Actions</a>}
+        </div> : <>
+          <Inspector api={api} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+            offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
+              ? previous.id : undefined}
+            history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
+            older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
+          <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
+            go("home"); void refresh({ ...first, flowPage });
+          }} />
+          <Pager label="Batches" page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
+            if (place.kind === "factory") go("flow", place.id);
+            void refresh({ ...pages, batchPage });
+          }} />
+        </>}
       </aside>
     </div>
     {notice && <div className={s.toast} role={notice.error ? "alert" : "status"}>
