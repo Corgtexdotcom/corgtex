@@ -1,17 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
 import { commandWorldAgent, readWorldAgents } from "../../../domain/src/world-agents";
 import { seedCommitmentOrganizations } from "../../../domain/src/testing/commitment-fixtures";
 import { seedWorldAgents } from "../../../../scripts/world-agents";
 import { runAgentWorkflowJob } from "./agent-dispatch";
 
-afterEach(() => vi.unstubAllEnvs());
+// The model gateway is selected at module initialization, before a test
+// callback runs. Never let this integration test pick up a live provider.
+vi.hoisted(() => {
+  vi.stubEnv("MODEL_PROVIDER", "fake");
+  vi.stubEnv("MODEL_API_KEY", undefined);
+});
+afterAll(() => vi.unstubAllEnvs());
 
 it.each(["ask", "revise"])("keeps a new team's %s request reviewable without indexed knowledge", async mode => {
   vi.stubEnv("CORGTEX_WORLD", "1");
   vi.stubEnv("AGENT_KILL_SWITCH", "false");
-  vi.stubEnv("MODEL_PROVIDER", "fake");
   const [{ workspaceId, admin }] = await seedCommitmentOrganizations(["startup"]);
   await prisma.workspace.update({ where: { id: workspaceId }, data: { plan: "PAYG_AI" } });
   const circle = await prisma.circle.findFirstOrThrow({ where: { workspaceId } });
