@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, createActionChecklistItem } from "./actions";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
+import { canOpenWorld } from "./world-directory";
 import { commandWorld, readWorld, readWorldMap, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
 
 beforeEach(() => {
@@ -12,6 +13,24 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("workspace world transport", () => {
+  it("limits a pilot to one workspace across navigation, map, updates and commands", async () => {
+    const [pilot, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+    const { owner, partner, workspaceId } = other;
+    expect(await canOpenWorld(owner.actor, workspaceId)).toBe(true);
+    vi.stubEnv("CORGTEX_WORLD", `workspace:${pilot.workspaceId}`);
+    expect(await canOpenWorld(pilot.owner.actor, pilot.workspaceId)).toBe(true);
+    expect((await readWorldMap(pilot.owner.actor, pilot.workspaceId)).viewer.id).toBe(pilot.owner.memberId);
+    await expect(readWorldMap(owner.actor, pilot.workspaceId)).rejects.toMatchObject({ status: 403 });
+    expect(await canOpenWorld(owner.actor, workspaceId)).toBe(false);
+    await expect(readWorldMap(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
+    await expect(readWorldUpdate(owner.actor, workspaceId, { part: "inbox" })).rejects.toMatchObject({ status: 404 });
+    await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
+      kind: "CHAT", recipientId: partner.memberId, body: "Ready?", requestId: randomUUID(),
+    } })).rejects.toMatchObject({ status: 404 });
+    vi.stubEnv("CORGTEX_WORLD", "1");
+    expect((await worldInboxSignal(partner.actor, workspaceId)).event).toBeNull();
+  });
+
   it("keeps a selected delivery available on the full view and operations refresh after receipt", async () => {
     const [{ workspaceId, admin }] = await seedCommitmentOrganizations(["startup"]);
     const send = (command: object) => commandWorld(admin.actor, workspaceId, { memberId: admin.memberId, command });

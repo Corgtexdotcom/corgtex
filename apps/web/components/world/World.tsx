@@ -12,7 +12,7 @@ type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean };
+type Notice = { text: string; error?: boolean; stale?: boolean };
 
 export function World({ initial, api, base, focusEnabled, actionId, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
@@ -76,13 +76,14 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       if (!partial) {
         fullRead.current = Date.now();
         setOpening(false);
+        setNotice(previous => previous?.stale ? undefined : previous);
       }
       if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
       setData(previous => ({ ...previous, ...patch }));
       setPages(next);
       return true;
     } catch {
-      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, text: "Couldn’t refresh. Your view may be out of date." });
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, text: "Couldn’t refresh. Your view may be out of date." });
       return false;
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
@@ -199,7 +200,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
-      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true });
+      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
       setNotice({ error: true, text: "Couldn’t verify the change. Refresh before trying again." });

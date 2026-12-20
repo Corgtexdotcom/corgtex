@@ -149,7 +149,7 @@ export default async function WorkspaceLayout({
     && !await prisma.workspaceSupportGrant.findUnique({
       where: { workspaceId_userId: { workspaceId, userId: actor.user.id } }, select: { role: true },
     });
-  const world = process.env.CORGTEX_WORLD === "1" && !isDemo && !!moduleAccess?.actions
+  const world = !isDemo && !!moduleAccess?.actions
     && moduleAccess.actions !== "none" && await canOpenWorld(actor, workspaceId);
   const visibleNavGroups = withMemberViews(allowedNavGroups, process.env.CORGTEX_PRACTICES === "1",
     { home: Boolean(memberHome), world });

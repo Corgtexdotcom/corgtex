@@ -22,7 +22,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   }
   const search = await searchParams;
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
-  const world = process.env.CORGTEX_WORLD === "1" && await canOpenWorld(actor, workspaceId);
+  const world = await canOpenWorld(actor, workspaceId);
   const action = view === "today" && world ? search.action : undefined;
   if (action !== undefined && (typeof action !== "string" || !/^[a-zA-Z0-9_-]{1,191}$/.test(action))) notFound();
   try {

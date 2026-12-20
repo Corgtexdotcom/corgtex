@@ -22,8 +22,15 @@ function eligible(workspaceId: string): Prisma.MemberWhereInput {
   return { ...practiceMemberWhere(workspaceId), AND: [{ user: { globalRole: { not: "OPERATOR" } } }] };
 }
 
-function requireSession(actor: AppActor): asserts actor is HumanActor {
-  invariant(process.env.CORGTEX_WORLD === "1", 404, "NOT_FOUND", "World is unavailable.");
+// A single value keeps a missing pilot ID from enabling the whole deployment.
+// Older revisions recognize only "1" and safely hide a scoped pilot.
+export function worldEnabledForWorkspace(workspaceId: string) {
+  const rollout = process.env.CORGTEX_WORLD;
+  return rollout === "1" || (workspaceId.length > 0 && rollout === `workspace:${workspaceId}`);
+}
+
+function requireSession(actor: AppActor, workspaceId: string): asserts actor is HumanActor {
+  invariant(worldEnabledForWorkspace(workspaceId), 404, "NOT_FOUND", "World is unavailable.");
   invariant(actor.kind === "user" && !actor.user.isSupportAccount && !isGlobalOperator(actor)
     && !getMcpOrigin() && !getSupportAuthorizationContext()?.origin, 403, "FORBIDDEN", "Use a direct member session.");
 }
@@ -32,7 +39,7 @@ function requireSession(actor: AppActor): asserts actor is HumanActor {
  * As in Focus, nav access controls visibility. Individual commands still go
  * through the domain service responsible for the underlying record. */
 export async function requireWorldAccess(tx: Prisma.TransactionClient, actor: AppActor, workspaceId: string) {
-  requireSession(actor);
+  requireSession(actor, workspaceId);
   const membership = await requireWorkspaceOperation({ actor, workspaceId, tx, operation: "list_actions" });
   invariant(membership && !getSupportAuthorizationContext()?.origin, 403, "FORBIDDEN", "Direct membership required.");
   const member = await tx.member.findFirst({
@@ -58,7 +65,7 @@ type Access = Awaited<ReturnType<typeof requireWorldAccess>>;
 /** Navigation is optional. An unavailable or unauthorized world must never
  * prevent opening the existing workspace. The destination authorizes again. */
 export async function canOpenWorld(actor: AppActor, workspaceId: string): Promise<boolean> {
-  if (process.env.CORGTEX_WORLD !== "1") return false;
+  if (!worldEnabledForWorkspace(workspaceId)) return false;
   try {
     return (await requireWorldAccess(prisma, actor, workspaceId)).access.actions !== "none";
   } catch {
@@ -238,7 +245,7 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
 export async function completeWorldAction(actor: AppActor, workspaceId: string, command: {
   actionId: string; expectedVersion: number; expectedUpdatedAt: string;
 }) {
-  requireSession(actor);
+  requireSession(actor, workspaceId);
   const { actionId, expectedVersion, expectedUpdatedAt } = command;
   invariant(typeof actionId === "string" && actionId.trim() && Number.isSafeInteger(expectedVersion)
     && expectedVersion > 0 && typeof expectedUpdatedAt === "string", 400, "INVALID_INPUT", "An action and its revision are required.");

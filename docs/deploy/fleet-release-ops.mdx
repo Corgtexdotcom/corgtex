@@ -285,6 +285,17 @@ live tag, version and registry digests. It leaves the Ops baseline unchanged.
 Check worker activity, schema and application behavior separately. The
 `record` operation writes to Ops and requires separate authorization.
 
+### Company World pilot
+
+Keep `CORGTEX_WORLD` unset for a disabled rollout. For an approved pilot on a
+shared host, use the single value `workspace:<workspace-id>` with the exact ID
+of a synthetic workspace. Verify World and the return to Focus as a direct
+member. Check that a member of another workspace sees no navigation entry
+and gets a 404 from its World API. Membership and command permissions still
+apply. The value `1` enables every eligible workspace on the deployment.
+Before recovery to a revision without World, disable the flag and preserve
+all recorded shipments, conversations and work.
+
 ### Inspect an interrupted release
 
 For a retained Selfserve `RECOVERY_REQUIRED` record, keep other writers stopped.
