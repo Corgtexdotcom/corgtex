@@ -100,6 +100,17 @@ export async function requireFocusedActionForWrite(
   await acquireWorkItemAdvisoryLock(tx, "Action", actionId);
   const member = await requireFocusMember(actor, workspaceId, tx);
   invariant(member.canWrite, 403, "DEMO_MODE", "This workspace is read-only.");
+  const action = await requireLockedAssignedAction(tx, actor, workspaceId, member, actionId, expectedVersion, expectedUpdatedAt);
+  return { member, action };
+}
+
+/** Internal to assignment-backed views. The caller holds the work item advisory
+ * lock and has authorized this member for its surface in the same transaction. */
+export async function requireLockedAssignedAction(
+  tx: Tx, actor: AppActor, workspaceId: string, member: { id: string; practiceEpoch: number },
+  actionId: string, expectedVersion: number, expectedUpdatedAt: string,
+) {
+  invariant(actor.kind === "user", 403, "FORBIDDEN", "Use a direct member session.");
   // Checklist writers touch updatedAt without acquiring the version lock.
   // As in action completion, lock the assignment before the membership and
   // validate both while the caller's transaction still holds those rows.
@@ -107,14 +118,14 @@ export async function requireFocusedActionForWrite(
     AND "assigneeMemberId" = ${member.id} FOR UPDATE`;
   invariant(assigned.length === 1, 404, "NOT_FOUND", "Action not found.");
   const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Member" WHERE id = ${member.id}
-    AND "workspaceId" = ${workspaceId} AND "practiceEpoch" = ${member.practiceEpoch} FOR SHARE`;
+    AND "workspaceId" = ${workspaceId} AND "practiceEpoch" = ${member.practiceEpoch} AND "userId" = ${actor.user.id} FOR SHARE`;
   invariant(locked.length === 1, 403, "FORBIDDEN", "Membership changed.");
   const action = await tx.action.findFirst({ where: { ...assignedWork(workspaceId, member.id), id: actionId } });
   invariant(action && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(actionId),
     404, "NOT_FOUND", "Action not found.");
   invariant(action.version === expectedVersion && action.updatedAt.toISOString() === expectedUpdatedAt,
     409, "CONFLICT", "The action changed. Reload to continue.");
-  return { member, action };
+  return action;
 }
 
 // Use the same order and visibility as listActionChecklistItems inside the

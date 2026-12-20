@@ -66,6 +66,7 @@
     "authority": "An administrator can record a new rule. You can still find existing agreements and take part when you’re eligible."
   },
   "memberDay": {
+    "world": "World",
     "start": "Start here",
     "nameTitle": "Choose a display name",
     "nameHint": "Choose a name your teammates will recognize on shared work. Save it in your profile, then return here and reload.",
@@ -2598,6 +2599,7 @@
   },
   "nav": {
     "memberToday": "Today",
+    "memberWorld": "World",
     "memberTeam": "Team",
     "memberPractices": "How we work",
     "actions": "Actions",

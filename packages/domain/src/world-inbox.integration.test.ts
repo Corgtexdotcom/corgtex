@@ -1,0 +1,175 @@
+import { randomUUID } from "node:crypto";
+import { prisma } from "@corgtex/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAction, updateAction } from "./actions";
+import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
+import { commandWorldInbox, readWorldInbox } from "./world-inbox";
+
+beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+async function fixture() {
+  const [team] = await seedCommitmentOrganizations(["startup"]);
+  const { owner, partner, workspaceId } = team;
+  const action = await createAction(owner.actor, {
+    workspaceId, assigneeMemberId: owner.memberId, isPrivate: false, title: "Confirm the kiln shipment",
+    bodyMd: "Details stay in the action",
+  });
+  const offer = {
+    kind: "OFFER", requestId: randomUUID(), recipientId: partner.memberId, body: "Can you check this before dispatch?",
+    actionId: action.id, expectedVersion: action.version, expectedUpdatedAt: action.updatedAt.toISOString(),
+  };
+  const current = () => prisma.action.findUniqueOrThrow({ where: { id: action.id } });
+  return { ...team, offer, action, current };
+}
+
+function reply(kind: "ACCEPT" | "DECLINE" | "WITHDRAW", offerId: string) {
+  return { kind, offerId, requestId: randomUUID() };
+}
+
+describe("direct conversations and consensual action handoffs", () => {
+  it("keeps direct chat personal, stable under retries and isolated across workspaces", async () => {
+    const [team, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+    const { workspaceId, owner, partner, admin, observer } = team;
+    const chat = { kind: "CHAT", requestId: randomUUID(), recipientId: partner.memberId, body: "  Need some help?  " };
+    const send = () => commandWorldInbox(owner.actor, workspaceId, chat);
+    const [one, two] = await Promise.all([send(), send()]);
+    expect(one).toEqual(two);
+    await expect(commandWorldInbox(owner.actor, workspaceId, { ...chat, body: "Different text" }))
+      .rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    for (const viewer of [owner, partner]) {
+      const { items } = await readWorldInbox(viewer.actor, workspaceId);
+      expect(items).toEqual([{
+        id: one.id, senderId: owner.memberId, recipientId: partner.memberId, kind: "CHAT", body: "Need some help?",
+        actionId: null, actionTitle: null, status: null, offerId: null, createdAt: expect.any(String),
+      }]);
+    }
+    for (const viewer of [admin, observer]) {
+      expect((await readWorldInbox(viewer.actor, workspaceId, { peerId: owner.memberId })).items).toEqual([]);
+    }
+    await prisma.member.create({ data: { userId: owner.actor.user.id, workspaceId: other.workspaceId } });
+    expect((await readWorldInbox(owner.actor, other.workspaceId)).items).toEqual([]);
+    await expect(commandWorldInbox(owner.actor, other.workspaceId, chat)).rejects.toMatchObject({ status: 404 });
+    await expect(commandWorldInbox(owner.actor, workspaceId, {
+      ...chat, requestId: randomUUID(), recipientId: owner.memberId,
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("transfers the original action exactly once when the named recipient accepts", async () => {
+    const { workspaceId, owner, partner, admin, observer, action, offer, current } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    expect(await current()).toEqual(action);
+    await expect(commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() }))
+      .rejects.toMatchObject({ code: "OFFER_PENDING" });
+    const { items } = await readWorldInbox(partner.actor, workspaceId);
+    expect(items).toMatchObject([{ id: sent.id, status: "pending", actionTitle: action.title, body: offer.body }]);
+    expect(JSON.stringify(items)).not.toContain(action.bodyMd);
+    for (const invalid of [owner, admin, observer]) {
+      await expect(commandWorldInbox(invalid.actor, workspaceId, reply("ACCEPT", sent.id))).rejects.toMatchObject({ status: 404 });
+    }
+    const accept = reply("ACCEPT", sent.id);
+    const [a, b] = await Promise.all([1, 2].map(() => commandWorldInbox(partner.actor, workspaceId, accept)));
+    expect(a).toEqual(b);
+    expect(await current()).toMatchObject({ id: action.id, assigneeMemberId: partner.memberId, version: action.version + 1 });
+    expect(await prisma.action.count({ where: { workspaceId } })).toBe(1);
+    expect(await prisma.workItemVersion.count({ where: { entityId: action.id } })).toBe(1);
+    expect(await prisma.event.count({ where: { workspaceId, aggregateId: action.id, type: "action.assigned" } })).toBe(1);
+    for (const viewer of [owner, partner]) {
+      expect((await readWorldInbox(viewer.actor, workspaceId)).items).toMatchObject([
+        { id: sent.id, status: "accepted" }, { id: a.id, kind: "ACCEPT", offerId: sent.id, senderId: partner.memberId },
+      ]);
+    }
+    await expect(commandWorldInbox(owner.actor, workspaceId, reply("WITHDRAW", sent.id)))
+      .rejects.toMatchObject({ code: "OFFER_CLOSED" });
+  });
+
+  it("lets recipients decline and senders withdraw without changing shared work", async () => {
+    const { workspaceId, owner, partner, action, offer, current } = await fixture();
+    for (const kind of ["DECLINE", "WITHDRAW"] as const) {
+      const sent = await commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() });
+      const [valid, invalid] = kind === "DECLINE" ? [partner, owner] : [owner, partner];
+      await expect(commandWorldInbox(invalid.actor, workspaceId, reply(kind, sent.id))).rejects.toMatchObject({ status: 404 });
+      await commandWorldInbox(valid.actor, workspaceId, reply(kind, sent.id));
+      await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+        .rejects.toMatchObject({ code: "OFFER_CLOSED" });
+      const { items } = await readWorldInbox(partner.actor, workspaceId);
+      expect(items.find(row => row.id === sent.id)?.status).toBe(kind === "DECLINE" ? "declined" : "withdrawn");
+    }
+    expect(await current()).toEqual(action);
+  });
+
+  it("serializes competing acceptances against the same action", async () => {
+    const { workspaceId, owner, partner, observer, action, offer, current } = await fixture();
+    const peers = [partner, observer];
+    const offers = await Promise.all(peers.map(peer => commandWorldInbox(owner.actor, workspaceId,
+      { ...offer, recipientId: peer.memberId, requestId: randomUUID() })));
+    const results = await Promise.allSettled(peers.map((peer, i) =>
+      commandWorldInbox(peer.actor, workspaceId, reply("ACCEPT", offers[i].id))));
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find(result => result.status === "rejected")).toMatchObject({ reason: { code: "VERSION_CONFLICT" } });
+    const winner = peers[results.findIndex(result => result.status === "fulfilled")];
+    expect(await current()).toMatchObject({ assigneeMemberId: winner.memberId, version: action.version + 1 });
+    expect((await readWorldInbox(owner.actor, workspaceId)).items.filter(row => row.status === "stale")).toHaveLength(1);
+  });
+
+  it("rejects stale timestamps even when versions match and redacts inaccessible work", async () => {
+    const { workspaceId, owner, partner, observer, offer, action } = await fixture();
+    await expect(commandWorldInbox(observer.actor, workspaceId, offer)).rejects.toMatchObject({ status: 409 });
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    const updated = await updateAction(owner.actor, { workspaceId, actionId: action.id, status: "IN_PROGRESS" });
+    expect(updated.version).toBe(action.version);
+    await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+      .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect((await readWorldInbox(partner.actor, workspaceId)).items).toMatchObject([{ status: "stale" }]);
+    await prisma.action.update({ where: { id: action.id }, data: { isPrivate: true, status: "DRAFT" } });
+    expect((await readWorldInbox(partner.actor, workspaceId)).items)
+      .toMatchObject([{ status: "stale", body: "", actionTitle: null, actionId: null }]);
+    await expect(commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() }))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it("blocks elevated and non-human identities and never restores authority to an old seat", async () => {
+    const { workspaceId, owner, partner, offer, action, current } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    for (const actor of [
+      { ...owner.actor, user: { ...owner.actor.user, isSupportAccount: true } },
+      { ...owner.actor, user: { ...owner.actor.user, globalRole: "OPERATOR" as const } },
+      { kind: "agent" as const, authProvider: "credential" as const, label: "automation", workspaceIds: [workspaceId] },
+    ]) {
+      await expect(readWorldInbox(actor, workspaceId)).rejects.toMatchObject({ status: 403 });
+      await expect(commandWorldInbox(actor, workspaceId, offer)).rejects.toMatchObject({ status: 403 });
+    }
+    await prisma.member.update({ where: { id: owner.memberId }, data: { isActive: false } });
+    await expect(readWorldInbox(owner.actor, workspaceId)).rejects.toMatchObject({ status: 403 });
+    expect((await readWorldInbox(partner.actor, workspaceId)).items).toEqual([]);
+    await prisma.member.update({ where: { id: owner.memberId }, data: { isActive: true } });
+    await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+      .rejects.toMatchObject({ code: "OFFER_STALE" });
+    expect((await readWorldInbox(owner.actor, workspaceId)).items).toEqual([]);
+    expect(await current()).toEqual(action);
+    vi.stubEnv("CORGTEX_WORLD", "0");
+    await expect(readWorldInbox(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
+    await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it("pins older offers without jumping over history when a conversation grows", async () => {
+    const { workspaceId, owner, partner, observer, offer } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    await prisma.worldInboxEvent.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
+      workspaceId, senderId: partner.memberId, recipientId: owner.memberId, senderEpoch: 0, recipientEpoch: 0,
+      kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(Date.now() + i * 1000),
+    })) });
+    await commandWorldInbox(observer.actor, workspaceId, {
+      kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Other thread",
+    });
+    const page = await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId });
+    expect(page.items).toHaveLength(101);
+    expect(page.items[0]).toMatchObject({ id: sent.id, status: "pending" });
+    expect(page.items[1].body).toBe("5");
+    expect(page.hasMore).toBe(true);
+    const older = await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId, before: page.nextBefore! });
+    expect(older.hasMore).toBe(false);
+    expect(older.items.map(row => row.body)).toEqual([offer.body, "0", "1", "2", "3", "4"]);
+  });
+});

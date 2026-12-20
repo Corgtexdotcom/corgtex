@@ -30,6 +30,7 @@ export type WorkspaceNavCapability =
 
 export type WorkspaceNavIconName =
   | "home"
+  | "world"
   | "goals"
   | "brain"
   | "tools"

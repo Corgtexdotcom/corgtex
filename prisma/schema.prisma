@@ -757,6 +757,9 @@ model Workspace {
   actionFocus                    ActionFocus[]
   commitmentTurns                CommitmentTurn[]
   practiceTurns                  PracticeTurn[]
+  worldInboxEvents               WorldInboxEvent[]
+  worldFlows                     WorldFlow[]
+  worldFlowEvents                WorldFlowEvent[]
   actionChecklistItems            ActionChecklistItem[]
   tensions                       Tension[]
   proposals                      Proposal[]
@@ -2583,6 +2586,81 @@ model PracticeTurn {
   @@unique([workspaceId, actorMemberId, requestId])
   @@index([workspaceId, isCurrent, createdAt])
   @@index([isCurrent, endsAt])
+}
+
+// A private, append-only conversation between two current members. An offer
+// references one exact action revision. Its disposition is a separate event.
+model WorldInboxEvent {
+  id              String    @id @default(uuid())
+  workspaceId     String
+  senderId        String
+  senderEpoch     Int
+  recipientId     String
+  recipientEpoch  Int
+  requestId       String
+  kind            String
+  body            String    @db.Text
+  offerId         String?
+  actionId        String?
+  actionVersion   Int?
+  actionUpdatedAt DateTime?
+  createdAt       DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, senderId, requestId])
+  @@unique([workspaceId, offerId])
+  @@index([workspaceId, senderId, createdAt])
+  @@index([workspaceId, recipientId, createdAt])
+}
+
+model WorldFlow {
+  id                String   @id @default(uuid())
+  workspaceId       String
+  title             String
+  definition        Json
+  createdByMemberId String
+  createdAt         DateTime @default(now())
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  batches   WorldBatch[]
+
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt])
+}
+
+model WorldBatch {
+  id          String   @id @default(uuid())
+  workspaceId String
+  flowId      String
+  label       String
+  version     Int
+  state       Json
+  closed      Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+
+  flow WorldFlow @relation(fields: [flowId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@index([workspaceId, closed, updatedAt])
+  @@index([flowId, workspaceId])
+}
+
+model WorldFlowEvent {
+  id            String   @id @default(uuid())
+  workspaceId   String
+  requestId     String
+  actorMemberId String
+  flowId        String
+  batchId       String?
+  version       Int
+  command       Json
+  summary       String
+  createdAt     DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, requestId])
+  @@index([workspaceId, batchId, version])
 }
 
 model ActionCreationSource {

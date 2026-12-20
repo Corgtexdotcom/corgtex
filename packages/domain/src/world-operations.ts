@@ -1,0 +1,263 @@
+import { isDeepStrictEqual } from "node:util";
+import type { Prisma } from "@prisma/client";
+import { prisma, type AppActor } from "@corgtex/shared";
+import { invariant } from "./errors";
+import { activeRoleAssignmentWhere } from "./role-assignment-activity";
+import { readableArtifactIds } from "./source-lineage";
+import { requireWorldAccess } from "./world-directory";
+import {
+  batchState, flowDefinition, nextWorldBatch, worldOperationCommand,
+  type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
+} from "./world-flow";
+
+type Tx = Prisma.TransactionClient;
+type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
+const flowLimit = 64;
+const batchLimit = 96;
+const historyLimit = 8;
+
+// A flow is one shared record. Hiding just part of the route could disclose
+// another circle's work or make its controls appear to be unassigned.
+async function permissions(
+  tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer,
+  stages: WorldStage[], visibleCircles?: Set<string>,
+) {
+  const ids = [...new Set(stages.flatMap(s => s.circleId && (!visibleCircles || visibleCircles.has(s.circleId))
+    ? [s.circleId] : []))];
+  const circles = ids.length && viewer.access.circles !== "none"
+    ? await readableArtifactIds(actor, workspaceId, "Circle",
+      await tx.circle.findMany({ where: { workspaceId, archivedAt: null, id: { in: ids } } }), tx)
+    : new Set<string>();
+  const roleScope = { archivedAt: null, circleId: { in: [...circles] } };
+  const assignments = !viewer.admin && circles.size && viewer.access.roles !== "none"
+    ? await tx.roleAssignment.findMany({ where: {
+      memberId: viewer.memberId, role: roleScope, ...activeRoleAssignmentWhere(),
+    } }) : [];
+  const roles = [...new Set([
+    ...stages.flatMap(s => s.roleId ? [s.roleId] : []), ...assignments.map(a => a.roleId),
+  ])];
+  const records = roles.length && circles.size && viewer.access.roles !== "none"
+    ? await tx.role.findMany({ where: { ...roleScope, id: { in: roles } } }) : [];
+  const visible = records.length ? await readableArtifactIds(actor, workspaceId, "Role", records, tx) : new Set<string>();
+  const parent = new Map(records.filter(r => visible.has(r.id)).map(r => [r.id, r.circleId]));
+  const permitted = assignments.length
+    ? await readableArtifactIds(actor, workspaceId, "RoleAssignment", assignments, tx) : new Set<string>();
+  const active = assignments.filter(a => permitted.has(a.id) && parent.has(a.roleId));
+  function readable(stage: WorldStage) {
+    return (!stage.circleId || circles.has(stage.circleId))
+      && (!stage.roleId || parent.get(stage.roleId) === stage.circleId);
+  }
+  function canAct(stage: WorldStage) {
+    return readable(stage) && (viewer.admin || active.some(a => (!a.expiresAt || a.expiresAt > new Date())
+      && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId)));
+  }
+  return { readable, canAct };
+}
+
+function parseRecord<T>(result: { success: true; data: T } | { success: false }) {
+  invariant(result.success, 409, "INVALID_STATE", "The stored production record needs review.");
+  return result.data;
+}
+
+// A pallet or batch can be off the current page. The route balance and station
+// indicators must still agree with the ledger for the entire visible route.
+async function loadTotals(tx: Tx, workspaceId: string, flows: Map<string, WorldFlow>) {
+  if (!flows.size) return;
+  const rows = await tx.$queryRaw<{
+    flowId: string; stage: number; status: WorldBatch["status"];
+    batches: bigint; units: bigint; scrap: bigint;
+  }[]>`
+    SELECT "flowId", (state->>'stage')::int AS stage, state->>'status' AS status,
+      COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
+    FROM "WorldBatch"
+    WHERE "workspaceId" = ${workspaceId} AND "flowId" = ANY(${[...flows.keys()]}::text[])
+    GROUP BY 1, 2, 3`;
+  for (const row of rows) {
+    const totals = flows.get(row.flowId)!.totals;
+    const stage = totals.stages[row.stage];
+    invariant(stage, 409, "INVALID_STATE", "Batch stage unavailable.");
+    totals.received += Number(row.units + row.scrap);
+    totals.scrap += Number(row.scrap);
+    if (row.status === "shipped") totals.shipped += Number(row.units);
+    if (row.status === "active" || row.status === "held") {
+      stage[row.status] += Number(row.batches);
+      stage.units += Number(row.units);
+      totals.inProgress += Number(row.units);
+    }
+  }
+}
+
+type Page = { flowPage?: number; batchPage?: number };
+export async function readWorldOperations(
+  actor: AppActor, workspaceId: string, visibleCircleIds: string[],
+  { flowPage = 1, batchPage = 1 }: Page = {},
+): Promise<WorldOperations> {
+  invariant([flowPage, batchPage].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000),
+    400, "INVALID_INPUT", "Invalid operations page.");
+  return prisma.$transaction(async tx => {
+    const viewer = await requireWorldAccess(tx, actor, workspaceId);
+    const staged = new Set(visibleCircleIds);
+    const flows: WorldFlow[] = [];
+    const rights = new Map<string, (stage: WorldStage) => boolean>();
+    let cursor: string | undefined;
+    let skip = (flowPage - 1) * flowLimit;
+    // Count readable definitions before slicing the page, so hidden circles
+    // never contribute to a count, an empty slot, or a more-results indicator.
+    while (flows.length <= flowLimit) {
+      const rows = await tx.worldFlow.findMany({
+        where: { workspaceId }, take: flowLimit + 1,
+        select: { id: true, title: true, definition: true },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+      });
+      const defs = rows.map(({ id, title, definition }) =>
+        ({ id, title, ...parseRecord(flowDefinition.safeParse(definition)) }));
+      const access = await permissions(tx, actor, workspaceId, viewer, defs.flatMap(d => d.stages), staged);
+      for (const def of defs) {
+        if (!def.stages.every(access.readable)) continue;
+        if (skip) { skip--; continue; }
+        const totals = {
+          received: 0, inProgress: 0, shipped: 0, scrap: 0,
+          stages: def.stages.map(() => ({ active: 0, held: 0, units: 0 })),
+        };
+        flows.push({ ...def, canReceive: access.canAct(def.stages[0]), totals });
+        rights.set(def.id, access.canAct);
+        if (flows.length > flowLimit) break;
+      }
+      if (rows.length <= flowLimit) break;
+      cursor = rows.at(-1)!.id;
+    }
+    const moreFlows = flows.length > flowLimit;
+    if (moreFlows) flows.pop();
+    const byId = new Map(flows.map(f => [f.id, f]));
+    await loadTotals(tx, workspaceId, byId);
+    const rows = flows.length ? await tx.worldBatch.findMany({
+      where: { workspaceId, flowId: { in: [...byId.keys()] } },
+      skip: (batchPage - 1) * batchLimit, take: batchLimit + 1,
+      orderBy: [{ closed: "asc" }, { updatedAt: "desc" }, { id: "asc" }],
+    }) : [];
+    const shown = rows.slice(0, batchLimit);
+    const turns = shown.length ? await tx.worldFlowEvent.findMany({
+      where: { workspaceId, OR: shown.map(b => ({
+        flowId: b.flowId, batchId: b.id, version: { gt: b.version - historyLimit, lte: b.version },
+      })) },
+      select: { batchId: true, version: true, createdAt: true, summary: true },
+      orderBy: { version: "asc" },
+    }) : [];
+    const history = new Map<string, WorldBatch["events"]>();
+    for (const t of turns) {
+      if (!t.batchId) continue;
+      const events = history.get(t.batchId) ?? [];
+      events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString() });
+      history.set(t.batchId, events);
+    }
+    const batches = shown.map(({ id, flowId, label, version, state }) => {
+      const data = parseRecord(batchState.safeParse(state));
+      const current = byId.get(flowId)!.stages[data.stage];
+      invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
+      const canAct = (data.status === "active" || data.status === "held") && rights.get(flowId)!(current);
+      return { id, flowId, label, version, ...data, canAct, events: history.get(id) ?? [] };
+    });
+    const moreBatches = rows.length > batchLimit;
+    return {
+      flows, batches, canCreate: viewer.admin, hasMore: moreFlows || moreBatches,
+      hasMoreFlows: moreFlows, hasMoreBatches: moreBatches,
+    };
+  }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
+}
+
+async function lockStageAuthority(tx: Tx, workspaceId: string, memberId: string, stages: WorldStage[]) {
+  const ids = [...new Set(stages.flatMap(s => s.circleId ? [s.circleId] : []))];
+  if (!ids.length) return;
+  await tx.$queryRaw`SELECT id FROM "Circle" WHERE "workspaceId" = ${workspaceId}
+    AND id = ANY(${ids}::text[]) ORDER BY id FOR SHARE`;
+  const roles = stages.flatMap(s => s.roleId ? [s.roleId] : []);
+  await tx.$queryRaw`SELECT r.id FROM "Role" r JOIN "Circle" c ON r."circleId" = c.id
+    WHERE c."workspaceId" = ${workspaceId} AND c.id = ANY(${ids}::text[])
+      AND (r.id = ANY(${roles}::text[]) OR EXISTS
+        (SELECT 1 FROM "RoleAssignment" a WHERE a."memberId" = ${memberId} AND a."roleId" = r.id))
+    ORDER BY r.id FOR SHARE OF r`;
+  await tx.$queryRaw`SELECT a.id FROM "RoleAssignment" a JOIN "Role" r ON a."roleId" = r.id
+    JOIN "Circle" c ON c.id = r."circleId" WHERE c."workspaceId" = ${workspaceId}
+      AND c.id = ANY(${ids}::text[]) AND a."memberId" = ${memberId}
+    ORDER BY a.id FOR SHARE OF a`;
+}
+
+export async function commandWorldOperations(actor: AppActor, workspaceId: string, command: unknown) {
+  const parsed = worldOperationCommand.safeParse(command);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Check the flow, units and stage details.");
+  const move = parsed.data;
+  return prisma.$transaction(async tx => {
+    const { requestId } = move;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${workspaceId}), hashtext(${requestId}))`;
+    if ("batchId" in move) {
+      await tx.$queryRaw`SELECT id FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId}
+        AND id = ${move.batchId} FOR UPDATE`;
+    }
+    if (actor.kind === "user") {
+      await tx.$queryRaw`SELECT m.id FROM "Member" m JOIN "User" u ON u.id = m."userId"
+        WHERE m."workspaceId" = ${workspaceId} AND m."userId" = ${actor.user.id} FOR SHARE OF m, u`;
+    }
+    const viewer = await requireWorldAccess(tx, actor, workspaceId);
+    const actorMemberId = viewer.memberId;
+    const prior = await tx.worldFlowEvent.findUnique({
+      where: { workspaceId_requestId: { workspaceId, requestId } },
+    });
+    if (prior) {
+      invariant(prior.actorMemberId === actorMemberId && isDeepStrictEqual(prior.command, move),
+        409, "IDEMPOTENCY_CONFLICT", "Request was already used.");
+      return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
+    }
+    const event = { workspaceId, actorMemberId, requestId, command: move };
+    if (move.kind === "createFlow") {
+      invariant(viewer.admin, 403, "FORBIDDEN", "A workspace administrator configures flows.");
+      const { title, unit, output, stages, finish } = move;
+      await lockStageAuthority(tx, workspaceId, actorMemberId, stages);
+      const access = await permissions(tx, actor, workspaceId, viewer, stages);
+      invariant(stages.every(access.readable), 404, "NOT_FOUND", "One or more stage owners are unavailable.");
+      const flow = await tx.worldFlow.create({
+        data: { workspaceId, createdByMemberId: actorMemberId, title, definition: { unit, output, stages, ...(finish && { finish }) } },
+      });
+      const receipt = { flowId: flow.id, batchId: null, version: 1 };
+      await tx.worldFlowEvent.create({ data: { ...receipt, ...event, summary: "Created flow." } });
+      return receipt;
+    }
+
+    const row = "batchId" in move ? await tx.worldBatch.findFirst({
+      where: { workspaceId, id: move.batchId },
+    }) : null;
+    const flowId = move.kind === "receive" ? move.flowId : row?.flowId;
+    invariant(flowId, 404, "NOT_FOUND", "Flow or batch unavailable.");
+    const flow = await tx.worldFlow.findFirst({ where: { id: flowId, workspaceId } });
+    invariant(flow, 404, "NOT_FOUND", "Flow or batch unavailable.");
+    const definition = parseRecord(flowDefinition.safeParse(flow.definition));
+    await lockStageAuthority(tx, workspaceId, actorMemberId, definition.stages);
+    const access = await permissions(tx, actor, workspaceId, viewer, definition.stages);
+    invariant(definition.stages.every(access.readable), 404, "NOT_FOUND", "Flow or batch unavailable.");
+    const old = row ? parseRecord(batchState.safeParse(row.state)) : null;
+    const stage = definition.stages[old?.stage ?? 0];
+    invariant(stage && access.canAct(stage), 403, "FORBIDDEN", "Only the current stage owner can act here.");
+    invariant(move.kind === "receive" || move.version === row?.version, 409, "VERSION_CONFLICT",
+      "Review the latest change before acting.");
+    const { state, summary } = nextWorldBatch(definition, old, move);
+    const version = (row?.version ?? 0) + 1;
+    const closed = state.status === "shipped" || state.status === "rejected";
+    let batchId: string;
+    if (move.kind === "receive") {
+      const batch = await tx.worldBatch.create({
+        data: { workspaceId, flowId, label: move.label, version, state, closed },
+      });
+      batchId = batch.id;
+    } else {
+      const updated = await tx.worldBatch.updateMany({
+        where: { workspaceId, flowId, id: move.batchId, version: move.version, closed: false },
+        data: { version, state, closed },
+      });
+      invariant(updated.count === 1, 409, "VERSION_CONFLICT", "The batch has changed.");
+      batchId = move.batchId;
+    }
+    const receipt = { batchId, flowId, version };
+    await tx.worldFlowEvent.create({ data: { ...receipt, ...event, summary } });
+    return receipt;
+  }, { timeout: 15_000 });
+}

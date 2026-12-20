@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { orderTasks, placeTask, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
+import { orderTasks, placeTask, selectTask, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 
 const now = "2026-12-14T10:30:00.000Z";
 const card = (id: string, placement: Placement = "NORMAL", remindAt: string | null = null): FocusItem =>
@@ -8,6 +8,19 @@ const queue = (items: FocusItem[]): FocusQueue => ({ now, items, canOrganize: tr
 
 describe("Focus order", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("opens only the linked assignment, then follows the normal queue after a skip", () => {
+    const tasks = queue([card("first"), card("linked"), card("parked", "BACKLOG")]);
+    const skipped = new Map<string, string>();
+    expect(selectTask(tasks, skipped, "parked").item?.placement).toBe("BACKLOG");
+    expect(selectTask(tasks, skipped, "linked").item?.id).toBe("linked");
+    skipped.set("linked", now);
+    const { order, item } = selectTask(tasks, skipped);
+    expect(item?.id).toBe("first");
+    expect(order.groups.SKIPPED.map(row => row.id)).toEqual(["linked"]);
+    expect(() => selectTask(tasks, skipped, "missing")).toThrow("stale");
+    expect(() => selectTask(tasks, skipped, "first", "stale revision")).toThrow("stale");
+  });
 
   it.each([401, 403, 404])("withdraws the card on a %i placement response", async status => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));

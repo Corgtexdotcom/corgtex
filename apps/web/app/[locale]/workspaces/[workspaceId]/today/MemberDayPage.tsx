@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
-import { AppError } from "@corgtex/domain";
+import { AppError, canOpenWorld, requireFocusMember } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
@@ -10,7 +10,7 @@ import { StartWork } from "./StartWork";
 
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ page?: string; work?: string; start?: string; focus?: string }>;
+  searchParams: Promise<{ page?: string; work?: string; start?: string; focus?: string; action?: string | string[] }>;
 };
 
 export async function MemberDayPage({ params, searchParams }: DayProps, view: DayView) {
@@ -22,7 +22,16 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   }
   const search = await searchParams;
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
+  const world = process.env.CORGTEX_WORLD === "1" && await canOpenWorld(actor, workspaceId);
+  const action = view === "today" && world ? search.action : undefined;
+  if (action !== undefined && (typeof action !== "string" || !/^[a-zA-Z0-9_-]{1,191}$/.test(action))) notFound();
   try {
+    if (action) {
+      // The first page of Today is a sample. Focus validates the exact ID
+      // against its own full assigned queue before requesting any detail.
+      const member = await requireFocusMember(actor, workspaceId);
+      return <TaskFocus key={member.id + "/" + action} workspaceId={workspaceId} base={base} initialAction={action} />;
+    }
     const pages = dayPages(search.page, search.work);
     const day = await readMemberDay(actor, workspaceId, view, pages);
     if (view === "today" && day.starter && search.focus === "1") {
@@ -32,7 +41,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;
     }
-    return <DayPanel key={day.revision} workspaceId={workspaceId} base={base} day={day} />;
+    return <DayPanel key={day.revision} workspaceId={workspaceId} base={base} day={day} world={world} />;
   } catch (e) {
     if (e instanceof AppError && [400, 403, 404].includes(e.status)) notFound();
     const t = await getTranslations("memberDay");

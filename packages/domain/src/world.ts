@@ -1,0 +1,123 @@
+import { prisma, type AppActor } from "@corgtex/shared";
+import { z } from "zod";
+import { completeFocusStep } from "./action-focus";
+import { getAction, listActionChecklistItems } from "./actions";
+import { invariant } from "./errors";
+import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
+import { commandWorldInbox, readWorldInbox } from "./world-inbox";
+import { commandWorldOperations, readWorldOperations } from "./world-operations";
+import { commandWorldAgent, readWorldAgents, worldAgentCommand } from "./world-agents";
+
+const id = z.string().trim().min(1).max(191);
+const page = z.coerce.number().int().min(1).max(100000).optional();
+const query = z.strictObject({ peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page });
+export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
+const completion = z.strictObject({
+  kind: z.literal("COMPLETE"), actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
+});
+
+// The server is the only source of visible IDs. A URL may select a page or
+// narrow a thread, but cannot add a member, role or circle to this projection.
+export async function readWorld(actor: AppActor, workspaceId: string, options: unknown = {}) {
+  const parsed = query.safeParse(options);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world view.");
+  const { peerId, before, flowPage, batchPage } = parsed.data;
+  const permissions = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(permissions.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  const directory = await readWorldDirectory(actor, workspaceId);
+  const circles = directory.circles.map(c => c.id);
+  const members = new Set(directory.people.map(p => p.id));
+  invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
+  const [agents, operations, messages] = await Promise.all([
+    readWorldAgents(actor, workspaceId, circles),
+    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage }),
+    members.has(directory.viewer.id) ? readWorldInbox(actor, workspaceId, { peerId, before }) : null,
+  ]);
+  const access = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(access.memberId === directory.viewer.id, 409, "SOURCE_CHANGED", "Membership changed.");
+  const inbox = {
+    items: (messages?.items ?? []).filter(m => members.has(m.senderId) && members.has(m.recipientId)),
+    nextBefore: messages?.nextBefore ?? null,
+    peerId: peerId ?? null,
+  };
+  return { ...directory, ...agents, ...operations, inbox };
+}
+
+export type WorldSnapshot = Awaited<ReturnType<typeof readWorld>>;
+
+export async function commandWorld(actor: AppActor, workspaceId: string, body: unknown) {
+  const parsed = worldRequest.safeParse(body);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world request.");
+  const { memberId, command } = parsed.data;
+  const access = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  invariant(access.memberId === memberId, 409, "SOURCE_CHANGED", "Sign-in changed. Reload the workspace.");
+  switch (command.kind) {
+    case "STEP": {
+      const step = completion.extend({ kind: z.literal("STEP"), checklistItemId: id }).safeParse(command);
+      invariant(step.success, 400, "INVALID_INPUT", "Select the current step.");
+      await prisma.$transaction(tx => completeFocusStep(tx, actor, workspaceId, step.data.actionId, step.data));
+      return { id: step.data.actionId };
+    }
+    case "COMPLETE": {
+      const input = completion.safeParse(command);
+      invariant(input.success, 400, "INVALID_INPUT", "Select a current action.");
+      return completeWorldAction(actor, workspaceId, input.data);
+    }
+    case "AGENT_REPLY":
+    case "AGENT_ASK": {
+      const input = worldAgentCommand.safeParse(command);
+      invariant(input.success, 400, "INVALID_INPUT", "Invalid agent request.");
+      return commandWorldAgent(actor, workspaceId, input.data);
+    }
+    case "OFFER":
+    case "CHAT":
+    case "ACCEPT":
+    case "DECLINE":
+    case "WITHDRAW":
+      return commandWorldInbox(actor, workspaceId, command);
+    default:
+      return commandWorldOperations(actor, workspaceId, command);
+  }
+}
+
+// Inactive tabs should not rebuild an entire organization's directory to find
+// out if a colleague has replied. No titles, message content or peer IDs here.
+export async function worldInboxSignal(actor: AppActor, workspaceId: string) {
+  const { memberId, access } = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  const latest = access.members === "none" ? null : await prisma.worldInboxEvent.findFirst({
+    where: { workspaceId, OR: [{ recipientId: memberId }, { senderId: memberId }] },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
+  });
+  return { memberId, event: latest?.id ?? null };
+}
+
+// Details stay out of the organization-wide snapshot. Recheck the action
+// revision after admitting checklist rows, just as the Focus card does.
+export async function readWorldTask(actor: AppActor, workspaceId: string, actionId: string) {
+  invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
+  const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  async function active() {
+    const record = await getAction(actor, { workspaceId, actionId });
+    invariant(!record.isPrivate && !record.archivedAt && !record.duplicateOfActionId &&
+      (record.status === "OPEN" || record.status === "IN_PROGRESS"), 404, "NOT_FOUND", "Task unavailable.");
+    return record;
+  }
+  const before = await active();
+  const items = await listActionChecklistItems(actor, { workspaceId, actionId });
+  const current = await active();
+  const access = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(current.version === before.version && current.updatedAt.getTime() === before.updatedAt.getTime() &&
+    access.memberId === viewer.memberId && access.practiceEpoch === viewer.practiceEpoch && access.access.actions !== "none",
+  409, "SOURCE_CHANGED", "Refresh this task.");
+  const pending = items.find(item => !item.completedAt);
+  return {
+    memberId: viewer.memberId, id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
+    body: current.bodyMd, total: items.length, done: items.filter(i => i.completedAt).length,
+    next: pending ? { id: pending.id, title: pending.title } : null,
+    stepsEnabled: process.env.CORGTEX_MEMBER_HOME === "1" && current.assigneeMemberId === viewer.memberId,
+  };
+}
+export type WorldTask = Awaited<ReturnType<typeof readWorldTask>>;

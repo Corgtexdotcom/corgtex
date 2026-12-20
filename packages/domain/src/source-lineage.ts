@@ -460,6 +460,22 @@ function localDeliveryBatch(db: LineageClient, workspaceId: string, input: Linea
     409, "SOURCE_CHANGED", "Delivery batch belongs to another or expired read.");
   return batch;
 }
+
+/** Directory pages already include each assignment's member, role and circle.
+ * Evaluate the same active-parent predicates on those exact rows. The batch is
+ * scoped to this client and traversal, then reloaded and stamp-checked before
+ * release. Missing parents inside the batch must fail closed. */
+function directoryParentsActive(batch: LocalDeliveryBatch, kind: "Role" | "RoleAssignment", row: Record<string, unknown>) {
+  let circleId = row.circleId;
+  if (kind === "RoleAssignment") {
+    const member = batch.rows.get(deliveryInputKey({ kind: "Member", id: String(row.memberId) }));
+    const role = batch.rows.get(deliveryInputKey({ kind: "Role", id: String(row.roleId) }));
+    if (member?.workspaceId !== batch.workspaceId || member.isActive !== true || role?.archivedAt !== null) return false;
+    circleId = role.circleId;
+  }
+  const circle = batch.rows.get(deliveryInputKey({ kind: "Circle", id: String(circleId) }));
+  return circle?.workspaceId === batch.workspaceId && circle.archivedAt === null;
+}
 async function loadLocalDeliveryRows(db: LineageClient, workspaceId: string, inputs: readonly LineageInput[]): Promise<LocalDeliveryRows> {
   const rows: LocalDeliveryRows["rows"] = new Map(), heads: LocalDeliveryRows["heads"] = new Map();
   for (const kind of new Set(inputs.map(input => input.kind))) {
@@ -1456,16 +1472,18 @@ async function evaluateRoot(db: LineageClient, actor: AppActor, workspaceId: str
   }
   if (root.kind === "CheckIn" && (!actorCanReadRecord(actor, workspaceId, membership, root.kind, row)
     || !await db.member.findFirst({ where: { id: String(row.memberId), workspaceId, isActive: true }, select: { id: true } }))) return false;
-  if (root.kind === "RoleAssignment") {
-    if (row.expiresAt instanceof Date && row.expiresAt <= new Date()) return false;
+  if (root.kind === "RoleAssignment" && row.expiresAt instanceof Date && row.expiresAt <= new Date()) return false;
+  const directory = root.kind === "RoleAssignment" || root.kind === "Role" ? localDeliveryBatch(db, workspaceId, root) : undefined;
+  if (directory && (root.kind === "RoleAssignment" || root.kind === "Role")) {
+    if (!directoryParentsActive(directory, root.kind, row)) return false;
+  } else if (root.kind === "RoleAssignment") {
     const [member, role] = await Promise.all([
       db.member.findFirst({ where: { id: String(row.memberId), workspaceId, isActive: true }, select: { id: true } }),
       db.role.findFirst({ where: { id: String(row.roleId), archivedAt: null,
         circle: { workspaceId, archivedAt: null } }, select: { id: true } }),
     ]);
     if (!member || !role) return false;
-  }
-  if (root.kind === "Role" && !await db.circle.findFirst({ where: { id: String(row.circleId), workspaceId, archivedAt: null }, select: { id: true } })) return false;
+  } else if (root.kind === "Role" && !await db.circle.findFirst({ where: { id: String(row.circleId), workspaceId, archivedAt: null }, select: { id: true } })) return false;
   if (["CommunicationExternalUser", "CommunicationEntityLink"].includes(root.kind)) {
     const installation = await db.communicationInstallation.findFirst({ where: { id: String(row.installationId), workspaceId, status: "ACTIVE", disconnectedAt: null } });
     if (!installation || row.isDeleted === true) return false;

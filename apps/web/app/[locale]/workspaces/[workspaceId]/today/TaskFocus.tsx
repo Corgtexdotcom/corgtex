@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocale } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
-import { loadQueue, orderTasks, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
+import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
 import { FocusComposer, type FocusDraft } from "./FocusComposer";
 import styles from "./focus.module.css";
@@ -14,7 +14,7 @@ type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
-type Snapshot = { queue: FocusQueue; order: ReturnType<typeof orderTasks>; current: { item: FocusItem; detail: FocusDetail } | null };
+type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
 
 function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   const body = detail.body?.trim();
@@ -38,8 +38,9 @@ function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   </>;
 }
 
-export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: string }) {
+export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: string; base: string; initialAction?: string }) {
   const locale = useLocale();
+  const day = useTranslations("memberDay");
   const t = focusCopy(locale);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [panel, setPanel] = useState<Panel>("card");
@@ -73,9 +74,7 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
     if (!silent) setBusy(true);
     try {
       const queue = await loadQueue(workspaceId, controller.signal);
-      const order = orderTasks(queue, skipped.current);
-      const item = id ? queue.items.find(task => task.id === id) : order.active[0];
-      if (id && (!item || (silent && item.updatedAt !== checkUpdated))) throw new Error("stale");
+      const { order, item } = selectTask(queue, skipped.current, id, checkUpdated);
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
@@ -119,9 +118,19 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
   }, [workspaceId]);
 
   useEffect(() => {
-    void refresh();
+    void refresh(initialAction);
     return () => { reading.current?.abort(); reading.current = null; };
-  }, [refresh]);
+  }, [refresh, initialAction]);
+
+  // A link selects the first card once. After a skip, completion or manual
+  // selection, reloading should continue from the card actually on screen.
+  useEffect(() => {
+    if (!initialAction || !snapshot) return;
+    const path = base + "/today?" + (selected ? "action=" + encodeURIComponent(selected) : "focus=1");
+    if (window.location.pathname + window.location.search !== path) {
+      window.history.replaceState(window.history.state, "", path);
+    }
+  }, [base, initialAction, selected, snapshot]);
 
   // Check assignment, permission and version again when returning to the tab.
   // A background check for the same task must not clear an unfinished reply.
@@ -218,7 +227,11 @@ export function TaskFocus({ workspaceId, base }: { workspaceId: string; base: st
   const dueLabel = due ? (overdue ? t.late : t.due) + " " + date(due) : "";
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
-      <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>
+      {initialAction
+        ? <a href={base + "/world" + (selected ? "?action=" + encodeURIComponent(selected) : "")}>
+            <ArrowLeft size={16} aria-hidden/>{day("world")}
+          </a>
+        : <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>}
       {snapshot && count > 0 && <button className={styles.link} data-queue disabled={busy || error === "unknown"}
         aria-expanded={panel === "queue"} onClick={() => show(panel === "queue" ? "card" : "queue")}>
         {panel === "queue" ? t.close : t.queue + " · " + count} <ChevronDown size={16} aria-hidden/>

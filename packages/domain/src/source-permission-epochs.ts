@@ -305,9 +305,11 @@ export async function capturePermissionEpochs(tx: Prisma.TransactionClient, work
   if (!snapshot && insert.length) await tx.$executeRaw(Prisma.sql`INSERT INTO "SourcePermissionEpoch" ("id", "workspaceId", "sourceKind", "sourceId", "epoch")
     VALUES ${Prisma.join(insert.map((identity) => Prisma.sql`(${randomUUID()}, ${workspaceId}, ${identity.kind}, ${identity.id}, 0)`))}
     ON CONFLICT ("workspaceId", "sourceKind", "sourceId") DO NOTHING`);
+  // VALUES keeps large exact-pair lookups as a relation rather than an OR
+  // per identity. Preserve the canonical row lock order for every writer.
   const rows = await tx.$queryRaw<Array<{ sourceKind: string; sourceId: string; epoch: bigint }>>(Prisma.sql`
     SELECT "sourceKind", "sourceId", "epoch" FROM "SourcePermissionEpoch" WHERE "workspaceId" = ${workspaceId}
-    AND ("sourceKind", "sourceId") IN (${Prisma.join(sorted.map((identity) => Prisma.sql`(${identity.kind}, ${identity.id})`))})
+    AND ("sourceKind", "sourceId") IN (VALUES ${Prisma.join(sorted.map((identity) => Prisma.sql`(${identity.kind}, ${identity.id})`))})
     ORDER BY "sourceKind" COLLATE "C", "sourceId" COLLATE "C" ${planned || snapshot ? Prisma.empty : Prisma.raw("FOR SHARE")}`);
   const epochs = new Map(rows.map((row) => [JSON.stringify([row.sourceKind, row.sourceId]), row.epoch.toString()]));
   if (snapshot && rows.length !== sorted.length) throw new MissingCollectionEpochs(workspaceId,sorted.filter(identity => !epochs.has(epochKey(identity))));
@@ -370,7 +372,7 @@ export async function isArtifactPermissionEpochProofCurrent(workspaceId: string,
   const nativePass = nativePermissionReadPass.getStore();
   if (nativePass) return readNativePermissionProof(nativePass, db, workspaceId, proof);
   const query = Prisma.sql`SELECT "sourceKind", "sourceId", "epoch" FROM "SourcePermissionEpoch" WHERE "workspaceId" = ${workspaceId}
-    AND ("sourceKind", "sourceId") IN (${Prisma.join(proof.entries.map((entry) => Prisma.sql`(${entry.kind}, ${entry.id})`))})
+    AND ("sourceKind", "sourceId") IN (VALUES ${Prisma.join(proof.entries.map((entry) => Prisma.sql`(${entry.kind}, ${entry.id})`))})
     ORDER BY "sourceKind" COLLATE "C", "sourceId" COLLATE "C"`;
   const rows = await db.$queryRaw<Array<{ sourceKind: string; sourceId: string; epoch: bigint }>>(
     db === prisma || planned || isWorkItemPermissionSnapshot(db,workspaceId) ? query : Prisma.sql`${query} FOR SHARE`);
