@@ -113,8 +113,9 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
     const animate = !motion.matches && spec.type !== "campus" && (!company || transit);
     // At route scale a typical journey takes hours. Only repaint at animation
     // speed for the selected route. The office and factory remain interactive.
+    const estimateDue = company && transit && motion.matches && time - previous >= 30_000;
     const interval = company && !tracing ? 1000 : 1000 / 30;
-    if (!dirty && (!animate || time - previous < interval)) return;
+    if (!dirty && !estimateDue && (!animate || time - previous < interval)) return;
     const dt = animate && previous ? limit((time - previous) / 1000, 0.001, 0.1) : 0;
     model.update(dt, lots);
     if (company && transit && time - lastPin >= 500) {

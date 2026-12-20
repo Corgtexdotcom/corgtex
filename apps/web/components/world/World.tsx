@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
-import { companyView } from "./company";
+import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { entryKey, home, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -136,7 +136,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   function navigate(nextPath: Focus[]) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
-    selectedBatch.current = ["delivery", "batch"].includes(next.kind) ? next.id : undefined;
+    selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
     setTerm("");
     setPath(nextPath);
     setPage(undefined);

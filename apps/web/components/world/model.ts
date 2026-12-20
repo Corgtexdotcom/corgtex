@@ -145,6 +145,9 @@ export function sceneAt(data: Data, location: Location, entries: Entry[]): Scene
 }
 
 export function lotsAt(data: Data, location: Location): FactoryLot[] {
-  return data.batches.flatMap(b => b.flowId !== location.id || b.status === "incoming" ? [] :
+  if (location.kind !== "factory") return [];
+  const selected = data.selectedBatch;
+  const lots = selected && !data.batches.some(b => b.id === selected.id) ? [selected, ...data.batches] : data.batches;
+  return lots.flatMap(b => b.flowId !== location.id || b.status === "incoming" ? [] :
     [{ id: b.id, stage: b.stage, blocked: b.status === "held", quantity: b.units, status: b.status }]);
 }

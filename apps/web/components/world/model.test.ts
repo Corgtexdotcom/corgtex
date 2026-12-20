@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { companyView, deliveryProgress, truckAt } from "./company";
+import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
 import { entryKey, home, locate, lotsAt, makeIndex, sceneAt, type Data } from "./model";
 
@@ -143,6 +143,22 @@ describe("company map", () => {
     const { company } = makeIndex(data);
     expect(company.deliveries).toEqual([]);
     expect(company.partners.get("customer/hotel")?.loads[0].id).toBe(outgoing.id);
+  });
+
+  it("keeps the selected site and active lot available outside the history page without duplicate parcels", () => {
+    const { data, outgoing, incoming } = freight();
+    data.batches = [];
+    data.deliveries = [];
+    data.selectedBatch = { ...outgoing, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } };
+    const { company } = makeIndex(data);
+    expect(selectedLoad(company, { kind: "customer", id: "hotel" }, outgoing.id)).toBe(outgoing.id);
+    expect(selectedLoad(company, { kind: "supplier", id: "north mill" })).toBe(outgoing.id);
+    expect(selectedLoad(company, home, outgoing.id)).toBeUndefined();
+    data.selectedBatch = { ...incoming, status: "active", received: 8, delivery: undefined };
+    const place = locate(data, makeIndex(data), { kind: "batch", id: incoming.id });
+    expect(lotsAt(data, place).map(l => l.id)).toEqual([incoming.id]);
+    data.batches = [data.selectedBatch];
+    expect(lotsAt(data, place).map(l => l.id)).toEqual([incoming.id]);
   });
 
   it("does not turn the sources of a service workflow into freight or supplier sites", () => {

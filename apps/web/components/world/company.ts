@@ -121,6 +121,14 @@ export function companyIndex(data: Data, places: Entry[]) {
 
 export type Company = ReturnType<typeof companyIndex>;
 
+// A confirmed trip may leave both the history page and the in-transit
+// list. Keep the relevant record while inspecting either of its sites.
+export function selectedLoad(company: Company, focus: Focus, priorId?: string) {
+  if (focus.kind === "delivery" || focus.kind === "batch") return focus.id;
+  const loads = company.partners.get(key(focus))?.loads;
+  return loads?.find(batch => batch.id === priorId)?.id ?? loads?.[0]?.id;
+}
+
 export function companyView(company: Company, focus: Focus) {
   const { plots, journeys, locations } = company;
   const selected = (j: Journey) => focus.kind === "delivery" ? j.entry.id === focus.id

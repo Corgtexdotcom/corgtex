@@ -46,19 +46,20 @@ describe("Company deliveries", () => {
     expect(anchors).toEqual([]);
   });
 
-  it("updates the same pin from the real clock, clamps to the route and freezes on a zero delta", () => {
+  it("updates the same pin from the clock including reduced motion and clamps to the route", () => {
     const departedAt = "2026-02-01T12:00:00Z", eta = "2026-02-01T13:00:00Z";
     const { anchors, update } = createRoads([{ ...trip, departedAt, eta }]);
     const anchor = anchors[0];
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-02-01T12:30:00Z"));
     try {
-      update(0);
       expect(anchor.x).toBe(-6);
+      update(0);
+      expect(anchor.x).toBe(-4);
       update(0.03);
       expect(anchors[0]).toBe(anchor);
       expect(anchor.x).toBe(-4);
       clock.mockReturnValue(Date.parse(eta) + 60_000);
-      update(0.03);
+      update(0);
       expect(anchor.x).toBe(to.x);
       clock.mockReturnValue(Date.parse(departedAt) - 60_000);
       update(0.03);

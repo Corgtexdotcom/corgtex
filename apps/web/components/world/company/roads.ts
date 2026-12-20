@@ -183,8 +183,10 @@ export function createRoads(trips: readonly RoadTrip[]) {
   layout();
   const moving = vehicles.some(v => v.duration > 0);
   function update(dt: number) {
-    if (!(dt > 0)) return;
+    // Reduced motion still needs fresh estimates. Only the route pulse
+    // depends on animation time.
     if (moving) layout(Date.now());
+    if (!(dt > 0)) return;
     for (const v of vehicles) v.route?.update(dt);
   }
   return { group, anchors, update };
