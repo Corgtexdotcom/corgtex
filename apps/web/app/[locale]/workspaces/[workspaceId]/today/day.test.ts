@@ -32,15 +32,34 @@ function example(view: MemberDay["view"]): MemberDay {
   };
 }
 
-function render(day: MemberDay, locale: "en" | "es" = "en") {
+function render(day: MemberDay, locale: "en" | "es" = "en", world = false) {
   const providerProps = {
     locale, messages: locale === "en" ? en : es, timeZone: "UTC",
-    children: createElement(DayPanel, { workspaceId: "test", base: "/" + locale + "/workspaces/test", day }),
+    children: createElement(DayPanel, { workspaceId: "test", base: "/" + locale + "/workspaces/test", day, world }),
   };
   return renderToStaticMarkup(createElement(NextIntlClientProvider, providerProps));
 }
 
 describe("member views", () => {
+  it("adds World independently of Today without dropping existing mobile destinations or bypassing Actions", () => {
+    const groups = WORKSPACE_NAV_GROUPS;
+    const world = withMemberViews(groups, true, { home: true, world: true });
+    const mobile = buildMobileNavModel(world);
+    expect(mobile.primaryItems.map(row => row.href)).toEqual(["/today", "/world", "/actions", "/notifications"]);
+    expect(mobile.overflowGroups.flatMap(group => group.items).map(row => row.href)).toContain("/team");
+    const alone = withMemberViews(groups, true, { home: false, world: true }).flatMap(group => group.items);
+    expect(alone.filter(row => row.href === "/world")).toHaveLength(1);
+    expect(alone.some(row => ["/today", "/team", "/practices"].includes(row.href))).toBe(false);
+    const restricted = groups.map(group => ({ ...group, items: group.items.filter(row => row.href !== "/actions") }));
+    expect(withMemberViews(restricted, true, { world: true })).toEqual(restricted);
+    expect(withMemberViews(groups, true, { home: false, world: false })).toEqual(groups);
+  });
+  it.each(["en", "es"] as const)("links an authorized member to World in the same workspace in %s", locale => {
+    expect(render(example("today"), locale)).not.toContain("/world");
+    const html = render(example("today"), locale, true);
+    expect(html).toContain(`href="/${locale}/workspaces/test/world"`);
+    expect(html).toContain((locale === "en" ? en : es).nav.memberWorld);
+  });
   it("keeps the original modules and puts member views first on the phone", () => {
     const original = WORKSPACE_NAV_GROUPS.flatMap(g => g.items.map(i => i.href));
     const views = withMemberViews(WORKSPACE_NAV_GROUPS, true);

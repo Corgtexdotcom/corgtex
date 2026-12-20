@@ -1,0 +1,266 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
+import { Inspector } from "./Inspector";
+import { entryKey, home, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
+import { Pager, Rows, Switch, View } from "./View";
+import s from "./world.module.css";
+
+type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; mapOnly?: boolean };
+type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
+const first = { flowPage: 1, batchPage: 1 };
+type Part = "inbox" | "agents" | "operations";
+type Notice = { text: string; error?: boolean };
+
+export function World({ initial, api, base, focusEnabled, actionId, mapOnly = false }: Props) {
+  const [data, setData] = useState(initial);
+  const [opening, setOpening] = useState(mapOnly);
+  const [path, setPath] = useState<Focus[]>(actionId ? [home, { kind: "task", id: actionId }] : [home]);
+  const [flat, setFlat] = useState(false);
+  const [term, setTerm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(mapOnly);
+  const [taskRefresh, setTaskRefresh] = useState(0);
+  const [denied, setDenied] = useState(false);
+  const [notice, setNotice] = useState<Notice>();
+  const [pages, setPages] = useState<Pages>(first);
+  const [page, setPage] = useState<number>();
+  const panel = useRef<HTMLElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const sending = useRef(false);
+  const fullRead = useRef(0);
+  const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
+  const retry = useRef<{ payload: string; requestId: string } | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const me = initial.viewer.id;
+  const focus = path[path.length - 1];
+  const previous = path.at(-2);
+  const index = useMemo(() => makeIndex(data, opening), [data, opening]);
+  const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
+  const pageSize = place.kind === "campus" ? 7 : place.kind === "room" ? 6 : 8;
+  const total = Math.max(1, Math.ceil(place.entries.length / pageSize));
+  const current = Math.min(total - 1, page ?? place.page);
+  const entries = place.entries.slice(current * pageSize, (current + 1) * pageSize);
+  const q = term.trim().toLowerCase();
+  const results = q ? index.search.filter(e => [e.name, e.detail, e.kind].some(field => field.toLowerCase().includes(q))) : [];
+  const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
+
+  const refresh = useCallback(async (next: Pages, part?: Part) => {
+    request.current?.abort();
+    const control = new AbortController();
+    request.current = control;
+    setReading(true);
+    try {
+      const query = new URLSearchParams();
+      for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
+      if (part) query.set("part", part);
+      const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
+      if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
+      if (!response.ok) throw Error();
+      const fresh: Data | { memberId: string; workspaceId: string; changes: Partial<Data> } = await response.json();
+      if (control.signal.aborted) return false;
+      const partial = "changes" in fresh;
+      if ((partial ? fresh.memberId : fresh.viewer.id) !== me ||
+        (partial ? fresh.workspaceId : fresh.workspace.id) !== initial.workspace.id) {
+        setDenied(true);
+        return false;
+      }
+      const patch = partial ? fresh.changes : fresh;
+      if (!partial) {
+        fullRead.current = Date.now();
+        setOpening(false);
+      }
+      if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
+      setData(previous => ({ ...previous, ...patch }));
+      setPages(next);
+      return true;
+    } catch {
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, text: "Couldn’t refresh. Your view may be out of date." });
+      return false;
+    } finally {
+      if (request.current === control) { request.current = null; setReading(false); }
+    }
+  }, [api, me, initial.workspace.id]);
+
+  useEffect(() => {
+    if (mapOnly) void refresh(first);
+    else fullRead.current = Date.now();
+    return () => request.current?.abort();
+  }, [mapOnly, refresh]);
+  useEffect(() => {
+    if (!notice || notice.error) return;
+    const timer = setTimeout(() => setNotice(undefined), 3400);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (opening || denied || pages.before) return;
+    let stopped = false;
+    let last = Date.now();
+    let checking = false;
+    async function check() {
+      if (document.hidden || request.current || sending.current || checking) return;
+      checking = true;
+      try {
+        const response = await fetch(api + "?signal=1", { cache: "no-store" });
+        if (response.status === 401 || response.status === 403) { setDenied(true); return; }
+        if (!response.ok) return;
+        const signal = await response.json();
+        if (stopped || sending.current || request.current) return;
+        if (signal.memberId !== me) { setDenied(true); return; }
+        const expired = Date.now() - fullRead.current > 180000;
+        const interval = watchAgent ? 5500 : place.kind === "factory" ? 20000 : 180000;
+        const incoming = signal.event !== seen.current;
+        if (expired || incoming || Date.now() - last > interval) {
+          last = Date.now();
+          const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
+            : watchAgent ? "agents" : "operations";
+          if (await refresh(pages, part) && incoming) seen.current = signal.event;
+        }
+      } catch { /* A temporary outage leaves the current selection intact. */ }
+      finally { checking = false; }
+    }
+    const timer = setInterval(check, focus.kind === "person" || watchAgent ? 4000 : 12000);
+    document.addEventListener("visibilitychange", check);
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, [api, me, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+
+  function navigate(nextPath: Focus[]) {
+    if (sending.current) return;
+    const next = nextPath.at(-1)!;
+    setTerm("");
+    setPath(nextPath);
+    setPage(undefined);
+    if (panel.current) panel.current.scrollTop = 0;
+    const peerId = next.kind === "person" && next.id !== me && (pages.peerId || data.inbox.nextBefore) ? next.id : undefined;
+    if (pages.before || pages.peerId !== peerId) void refresh({ ...pages, before: undefined, peerId }, "inbox");
+  }
+  function go(kind: string, id = "", stage?: number) {
+    const next = { kind, id, stage };
+    if (kind === "home") return navigate([home]);
+    const prior = path.findIndex(f => matches(f, next));
+    const trail = ["receive", "create"].includes(focus.kind) ? path.slice(0, -1) : path;
+    navigate(prior === -1 ? [...trail, next] : path.slice(0, prior + 1));
+  }
+  function back() {
+    if (q) setTerm("");
+    else if (path.length > 1) navigate(path.slice(0, -1));
+  }
+  const send: PanelProps["send"] = async (command, success) => {
+    if (sending.current) return null;
+    sending.current = true;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const payload = JSON.stringify(command);
+      if (retry.current?.payload !== payload) retry.current = { payload, requestId: crypto.randomUUID() };
+      const kind = String(command.kind);
+      const input = kind === "COMPLETE" || kind === "STEP" || kind.startsWith("AGENT_") ? command : { ...command, requestId: retry.current.requestId };
+      const response = await fetch(api, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if (response.status === 401) setDenied(true);
+        if ([403, 404, 409].includes(response.status)) await refresh(pages);
+        setNotice({ error: true, text: result.error?.message || "Couldn’t save. Refresh and check the current record." });
+        return null;
+      }
+      retry.current = null;
+      const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: kind === "receive" ? 1 : pages.batchPage };
+      const part = kind.startsWith("AGENT_") ? "agents" :
+        ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
+        ["createFlow", "receive", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
+      const refreshed = await refresh(next, part);
+      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true });
+      return result;
+    } catch {
+      setNotice({ error: true, text: "Couldn’t verify the change. Refresh before trying again." });
+      return null;
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+
+  if (denied) return <p role="alert">Your access changed. <a href="">Reload this workspace</a>.</p>;
+  const props = { data, focus, go, send, busy };
+  const openOffer = data.inbox.items.some(i => i.recipientId === me && i.status === "pending");
+  const isList = flat || !!q;
+  const selection = focus.kind === "batch"
+    ? { kind: "stage", id: place.id, stage: data.batches.find(b => b.id === focus.id)?.stage } : focus;
+  return <div className={s.root} onKeyDown={e => {
+    if (e.key === "Escape" && !busy) { e.stopPropagation(); back(); }
+    if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea,select")) { e.preventDefault(); search.current?.focus(); }
+  }}>
+    <header className={s.header}>
+      <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
+      <label className={s.search}>
+        <Search size={17} />
+        <input aria-label="Search organization" placeholder="Find people, tasks, places…" ref={search}
+          value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
+            if (e.key === "Enter" && results.length === 1) go(results[0].kind, results[0].id);
+          }} />
+        {term && <button aria-label="Clear search" onClick={() => setTerm("")}><X size={16} /></button>}
+      </label>
+      <button className={s.icon} title="Refresh" disabled={busy || reading} aria-label="Refresh" onClick={async () => {
+        if (await refresh(pages)) setTaskRefresh(previous => previous + 1);
+      }}><RefreshCw size={16} /></button>
+      <button className={s.icon} title="Messages" aria-label="Messages" onClick={() => go("inbox")}>
+        <Inbox size={19} />{openOffer && <span className={s.dot} />}</button>
+      <button className={s.icon} title="My work" aria-label="My work" onClick={() => go("home")}>
+        <SquareCheckBig size={18} /><span className={s.brief}>My work</span></button>
+      {!opening && <span className={s.avatar} title={data.viewer.name}>{data.viewer.name.split(" ").slice(0, 2).map(part => part[0]).join("")}</span>}
+    </header>
+    <div className={s.content}>
+      <div className={s.map}>
+        <div className={s.topbar}>
+          <div className={s.crumb}>
+            {place.kind !== "campus" || q ? <>
+              <button aria-label="Organization" onClick={() => go("home")}><House size={16} /></button>
+              <ChevronRight size={14} />
+              <span className={s.truncate}>{q ? "Search" : place.name}</span>
+            </> : <span>Organization</span>}
+          </div>
+          <Switch flat={isList} setFlat={value => { setFlat(value); setTerm(""); }} />
+        </div>
+        {isList ?
+          <div className={s.flat} key={place.id + q}>
+            <Rows entries={q ? results : place.entries} focus={selection} go={go} size={30}
+              empty={<p>{opening ? "Waiting for the directory…" : q ? "No matches on this page." : "This space is empty."}</p>} />
+          </div>
+          : <View scene={sceneAt(data, place, entries)} entries={entries} lots={lotsAt(data, place)} go={go} focus={selection}
+            page={current} pages={total} setPage={setPage}
+            fallback={() => { setFlat(true); setNotice({ text: "3D is unavailable here. You can keep working in List." }); }} />}
+      </div>
+      <aside className={s.panel} ref={panel} aria-label="Work details" aria-busy={busy || reading}>
+        {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+        {opening ? <div className={s.stack}>
+          <h2>{place.name}</h2>
+          {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
+            <p role="alert">The directory couldn’t load.</p>
+            <button className={s.primary} onClick={() => refresh(first)}>Try again</button>
+          </>}
+          {base && <a href={base + "/actions"}>Open Actions</a>}
+        </div> : <>
+          <Inspector api={api} taskRefresh={taskRefresh} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+            offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
+              ? previous.id : undefined}
+            history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
+            older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
+          <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
+            go("home"); void refresh({ ...first, flowPage });
+          }} />
+          <Pager label="Batches" page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
+            if (place.kind === "factory") go("flow", place.id);
+            void refresh({ ...pages, batchPage });
+          }} />
+        </>}
+      </aside>
+    </div>
+    {notice && <div className={s.toast} role={notice.error ? "alert" : "status"}>
+      {notice.text}<button aria-label="Dismiss" onClick={() => setNotice(undefined)}><X size={16} /></button>
+    </div>}
+  </div>;
+}

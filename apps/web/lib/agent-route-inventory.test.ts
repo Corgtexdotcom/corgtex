@@ -166,6 +166,8 @@ describe("agent REST route authorization inventory fence", () => {
     ["POST", "focus/task-1"],
     ["POST", "focus/task-1/suggest"],
     ["GET", "member-day"],
+    ["GET", "world"],
+    ["POST", "world"],
     ["GET", "practices"],
     ["POST", "practices"],
     ["POST", "practices/search"],

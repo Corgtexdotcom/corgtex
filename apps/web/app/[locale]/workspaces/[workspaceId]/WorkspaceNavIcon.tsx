@@ -3,6 +3,7 @@
 import {
   BadgeCheck,
   Bell,
+  Box,
   Brain,
   CalendarDays,
   CheckSquare,
@@ -36,6 +37,7 @@ import type { WorkspaceNavIconName } from "@/lib/nav-config";
 
 const ICONS: Record<WorkspaceNavIconName, LucideIcon> = {
   home: Home,
+  world: Box,
   goals: Target,
   brain: Brain,
   tools: Wrench,

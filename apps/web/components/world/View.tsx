@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
+  Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, UserRound, Users } from "lucide-react";
+import type { Viewport } from "./scene";
+import { entryKey, matches, type Entry, type Focus, type PanelProps, type Scene } from "./model";
+import type { FactoryLot } from "./factory";
+import s from "./world.module.css";
+
+function Glyph({ kind }: { kind: string }) {
+  const Icon = ({ agent: Bot, task: CheckSquare, circle: Building2, flow: Factory, batch: Package, stage: Box,
+    person: UserRound, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
+  return <Icon size={17} aria-hidden />;
+}
+
+export function Badge({ entry }: { entry: Entry }) {
+  return entry.question ? <span className={s.question} aria-label="Needs review">?</span>
+    : entry.handoff ? <span className={s.handoff} aria-label="Handoff"><ArrowRightLeft size={13} /></span> : null;
+}
+
+export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
+  return <button className={s.item} aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
+    <span className={s.symbol}><Glyph kind={entry.kind} /></span>
+    <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}</span>
+    <Badge entry={entry} /><ChevronRight size={15} aria-hidden />
+  </button>;
+}
+
+export function Rows({ entries, go, focus, empty, size = 12 }: {
+  entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number;
+}) {
+  const [limit, setLimit] = useState(size);
+  if (!entries.length) return empty ?? null;
+  return <div className={s.rows}>
+    {entries.slice(0, limit).map(e => <Line key={entryKey(e)} entry={e} go={go}
+      active={focus && matches(focus, e)} />)}
+    {entries.length > limit && <button className={s.link} onClick={() => setLimit(n => n + size)}>Show more</button>}
+  </div>;
+}
+
+export function Pager({ page, more, change, label }: { page: number; more: boolean; change: (n: number) => void; label: string }) {
+  if (!more && page <= 1) return null;
+  return <div className={s.row}>
+    <button disabled={page <= 1} aria-label={"Previous " + label} onClick={() => change(page - 1)}><ArrowLeft size={15} /></button>
+    <small>{label} · {page}</small>
+    <button disabled={!more} aria-label={"Next " + label} onClick={() => change(page + 1)}><ArrowRight size={15} /></button>
+  </div>;
+}
+
+export function Switch({ flat, setFlat }: { flat: boolean; setFlat: (value: boolean) => void }) {
+  return <div className={s.switch} aria-label="View">
+    <button aria-label="3D view" aria-pressed={!flat} onClick={() => setFlat(false)}><Box size={16} />3D</button>
+    <button aria-label="List view" aria-pressed={flat} onClick={() => setFlat(true)}><List size={17} />List</button>
+  </div>;
+}
+
+export function View({ scene, entries, lots, focus, go, fallback, page, pages, setPage }: {
+  scene: Scene; entries: Entry[]; lots: FactoryLot[]; focus: Focus; go: PanelProps["go"]; fallback: () => void;
+  page: number; pages: number; setPage: (n: number) => void;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const labels = useRef<HTMLDivElement>(null);
+  const viewport = useRef<Viewport | null>(null);
+  const live = useRef({ entries, go, fallback, lots });
+  const [ready, setReady] = useState(false);
+  const signature = JSON.stringify(scene);
+
+  useEffect(() => {
+    live.current = { entries, go, fallback, lots };
+    viewport.current?.sync(lots);
+  }, [entries, go, fallback, lots]);
+
+  useEffect(() => {
+    let stopped = false;
+    const fail = () => { if (!stopped) live.current.fallback(); };
+    import("./scene").then(({ mount }) => {
+      if (stopped || !canvas.current || !labels.current) return;
+      const api = mount(canvas.current, labels.current, JSON.parse(signature) as Scene, (i, lotId) => {
+        const entry = live.current.entries[i];
+        if (lotId) live.current.go("batch", lotId);
+        else if (entry) live.current.go(entry.kind, entry.id, entry.stage);
+      }, fail);
+      viewport.current = api;
+      api.sync(live.current.lots);
+      setReady(true);
+    }).catch(fail);
+    return () => {
+      stopped = true;
+      viewport.current?.dispose();
+      viewport.current = null;
+    };
+  }, [signature]);
+
+  return <>
+    <canvas ref={canvas} className={s.canvas} aria-hidden />
+    {!ready && <span className={s.loading} role="status">Opening 3D view…</span>}
+    <div className={s.labels} ref={labels} hidden={!ready}>
+      {entries.map(e => <button key={entryKey(e)} title={e.name + " · " + e.detail}
+        className={s.pin} aria-pressed={matches(e, focus)} onClick={() => go(e.kind, e.id, e.stage)}>
+        <Badge entry={e} />
+        <span className={s.truncate}>{e.name}</span>
+      </button>)}
+    </div>
+    <div className={s.tools}>
+      {pages > 1 && <Pager label={scene.type === "room" ? "Seats" : "Places"} page={page + 1}
+        more={page + 1 < pages} change={n => setPage(n - 1)} />}
+      <div className={s.camera}>
+        {([
+          ["left", "Rotate left", RotateCcw], ["right", "Rotate right", RotateCw], ["reset", "Fit view", Reset],
+          ["out", "Zoom out", Minus], ["in", "Zoom in", Plus],
+        ] as const).map(([action, name, Icon]) => <button key={action} aria-label={name} title={name}
+          onClick={() => viewport.current?.move(action)}><Icon size={17} /></button>)}
+      </div>
+    </div>
+  </>;
+}

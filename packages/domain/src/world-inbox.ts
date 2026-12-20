@@ -1,0 +1,240 @@
+import { prisma, type AppActor } from "@corgtex/shared";
+import { Prisma, type Action, type WorldInboxEvent } from "@prisma/client";
+import { z } from "zod";
+import { updateAction } from "./actions";
+import { invariant } from "./errors";
+import { gatherModuleAccessContext } from "./module-access";
+import { getModuleByKey, resolveModuleAccess } from "./modules";
+import { practiceMemberWhere } from "./practices";
+import { readableArtifactIds } from "./source-lineage";
+import { readWorkItemListSnapshot } from "./work-item-readable-page";
+import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
+import { requireWorldAccess } from "./world-directory";
+
+type Tx = Prisma.TransactionClient;
+const id = z.string().trim().min(1).max(191).regex(/^[^\0]+$/);
+const uuid = z.string().uuid();
+const body = z.string().trim().max(2000).regex(/^[^\0]*$/);
+const command = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("CHAT"), requestId: uuid, recipientId: id, body: body.min(1) }),
+  z.strictObject({
+    kind: z.literal("OFFER"), requestId: uuid, recipientId: id, body, actionId: id,
+    expectedVersion: z.number().int().positive(), expectedUpdatedAt: z.iso.datetime().transform(s => new Date(s).toISOString()),
+  }),
+  z.strictObject({ kind: z.enum(["ACCEPT", "DECLINE", "WITHDRAW"]), requestId: uuid, offerId: uuid }),
+]);
+const optionsSchema = z.strictObject({ peerId: id.optional(), before: uuid.optional() });
+
+export type WorldInboxCommand = z.infer<typeof command>;
+export type WorldInboxItem = {
+  id: string;
+  senderId: string;
+  recipientId: string;
+  kind: WorldInboxCommand["kind"];
+  body: string;
+  offerId: string | null;
+  actionId: string | null;
+  actionTitle: string | null;
+  status: "pending" | "stale" | "accepted" | "declined" | "withdrawn" | null;
+  createdAt: string;
+};
+
+async function participants(db: Tx, workspaceId: string, ids: string[]) {
+  return db.member.findMany({
+    where: {
+      ...practiceMemberWhere(workspaceId), id: { in: ids },
+      workspace: { slug: { not: "jnj-demo" } }, AND: [{ user: { globalRole: "USER" } }],
+    },
+    select: {
+      id: true, role: true, practiceEpoch: true,
+      user: { select: { id: true, email: true, displayName: true, globalRole: true } },
+    },
+  });
+}
+type Participant = Awaited<ReturnType<typeof participants>>[number];
+
+async function requireModules(db: Tx, workspaceId: string, member: Participant) {
+  const context = await gatherModuleAccessContext({ workspaceId, db, memberId: member.id, role: member.role });
+  for (const key of ["actions", "members"]) {
+    const manifest = getModuleByKey(key);
+    invariant(manifest && resolveModuleAccess(context, manifest) !== "none",
+      403, "FORBIDDEN", "Member conversations are unavailable.");
+  }
+}
+
+async function requireViewer(db: Tx, actor: AppActor, workspaceId: string) {
+  const { memberId, userId, practiceEpoch, access } = await requireWorldAccess(db, actor, workspaceId);
+  invariant(access.members !== "none" && access.actions !== "none", 403, "FORBIDDEN", "Conversations are unavailable.");
+  return { id: memberId, userId, practiceEpoch };
+}
+
+function matchesRequest(row: WorldInboxEvent, data: WorldInboxCommand) {
+  if (row.kind !== data.kind) return false;
+  if (!("recipientId" in data)) return row.offerId === data.offerId;
+  return row.recipientId === data.recipientId && row.body === data.body && (data.kind === "CHAT" ||
+    (row.actionId === data.actionId && row.actionVersion === data.expectedVersion
+      && row.actionUpdatedAt?.toISOString() === data.expectedUpdatedAt));
+}
+
+function matchesOffer(action: Action, terms: Pick<WorldInboxEvent, "senderId" | "actionVersion" | "actionUpdatedAt">) {
+  return (action.status === "OPEN" || action.status === "IN_PROGRESS") && action.assigneeMemberId === terms.senderId
+    && action.version === terms.actionVersion && action.updatedAt.getTime() === terms.actionUpdatedAt?.getTime();
+}
+
+async function openOffer(tx: Tx, workspaceId: string, memberId: string, data: Extract<WorldInboxCommand, { offerId: string }>) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('world_inbox_offer'), hashtext(${data.offerId}))`;
+  const offer = await tx.worldInboxEvent.findFirst({
+    where: {
+      workspaceId, id: data.offerId, kind: "OFFER",
+      ...(data.kind === "WITHDRAW" ? { senderId: memberId } : { recipientId: memberId }),
+    },
+  });
+  invariant(offer?.actionId, 404, "NOT_FOUND", "Offer not found.");
+  const closed = await tx.worldInboxEvent.findUnique({
+    where: { workspaceId_offerId: { workspaceId, offerId: offer.id } }, select: { id: true },
+  });
+  invariant(!closed, 409, "OFFER_CLOSED", "This offer has already been resolved.");
+  return offer;
+}
+
+export async function commandWorldInbox(actor: AppActor, workspaceId: string, input: unknown) {
+  const parsed = command.safeParse(input);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid conversation request.");
+  const data = parsed.data;
+  return prisma.$transaction(async tx => {
+    const viewer = await requireViewer(tx, actor, workspaceId);
+    const key = { workspaceId, senderId: viewer.id, requestId: data.requestId };
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${viewer.id}), hashtext(${data.requestId}))`;
+    const previous = await tx.worldInboxEvent.findUnique({ where: { workspaceId_senderId_requestId: key } });
+    if (previous) {
+      invariant(previous.senderEpoch === viewer.practiceEpoch && matchesRequest(previous, data),
+        409, "IDEMPOTENCY_CONFLICT", "This request has already been used.");
+      return { id: previous.id };
+    }
+
+    const offer = "offerId" in data ? await openOffer(tx, workspaceId, viewer.id, data) : null;
+    const peerId = "recipientId" in data ? data.recipientId : data.kind === "WITHDRAW" ? offer?.recipientId : offer?.senderId;
+    invariant(peerId && peerId !== viewer.id, 400, "INVALID_INPUT", "Choose a colleague.");
+    const actionId = data.kind === "OFFER" ? data.actionId : offer?.actionId ?? null;
+    // Shared work item order: version lock, action row (also covers checklist changes), then seats.
+    if (actionId && (data.kind === "OFFER" || data.kind === "ACCEPT")) {
+      await acquireWorkItemAdvisoryLock(tx, "Action", actionId);
+      await tx.$queryRaw`SELECT id FROM "Action" WHERE id = ${actionId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+    }
+    const ids = [viewer.id, peerId];
+    await tx.$queryRaw`SELECT m.id FROM "Member" m JOIN "User" u ON u.id = m."userId"
+      WHERE m."workspaceId" = ${workspaceId} AND m.id = ANY(${ids}::text[]) ORDER BY m.id FOR SHARE OF m, u`;
+    const members = await participants(tx, workspaceId, ids);
+    const me = members.find(m => m.id === viewer.id && m.user.id === viewer.userId);
+    const peer = members.find(m => m.id === peerId);
+    invariant(me && me.practiceEpoch === viewer.practiceEpoch, 403, "FORBIDDEN", "Membership changed.");
+    invariant(peer, 404, "NOT_FOUND", "Colleague not found.");
+    await requireModules(tx, workspaceId, peer);
+    if (offer) {
+      invariant(members.some(m => m.id === offer.senderId && m.practiceEpoch === offer.senderEpoch)
+        && members.some(m => m.id === offer.recipientId && m.practiceEpoch === offer.recipientEpoch),
+      409, "OFFER_STALE", "Membership changed. Ask for a new offer.");
+    }
+
+    const actionVersion = data.kind === "OFFER" ? data.expectedVersion : offer?.actionVersion ?? null;
+    const actionUpdatedAt = data.kind === "OFFER" ? new Date(data.expectedUpdatedAt) : offer?.actionUpdatedAt ?? null;
+    if (data.kind === "OFFER" || data.kind === "ACCEPT") {
+      invariant(actionId && actionVersion && actionUpdatedAt, 409, "OFFER_STALE", "Action unavailable.");
+      const action = await tx.action.findFirst({
+        where: { workspaceId, id: actionId, isPrivate: false, archivedAt: null, duplicateOfActionId: null },
+      });
+      invariant(action && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(actionId)
+        && (await readableArtifactIds({ kind: "user", user: peer.user }, workspaceId, "Action", [action], tx)).has(actionId),
+      404, "NOT_FOUND", "Shared action unavailable.");
+      invariant(matchesOffer(action, { senderId: offer?.senderId ?? me.id, actionVersion, actionUpdatedAt }),
+        409, "VERSION_CONFLICT", "Work changed. Refresh and make a new offer.");
+      if (data.kind === "OFFER") {
+        // The action lock serializes separate send requests for the same revision.
+        const open = await tx.$queryRaw<{ id: string }[]>`SELECT e.id FROM "WorldInboxEvent" e
+          WHERE e."workspaceId" = ${workspaceId} AND e.kind = 'OFFER'
+            AND e."senderId" = ${me.id} AND e."senderEpoch" = ${me.practiceEpoch}
+            AND e."recipientId" = ${peer.id} AND e."recipientEpoch" = ${peer.practiceEpoch}
+            AND e."actionId" = ${actionId} AND e."actionVersion" = ${actionVersion} AND e."actionUpdatedAt" = ${actionUpdatedAt}
+            AND NOT EXISTS (SELECT 1 FROM "WorldInboxEvent" c WHERE c."workspaceId" = e."workspaceId" AND c."offerId" = e.id)
+          LIMIT 1`;
+        invariant(!open.length, 409, "OFFER_PENDING", "This colleague already has your offer.");
+      } else {
+        // Keep the canonical writer's authorization, lineage, history, audit and outbox in this transaction.
+        await updateAction(actor, { workspaceId, actionId, expectedVersion: actionVersion, assigneeMemberId: me.id, _tx: tx });
+      }
+    }
+    return tx.worldInboxEvent.create({
+      data: {
+        ...key, senderEpoch: me.practiceEpoch, recipientId: peer.id, recipientEpoch: peer.practiceEpoch,
+        kind: data.kind, offerId: offer?.id, actionId, actionVersion, actionUpdatedAt, body: "body" in data ? data.body : "",
+      },
+      select: { id: true },
+    });
+  });
+}
+
+const pageSize = 100;
+type Row = WorldInboxEvent & { closing: string | null };
+
+// Keep unresolved handoffs discoverable even in a busy conversation. The history
+// cursor refers only to the regular page, so pinned offers cannot skip messages.
+async function timeline(db: Tx, workspaceId: string, viewerId: string, options: z.infer<typeof optionsSchema>, pinned: boolean) {
+  const { peerId, before } = options;
+  return db.$queryRaw<Row[]>`
+    SELECT e.*, c.kind AS closing FROM "WorldInboxEvent" e
+    JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
+    JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"
+    LEFT JOIN "WorldInboxEvent" c ON c."workspaceId" = e."workspaceId" AND c."offerId" = e.id
+    ${pinned ? Prisma.sql`JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId"
+      AND a.version = e."actionVersion" AND a."updatedAt" = e."actionUpdatedAt" AND a."assigneeMemberId" = e."senderId"
+      AND a.status IN ('OPEN','IN_PROGRESS') AND NOT a."isPrivate" AND a."archivedAt" IS NULL AND a."duplicateOfActionId" IS NULL` : Prisma.empty}
+    WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${viewerId} OR e."recipientId" = ${viewerId})
+      ${peerId ? Prisma.sql`AND (e."senderId" = ${peerId} OR e."recipientId" = ${peerId})` : Prisma.empty}
+      ${pinned ? Prisma.sql`AND e.kind = 'OFFER' AND c.id IS NULL` : Prisma.empty}
+      ${before ? Prisma.sql`AND (e."createdAt", e.id) < (SELECT "createdAt", id FROM "WorldInboxEvent"
+        WHERE id = ${before} AND "workspaceId" = ${workspaceId} AND ("senderId" = ${viewerId} OR "recipientId" = ${viewerId}))` : Prisma.empty}
+    ORDER BY e."createdAt" DESC, e.id DESC LIMIT ${pinned ? pageSize : pageSize + 1}`;
+}
+
+function project(row: Row, action: Action | undefined): WorldInboxItem {
+  const { id, senderId, recipientId, kind, offerId, createdAt } = row;
+  invariant(kind === "CHAT" || kind === "OFFER" || kind === "ACCEPT" || kind === "DECLINE" || kind === "WITHDRAW",
+    409, "INVALID_STATE", "Conversation changed.");
+  const status = kind !== "OFFER" ? null : row.closing === "ACCEPT" ? "accepted" : row.closing === "DECLINE" ? "declined"
+    : row.closing === "WITHDRAW" ? "withdrawn" : action && matchesOffer(action, row) ? "pending" : "stale";
+  return {
+    id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
+    body: kind === "CHAT" || action ? row.body : "", actionId: action?.id ?? null, actionTitle: action?.title ?? null,
+  };
+}
+
+export async function readWorldInbox(actor: AppActor, workspaceId: string, options: { peerId?: string; before?: string } = {}) {
+  const parsed = optionsSchema.safeParse(options);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid conversation filters.");
+  const { member, items, nextBefore } = await readWorkItemListSnapshot(actor, workspaceId, async release => {
+    const db = release.db;
+    const member = await requireViewer(db, actor, workspaceId);
+    invariant(parsed.data.peerId !== member.id, 400, "INVALID_INPUT", "Choose a colleague.");
+    const history = await timeline(db, workspaceId, member.id, parsed.data, false);
+    const nextBefore = history.length > pageSize ? history[pageSize - 1].id : null;
+    const pinned = nextBefore && !options.before ? await timeline(db, workspaceId, member.id, parsed.data, true) : [];
+    const rows = Array.from(new Map([...history.slice(0, pageSize), ...pinned].map(row => [row.id, row])).values());
+    const people = await participants(db, workspaceId, [...new Set(rows.flatMap(r => [r.senderId, r.recipientId]))]);
+    const active = new Set(people.map(p => p.id));
+    const visible = rows.filter(r => active.has(r.senderId) && active.has(r.recipientId));
+    const actionIds = [...new Set(visible.flatMap(r => r.actionId ? [r.actionId] : []))];
+    const actions = new Map<string, Action>();
+    for (let offset = 0; offset < actionIds.length; offset += pageSize) {
+      const page = await db.action.findMany({
+        where: { workspaceId, id: { in: actionIds.slice(offset, offset + pageSize) }, isPrivate: false,
+          archivedAt: null, duplicateOfActionId: null },
+      });
+      for (const action of await release.admit("Action", page)) actions.set(action.id, action);
+    }
+    const items = visible.reverse().map(row => project(row, row.actionId ? actions.get(row.actionId) : undefined));
+    return { member, items, nextBefore };
+  }, "Action");
+  const latest = await requireViewer(prisma, actor, workspaceId);
+  invariant(latest.id === member.id && latest.practiceEpoch === member.practiceEpoch, 409, "SOURCE_CHANGED", "Membership changed.");
+  return { items, hasMore: nextBefore !== null, nextBefore };
+}

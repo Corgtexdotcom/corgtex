@@ -35,6 +35,17 @@ export function orderTasks(queue: FocusQueue, skipped: ReadonlyMap<string, strin
   return { groups, active: [...groups.RETURNED, ...groups.PRIORITY, ...groups.NORMAL] };
 }
 
+/** A link or explicit pick may open a parked task, without changing its
+ * placement. Never substitute a different task when the requested one is gone. */
+export function selectTask(queue: FocusQueue, skipped: ReadonlyMap<string, string>, id?: string, expectedUpdatedAt?: string) {
+  const order = orderTasks(queue, skipped);
+  const item = id ? queue.items.find(task => task.id === id) : order.active[0];
+  if (id && (!item || (expectedUpdatedAt !== undefined && item.updatedAt !== expectedUpdatedAt))) {
+    throw new Error("stale");
+  }
+  return { order, item };
+}
+
 export function queueEndpoint(workspaceId: string) {
   return "/api/workspaces/" + encodeURIComponent(workspaceId) + "/focus";
 }

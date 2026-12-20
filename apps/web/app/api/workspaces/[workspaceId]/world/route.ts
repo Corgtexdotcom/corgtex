@@ -1,0 +1,24 @@
+import { NextResponse } from "next/server";
+import { commandWorld, readWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest } from "@corgtex/domain";
+import { checkApiDemoGuard } from "@/lib/demo-guard";
+import { validateBody } from "@/lib/http";
+import { withWorkspaceRoute } from "@/lib/route-handler";
+import { requireLocalJson } from "../focus/input";
+
+export const dynamic = "force-dynamic";
+const headers = { "Cache-Control": "private, no-store" };
+
+export const GET = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
+  const options = Object.fromEntries(req.nextUrl.searchParams);
+  if (options.part) return NextResponse.json(await readWorldUpdate(actor, workspaceId, options), { headers });
+  if (options.task) return NextResponse.json(await readWorldTask(actor, workspaceId, options.task), { headers });
+  if (options.signal === "1") return NextResponse.json(await worldInboxSignal(actor, workspaceId), { headers });
+  return NextResponse.json(await readWorld(actor, workspaceId, options), { headers });
+});
+
+export const POST = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
+  requireLocalJson(req);
+  const input = await validateBody(req, worldRequest);
+  await checkApiDemoGuard(workspaceId);
+  return NextResponse.json(await commandWorld(actor, workspaceId, input), { headers });
+});

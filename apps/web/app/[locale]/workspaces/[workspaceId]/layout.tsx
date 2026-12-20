@@ -30,7 +30,7 @@ import { getMobileCaptureActions } from "@/lib/workspace-add-actions";
 import { getProductFeedbackTargetWorkspace } from "@/lib/product-feedback";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { hasActiveWorkspaceSupport } from "@corgtex/domain";
+import { canOpenWorld, hasActiveWorkspaceSupport } from "@corgtex/domain";
 import { LifeBuoy } from "lucide-react";
 
 export const dynamic = "force-dynamic";
@@ -149,9 +149,10 @@ export default async function WorkspaceLayout({
     && !await prisma.workspaceSupportGrant.findUnique({
       where: { workspaceId_userId: { workspaceId, userId: actor.user.id } }, select: { role: true },
     });
-  const visibleNavGroups = memberHome
-    ? withMemberViews(allowedNavGroups, process.env.CORGTEX_PRACTICES === "1")
-    : allowedNavGroups;
+  const world = process.env.CORGTEX_WORLD === "1" && !isDemo && !!moduleAccess?.actions
+    && moduleAccess.actions !== "none" && await canOpenWorld(actor, workspaceId);
+  const visibleNavGroups = withMemberViews(allowedNavGroups, process.env.CORGTEX_PRACTICES === "1",
+    { home: Boolean(memberHome), world });
   const showPlatformAdmin = isGlobalOperator(actor);
   const showSelfServeOnboarding = !isDemo && workspaceRuntime?.plan !== "ENTERPRISE_MANAGED" && Boolean(onboardingState);
   const intercomConfigured = Boolean(process.env.NEXT_PUBLIC_INTERCOM_APP_ID);

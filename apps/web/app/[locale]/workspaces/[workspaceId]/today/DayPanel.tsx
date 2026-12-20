@@ -109,8 +109,8 @@ function Work({ day, base, checked }: { day: MemberDay; base: string; checked: s
   );
 }
 
-type Props = { day: MemberDay; workspaceId: string; base: string };
-export function DayPanel({ day, workspaceId, base }: Props) {
+type Props = { day: MemberDay; workspaceId: string; base: string; world?: boolean };
+export function DayPanel({ day, workspaceId, base, world }: Props) {
   const t = useTranslations("memberDay");
   const locale = useLocale();
   const team = day.view === "team";
@@ -202,6 +202,7 @@ export function DayPanel({ day, workspaceId, base }: Props) {
         <nav className={styles.tabs} aria-label={t("views")}>
           <a aria-current={!team ? "page" : undefined} href={base + "/today"}>{t("today")}</a>
           <a aria-current={team ? "page" : undefined} href={base + "/team"}>{t("team")}</a>
+          {world && <a href={base + "/world"}>{t("world")}</a>}
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>

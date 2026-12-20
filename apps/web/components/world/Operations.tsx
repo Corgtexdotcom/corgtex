@@ -1,0 +1,368 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+import {
+  ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MessageCircle, Plus, Trash2,
+} from "lucide-react";
+import type { PanelProps } from "./model";
+import { Rows } from "./View";
+import s from "./world.module.css";
+
+type Data = PanelProps["data"];
+type Flow = Data["flows"][number];
+type Stage = Flow["stages"][number];
+type Batch = Data["batches"][number];
+type RouteProps = PanelProps & { flow: Flow };
+type BatchProps = RouteProps & { batch: Batch };
+const number = new Intl.NumberFormat("en-US");
+const count = (n: number) => number.format(n);
+const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const status = { active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
+const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";
+const statusLabel = (flow: Flow, batch: Batch) =>
+  batch.status === "shipped" && flow.finish === "complete" ? "Completed" : status[batch.status];
+const stations = {
+  receiving: "Receiving dock", assembly: "Workstation", quality: "Inspection", packing: "Packing", dispatch: "Dispatch dock",
+};
+
+type Step = {
+  key: number; name: string; kind: string; circleId: string; roleId: string; minYield: string;
+};
+function step(key: number, name = "", kind = "", minYield = ""): Step {
+  return { key, name, kind, minYield, circleId: "", roleId: "" };
+}
+const presets = {
+  production: {
+    title: "Production line", unit: "units", output: "Finished goods",
+    stages: [step(0, "Receiving", "receiving"), step(1, "Assembly", "assembly"), step(2, "Quality", "quality", "95"),
+      step(3, "Packing", "packing"), step(4, "Dispatch", "dispatch")],
+  },
+  service: {
+    title: "Client delivery", unit: "requests", output: "Completed requests",
+    stages: [step(0, "Intake", "receiving"), step(1, "Delivery team", "assembly"),
+      step(2, "Peer review", "quality"), step(3, "Client handoff", "dispatch")],
+  },
+  custom: { title: "", unit: "", output: "", stages: [step(0)] },
+};
+
+function owner(data: Data, stage: Pick<Stage, "roleId" | "circleId">) {
+  const circle = data.circles.find(c => c.id === stage.circleId);
+  const role = data.roles.find(r => r.id === stage.roleId && r.circleId === circle?.id);
+  return role?.name ?? circle?.name ?? (stage.circleId ? "Owner unavailable" : "Workspace admins");
+}
+
+function validateText(event: FormEvent<HTMLFormElement>) {
+  const field = event.target;
+  if ((field instanceof HTMLInputElement && field.type === "text" || field instanceof HTMLTextAreaElement) && field.required) {
+    field.setCustomValidity(field.value.trim() ? "" : "Enter a value.");
+  }
+}
+
+function CreateFlow({ data, busy, send, go }: PanelProps) {
+  const [template, setTemplate] = useState<keyof typeof presets>("production");
+  const [steps, setSteps] = useState(presets.production.stages);
+  const nextKey = useRef(8);
+  function edit(index: number, change: Partial<Step>) {
+    setSteps(steps.map((item, i) => i === index ? { ...item, ...change } : item));
+  }
+  function move(index: number, to: number) {
+    const updated = [...steps];
+    updated.splice(to, 0, ...updated.splice(index, 1));
+    setSteps(updated);
+  }
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const stages = steps.map(({ name, kind, circleId, roleId, minYield }) => ({
+      name, ...(kind && { kind }), ...(circleId && { circleId }), ...(roleId && { roleId }),
+      ...(minYield !== "" && { minYield: Number(minYield) }),
+    }));
+    const result = await send({
+      kind: "createFlow", title: form.get("title"), output: form.get("output"), unit: form.get("unit"), stages,
+      finish: template === "production" ? "ship" : "complete",
+    }, "Flow created");
+    if (result?.flowId) go("flow", result.flowId);
+  }
+  const preset = presets[template];
+  return <>
+    <h2>New flow</h2>
+    <form onSubmit={create} onInput={validateText}>
+      <label>Starting point
+        <select value={template} onChange={event => {
+          const key = event.target.value as keyof typeof presets;
+          setTemplate(key);
+          setSteps(presets[key].stages);
+        }}>
+          <option value="production">Production line</option>
+          <option value="service">Client delivery</option>
+          <option value="custom">Start from scratch</option>
+        </select>
+      </label>
+      <div className={s.stack} key={template}>
+        <label>Flow name<input name="title" required maxLength={100} defaultValue={preset.title} placeholder="Order fulfillment" /></label>
+        <label>Output<input name="output" required maxLength={120} defaultValue={preset.output} placeholder="Packed orders" /></label>
+        <label>Unit counted at every stage<input name="unit" required maxLength={40} defaultValue={preset.unit} placeholder="orders" /></label>
+      </div>
+      <h3>Stages</h3>
+      <small className={s.muted}>Open a stage to assign a circle or role. Unassigned stages are run by workspace admins.</small>
+      {steps.map((item, i) => <details className={s.block} key={`${template}-${item.key}`} open={item.key >= 8 || template === "custom"}>
+        <summary>{i + 1}. {item.name || "New stage"}
+          <br /><small className={s.muted}>{owner(data, item)}{item.minYield ? ` · ${item.minYield}% minimum` : ""}</small>
+        </summary>
+        <div className={s.stack}>
+          <label>Stage name<input required maxLength={80} value={item.name} onChange={e => edit(i, { name: e.target.value })} /></label>
+          <label>Responsible circle
+            <select value={item.circleId} onChange={e => edit(i, { circleId: e.target.value, roleId: "" })}>
+              <option value="">Workspace admins</option>
+              {data.circles.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+          {item.circleId && <label>Who can act
+            <select value={item.roleId} onChange={e => edit(i, { roleId: e.target.value })}>
+              <option value="">Any role in this circle</option>
+              {data.roles.filter(r => r.circleId === item.circleId).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </label>}
+          <label>Station
+            <select value={item.kind} onChange={e => edit(i, { kind: e.target.value })}>
+              <option value="">Automatic</option>
+              {Object.entries(stations).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+          </label>
+          <label>Minimum yield (%)
+            <input type="number" min="0" max="100" step="0.01" placeholder="No check" value={item.minYield}
+              onChange={e => edit(i, { minYield: e.target.value })} />
+          </label>
+          <small className={s.muted}>Lower outputs pause here for a decision.</small>
+          <div className={s.row}>
+            <button type="button" aria-label="Move earlier" title="Move earlier" disabled={!i} onClick={() => move(i, i - 1)}><ArrowUp size={16} /></button>
+            <button type="button" aria-label="Move later" title="Move later" disabled={i === steps.length - 1} onClick={() => move(i, i + 1)}><ArrowDown size={16} /></button>
+            <button type="button" disabled={steps.length === 1} onClick={() => setSteps(steps.filter(row => row !== item))}>
+              <Trash2 size={15} /> Remove
+            </button>
+          </div>
+        </div>
+      </details>)}
+      {steps.length < 8 && <button type="button" className={s.link} onClick={() => setSteps([...steps, step(nextKey.current++)])}>
+        <Plus size={16} /> Add stage
+      </button>}
+      <button className={s.primary} disabled={busy}>Create flow</button>
+    </form>
+  </>;
+}
+
+function Receive({ flow, busy, send, go }: RouteProps) {
+  async function receive(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const result = await send({
+      kind: "receive", flowId: flow.id, label: form.get("label"), supplier: form.get("supplier"), units: Number(form.get("units")),
+    }, "Batch received");
+    if (result?.batchId) go("batch", result.batchId);
+  }
+  return <>
+    <small className={s.eyebrow}>{flow.title}</small>
+    <h2>Receive a batch</h2>
+    <form onSubmit={receive} onInput={validateText}>
+      <label>Batch name<input name="label" required maxLength={100} placeholder="Order or delivery reference" /></label>
+      <label>Supplier or source<input name="supplier" required maxLength={120} placeholder="Company or team" /></label>
+      <label>Quantity in {flow.unit}<input name="units" type="number" inputMode="numeric" required min="1" max="1000000000" /></label>
+      <button className={s.primary} disabled={busy}>Receive at {flow.stages[0].name}</button>
+    </form>
+  </>;
+}
+
+function Responsibility({ stage, data, go }: Pick<PanelProps, "data" | "go"> & { stage: Stage }) {
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(5);
+  const circle = data.circles.find(c => c.id === stage.circleId);
+  const roles = data.roles.filter(r => r.circleId === stage.circleId && (!stage.roleId || r.id === stage.roleId));
+  const members = new Set(roles.flatMap(r => r.memberIds));
+  const people = data.people.filter(p => members.has(p.id) && p.id !== data.viewer.id && p.name.toLowerCase().includes(search.toLowerCase()));
+  return <div className={s.stack}>
+    <h3>Responsible</h3>
+    {circle ? <button type="button" className={s.link} onClick={() => go("circle", circle.id)}>
+      {circle.name}{stage.roleId && roles[0] ? ` · ${roles[0].name}` : ""} <ChevronRight size={15} />
+    </button> : <p>{owner(data, stage)}</p>}
+    {members.size > 5 && <input type="search" value={search} onChange={e => setSearch(e.target.value)}
+      placeholder="Find a colleague" aria-label="Find an owner" />}
+    {people.slice(0, limit).map(person => <button key={person.id} className={s.item} onClick={() => go("person", person.id)}>
+      <MessageCircle size={15} /> {person.name}
+    </button>)}
+    {people.length > limit && <button className={s.link} onClick={() => setLimit(limit + 5)}>Show more</button>}
+    {circle && !members.size && <small className={s.muted}>No current role holders visible. A workspace admin can act here.</small>}
+  </div>;
+}
+
+function Advance({ batch, flow, busy, send }: BatchProps) {
+  const [units, setUnits] = useState(String(batch.units));
+  const [asking, setAsking] = useState(false);
+  const amount = Number(units);
+  const next = flow.stages[batch.stage + 1];
+  const minimum = flow.stages[batch.stage].minYield ?? 0;
+  const valid = Number.isInteger(amount) && amount > 0 && amount <= batch.units;
+  const pause = valid && amount * 10_000 < batch.units * Math.round(minimum * 100);
+  const move = next ? `Move to ${next.name}` : `${finalLabel(flow)} ${valid ? count(amount) : ""} ${flow.unit}`;
+  const ref = { batchId: batch.id, version: batch.version };
+  if (asking) return <form onInput={validateText} onSubmit={event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    void send({ ...ref, kind: "hold", question: form.get("question") }, "Batch on hold");
+  }}>
+    <label>What needs a decision?<textarea required name="question" maxLength={400} rows={3} /></label>
+    <div className={s.row}>
+      <button className={s.primary} disabled={busy}>Put on hold</button>
+      <button type="button" className={s.link} onClick={() => setAsking(false)}>Cancel</button>
+    </div>
+  </form>;
+  return <form onSubmit={event => {
+    event.preventDefault();
+    const success = next ? "Batch moved" : flow.finish === "complete" ? "Batch completed" : "Batch shipped";
+    void send({ ...ref, kind: "advance", units: amount }, pause ? "Held for review" : success);
+  }}>
+    <label>Output in {flow.unit}
+      <input type="number" inputMode="numeric" required min="1" max={batch.units} value={units} onChange={e => setUnits(e.target.value)} />
+    </label>
+    {pause ? <small className={s.warning}>Below {minimum}% yield. This pauses the batch for review before any loss is recorded.</small>
+      : valid && amount < batch.units && <small className={s.warning}>{count(batch.units - amount)} {flow.unit} will be recorded as lost.</small>}
+    {minimum > 0 && !pause && <small className={s.muted}>Minimum yield {minimum}%</small>}
+    <button className={s.primary} disabled={busy || !valid}>{pause ? "Report for review" : move} <ArrowRight size={16} /></button>
+    <button type="button" className={s.link} onClick={() => setAsking(true)}><CirclePause size={15} /> Hold for a decision</button>
+  </form>;
+}
+
+function Resolve({ batch, flow, busy, send }: BatchProps) {
+  const [decision, choose] = useState<"release" | "rework" | "reject">();
+  const next = flow.stages[batch.stage + 1];
+  const previous = flow.stages[Math.max(0, batch.stage - 1)];
+  const release = batch.proposedUnits === null ? "Resume at this stage."
+    : `${next ? "Send" : finalLabel(flow)} ${count(batch.proposedUnits)} ${flow.unit}${next ? ` to ${next.name}` : ""} and record ${count(batch.units - batch.proposedUnits)} lost.`;
+  const options = [
+    ["release", batch.proposedUnits === null ? "Resume" : "Accept loss", release],
+    ["rework", "Rework", `Return ${count(batch.units)} ${flow.unit} to ${previous.name}.`],
+    ["reject", "Reject", `Close this batch and record all remaining ${count(batch.units)} ${flow.unit} as lost.`],
+  ] as const;
+  const selected = options.find(option => option[0] === decision);
+  return <form onInput={validateText} onSubmit={event => {
+    event.preventDefault();
+    if (!decision) return;
+    const note = new FormData(event.currentTarget).get("note");
+    void send({ kind: "resolve", batchId: batch.id, version: batch.version, decision, note }, "Decision recorded");
+  }}>
+    <div className={s.row} role="group" aria-label="Resolve hold">
+      {options.map(([key, label]) => <button type="button" key={key} aria-pressed={key === decision}
+        className={key === decision ? s.primary : undefined} onClick={() => choose(key)}>{label}</button>)}
+    </div>
+    {selected && <>
+      <p aria-live="polite">{selected[2]}</p>
+      <label>Reason<textarea name="note" rows={2} required maxLength={400} /></label>
+      <button className={s.primary} disabled={busy}>{decision === "reject" ? "Reject batch" : "Confirm decision"}</button>
+    </>}
+  </form>;
+}
+
+function BatchDetails(props: BatchProps) {
+  const { batch, flow } = props;
+  const stage = flow.stages[batch.stage];
+  const closed = batch.status === "shipped" || batch.status === "rejected";
+  return <>
+    <small className={s.eyebrow}>{closed ? statusLabel(flow, batch) : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
+    <h2>{batch.label}</h2>
+    <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>
+    {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
+    {batch.question && <div className={s.warning}>
+      <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
+      <p>{batch.question}</p>
+    </div>}
+    {batch.canAct && (batch.status === "held" ? <Resolve {...props} /> : <Advance {...props} />)}
+    {!closed && <div className={s.divider}>
+      <Responsibility {...props} stage={stage} />
+    </div>}
+    <details className={s.divider} open={closed}>
+      <summary>Recent activity</summary>
+      <div className={s.stack}>
+        {batch.events.slice().reverse().map(event => <div key={event.version}>
+          <small className={s.muted}><time dateTime={event.at}>{when.format(new Date(event.at))}</time></small>
+          <p>{event.summary}</p>
+        </div>)}
+      </div>
+    </details>
+  </>;
+}
+
+function BatchList({ data, flow, go, focus }: RouteProps) {
+  const stage = focus.kind === "stage" ? focus.stage : undefined;
+  const batches = data.batches.filter(b => b.flowId === flow.id && (stage === undefined || stage === b.stage));
+  const open = batches.filter(b => b.status === "held" || b.status === "active")
+    .sort((a, b) => Number(!!b.question) - Number(!!a.question));
+  const completed = batches.filter(b => b.status === "shipped" || b.status === "rejected");
+  const expected = flow.totals.stages.reduce((sum, item, i) =>
+    sum + (stage === undefined || stage === i ? item.active + item.held : 0), 0);
+  function row(b: Batch) {
+    const label = b.status === "active" ? flow.stages[b.stage].name : statusLabel(flow, b);
+    return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
+  }
+  return <div className={s.stack}>
+    <h3>Open batches</h3>
+    <Rows entries={open.map(row)} go={go} size={5} />
+    {!expected && <p className={s.muted}>No open batches here.</p>}
+    {expected > open.length && <small className={s.muted}>{count(expected - open.length)} on other batch pages.</small>}
+    {completed.length > 0 && <details>
+      <summary>Closed batches · {completed.length}</summary>
+      <Rows entries={completed.map(row)} go={go} size={5} />
+    </details>}
+  </div>;
+}
+
+function Route(props: RouteProps) {
+  const { flow, focus, data, go } = props;
+  const index = focus.kind === "stage" ? focus.stage : undefined;
+  const stage = index === undefined ? undefined : flow.stages[index];
+  const { received, shipped, inProgress, scrap } = flow.totals;
+  return <>
+    {stage && index !== undefined && <small className={s.eyebrow}>Stage {index + 1} of {flow.stages.length}</small>}
+    <h2>{stage?.name ?? flow.title}</h2>
+    {stage ? <p className={s.muted}>{stage.minYield ? `Minimum yield ${stage.minYield}% · ` : ""}
+      {count(flow.totals.stages[index!].units)} {flow.unit} here</p>
+      : <div className={s.block}>
+        <small className={s.eyebrow}>Output</small>
+        <h3>{flow.output}</h3>
+        <p>{count(shipped)} of {count(received)} {flow.unit} {flow.finish === "complete" ? "completed" : "shipped"}</p>
+        <small className={s.muted}>{count(inProgress)} in progress · {count(scrap)} lost</small>
+      </div>}
+    {flow.canReceive && (!stage || index === 0) && <button type="button" className={s.primary} onClick={() => go("receive", flow.id)}>
+      <Plus size={16} /> Receive batch
+    </button>}
+    <BatchList {...props} />
+    <div className={s.divider}>
+      {stage ? <Responsibility {...props} stage={stage} /> : <div className={s.stack}>
+        <h3>Stages</h3>
+        {flow.stages.map((step, i) => {
+          const { active, held } = flow.totals.stages[i];
+          return <button type="button" key={i} className={s.item} onClick={() => go("stage", flow.id, i)}>
+            <span className={s.grow}><strong>{i + 1}. {step.name}</strong><br />
+              <small className={s.muted}>{owner(data, step)}</small>
+            </span>
+            {(held > 0 || active > 0) && <small className={held ? s.warning : s.tag}>{held ? `${held} held` : active}</small>}
+            <ChevronRight size={16} />
+          </button>;
+        })}
+      </div>}
+    </div>
+  </>;
+}
+
+export function Operations(props: PanelProps) {
+  const { data, focus, go } = props;
+  if (focus.kind === "create" && data.canCreate) return <CreateFlow {...props} />;
+  const batch = focus.kind === "batch" ? data.batches.find(b => b.id === focus.id) : undefined;
+  const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
+  if (flow && batch) return <BatchDetails key={`${batch.id}-${batch.version}`} {...props} flow={flow} batch={batch} />;
+  if (flow && focus.kind === "receive" && flow.canReceive) return <Receive key={flow.id} {...props} flow={flow} />;
+  if (flow) return <Route key={`${flow.id}-${focus.stage}`} {...props} flow={flow} />;
+  return <>
+    <h2>Unavailable here</h2>
+    <p className={s.muted}>This record may have moved to another page or changed access.</p>
+    <button type="button" className={s.link} onClick={() => go("home")}>View organization</button>
+  </>;
+}

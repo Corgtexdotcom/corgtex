@@ -29,6 +29,23 @@ const agentId = randomUUID(); const terminalEventId = randomUUID(); const termin
 const targetPassword = "synthetic-target-password-must-remain";
 const sourcePassword = "synthetic-source-password";
 
+async function seedWorld(tenant: string) {
+  const members = (await source.query('SELECT id FROM "Member" WHERE "workspaceId"=$1 ORDER BY id', [tenant])).rows;
+  const sender = members[0].id;
+  const flow = randomUUID(); const batch = randomUUID(); const request = randomUUID();
+  await source.query(`INSERT INTO "WorldInboxEvent" (id,"workspaceId","senderId","recipientId","senderEpoch","recipientEpoch","requestId",kind,body)
+    VALUES ($1,$2,$3,$4,0,0,$5,'CHAT','Check delivery')`, [randomUUID(), tenant, sender, members[1].id, randomUUID()]);
+  await source.query(`INSERT INTO "WorldFlow" (id,"workspaceId",title,definition,"createdByMemberId")
+    VALUES ($1,$2,'Orders','{"unit":"kits","output":"Orders","stages":[{"name":"Dispatch"}]}',$3)`, [flow, tenant, sender]);
+  await source.query(`INSERT INTO "WorldBatch" (id,"workspaceId","flowId",label,version,state,"updatedAt")
+    VALUES ($1,$2,$3,'Kit A',1,$4,now())`, [batch, tenant, flow, {
+    supplier: "Warehouse", received: 2, units: 2, scrap: 0, reworks: 0, status: "active", stage: 0, question: null, proposedUnits: null,
+  }]);
+  await source.query(`INSERT INTO "WorldFlowEvent" (id,"workspaceId","flowId","batchId","requestId","actorMemberId",version,command,summary)
+    VALUES ($1,$2,$3,$4,$5,$6,1,$7,'Received kits')`, [randomUUID(), tenant, flow, batch, request, sender,
+    { kind: "receive", requestId: request, flowId: flow, label: "Kit A", supplier: "Warehouse", units: 2 }]);
+}
+
 // Every URL is generated from this test's own ephemeral container. Ambient
 // DATABASE_URL and existing local containers are never consumed or mutated.
 function connectionString(database: string) {
@@ -73,6 +90,11 @@ before(async () => {
     env: { ...process.env, NODE_ENV: "test", DATABASE_URL: connectionString("transfer_source"), TRANSFER_TEST_WORKSPACE: workspaceId, TRANSFER_TEST_USER: newUser }, encoding: "utf8", timeout: 30_000,
   }).trim().split("\n").at(-1)!;
   const nativeOwner = (await source.query('SELECT id FROM "Member" WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, newUser])).rows[0].id;
+  await source.query(`INSERT INTO "Workspace" (id,slug,name,"updatedAt") VALUES ($1,$1,'Unrelated source tenant',now())`, [otherWorkspace]);
+  await source.query(`INSERT INTO "Member" (id,"workspaceId","userId") VALUES ($1,$3,$4),($2,$3,$5)`,
+    [randomUUID(), randomUUID(), otherWorkspace, newUser, linkedSourceUser]);
+  await seedWorld(workspaceId);
+  await seedWorld(otherWorkspace);
   for (const mode of ["DIRECT_MEMBER_UPLOAD", "AUDIO_UPLOAD"]) await source.query(`INSERT INTO "NativeTranscriptInput" (id,"workspaceId",mode,"ownerMemberId","submittedByUserId","encryptedPayloadJson","payloadHash") VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [randomUUID(), workspaceId, mode, nativeOwner, newUser, `preserved:${mode}:original ciphertext`, "a".repeat(64)]);
   await source.query(`INSERT INTO "NativeTranscriptInput" (id,"workspaceId",mode,"recordingId","recorderAttemptId","recorderMeetingId","recorderBindingId","recorderProvider","encryptedPayloadJson","payloadHash") VALUES ($1,$2,'RECORDER',$3,$4,$5,$6,'RECALL_AI','preserved:RECORDER:original ciphertext',$7)`,
@@ -196,6 +218,28 @@ test("integrated inactive import preserves existing tenant, target identity, sel
   assert.equal((await target.query('SELECT status FROM "Event" WHERE id=$1', [terminalEventId])).rows[0].status, "DISPATCHED");
   assert.equal((await target.query(`SELECT count(*) FROM "WorkflowJob" WHERE "workspaceId"=$1 AND status='PENDING' AND "runAfter"<=now()`, [workspaceId])).rows[0].count, "0");
   assert.ok(Number((await target.query(`SELECT count(*) FROM "Event" WHERE "workspaceId"=$1 AND status='PENDING' AND type='source-permission.changed'`, [workspaceId])).rows[0].count) > 0);
+}));
+
+test("World transfers only the selected tenant and cascades a workspace deletion through its batches", async () => withTarget(async (target) => {
+  await importTenantSnapshot(target, snapshot, options());
+  const tables = ["WorldInboxEvent", "WorldFlow", "WorldBatch", "WorldFlowEvent"];
+  for (const table of tables) {
+    const receipt = snapshot.dispositions.find(row => row.table === table);
+    assert.equal(receipt?.sourceRows, "2");
+    assert.equal(receipt?.selectedRows, "1");
+    const sql = `SELECT row_to_json(r)::text AS value FROM "${table}" r`;
+    assert.deepEqual((await target.query(sql)).rows, (await source.query(`${sql} WHERE "workspaceId"=$1`, [workspaceId])).rows);
+  }
+  await assert.rejects(target.query('UPDATE "WorldBatch" SET "workspaceId"=$1 WHERE "workspaceId"=$2',
+    [otherWorkspace, workspaceId]), { code: "23503" });
+  // Exercise cascade on the disposable source sibling, preserving both fixtures for later cases.
+  await source.query("BEGIN");
+  try {
+    await source.query('DELETE FROM "Workspace" WHERE id=$1', [otherWorkspace]);
+    for (const table of tables) {
+      assert.deepEqual((await source.query(`SELECT "workspaceId" FROM "${table}"`)).rows, [{ workspaceId }]);
+    }
+  } finally { await source.query("ROLLBACK"); }
 }));
 
 test("workspace, inactive membership and marker receipt become visible together at commit", async () => withTarget(async (target, observer) => {

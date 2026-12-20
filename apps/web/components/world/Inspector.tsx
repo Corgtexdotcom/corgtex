@@ -1,0 +1,302 @@
+import type { WorldTask } from "@corgtex/domain";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
+import { agentStatus, count, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { Operations } from "./Operations";
+import { Line, Rows } from "./View";
+import s from "./world.module.css";
+
+type Props = PanelProps & {
+  api: string; base?: string; focusEnabled?: boolean; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
+  offer?: string; taskRefresh: number;
+};
+type Item = Data["inbox"]["items"][number];
+
+function RecordLink({ base, path, name }: { base?: string; path: string; name: string }) {
+  return base ? <a href={base + path}>{name}<ArrowUpRight size={14} /></a> : null;
+}
+function actionRevision(a: Data["actions"][number]) {
+  return { actionId: a.id, expectedVersion: a.version, expectedUpdatedAt: a.updatedAt };
+}
+
+function Start({ data, index, go, base, focusEnabled }: Props) {
+  const questions = index.directory.filter(e => e.question);
+  const holds = index.batches.filter(e => e.question);
+  const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
+  const attention = [...offers.map(m => ({
+    kind: "person", id: m.senderId, name: m.actionTitle ?? "Handoff", detail: index.people.get(m.senderId) + " offered a handoff",
+  })), ...questions.map(e => ({ ...e, name: e.name + " has a question", detail: "Review draft" })),
+  ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] }))];
+  const recent = data.inbox.items.at(-1);
+  return <>
+    <div className={s.stack}>
+      <small className={s.eyebrow}>Your workspace</small>
+      <h2>{attention.length ? "Needs your attention" : "Your work"}</h2>
+      {attention.length > 0 && <Rows entries={attention} go={go} size={4} />}
+    </div>
+    <div className={s.divider}>
+      <div className={s.row}><h3 className={s.grow}>My tasks · {index.mine.length}</h3>
+        {focusEnabled && <RecordLink base={base} path="/today?focus=1" name="Focus" />}</div>
+      <Rows go={go} entries={index.mine.map(t => ({ ...t, detail: "" }))} size={3}
+        empty={<p className={s.muted}>No open shared tasks assigned to you.</p>} />
+    </div>
+    {recent && <div className={s.divider}>
+      <button className={s.item} onClick={() => go("person", personId(recent, data))}>
+        <MessageCircle size={18} />
+        <span className={s.grow}>{index.people.get(personId(recent, data))}
+          <small className={s.truncate} style={{ display: "block" }}>{recent.body || recent.actionTitle || "View conversation"}</small>
+        </span>
+        <ChevronRight size={15} />
+      </button>
+    </div>}
+    <div className={s.divider}>
+      <small>{count(data.people.length, "member")} · {count(data.agents.length, "agent")} · {count(data.actions.length, "task")}</small>
+      <div className={s.row}>
+        {data.canCreate && <button className={s.link} onClick={() => go("create")}><Plus size={15} />New flow</button>}
+        {data.canManageAgents && <RecordLink base={base} path="/agents?tab=access" name="Connect agent" />}
+      </div>
+      <details><summary><CircleHelp size={14} /> Exploring the map</summary>
+        <p className={s.muted}>Open a building, then select a colleague, agent or task. A question marks a decision. Desks show role assignments. Machines and vehicles illustrate the flow. Positions do not track attendance.</p>
+        <p className={s.muted}>Drag to turn, scroll or pinch to zoom. Shift-drag to pan. List opens the same records with a keyboard.</p>
+      </details>
+    </div>
+  </>;
+}
+
+function Message({ item, data, send, busy, go }: Props & { item: Item }) {
+  const sent = item.senderId === data.viewer.id;
+  const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
+  const answer = (kind: string) => send({ kind, offerId: item.id },
+    kind === "ACCEPT" ? "Task transferred to you" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
+  return <div className={sent ? s.outgoing : s.bubble}>
+    <small>{sent ? "You" : data.people.find(p => p.id === item.senderId)?.name} · <time dateTime={item.createdAt}>
+      {new Date(item.createdAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" })} UTC</time></small>
+    {result && <strong>{result}{item.status && " · " + item.status}</strong>}
+    {item.actionId && data.actions.some(a => a.id === item.actionId)
+      ? <button className={s.link} onClick={() => go("task", item.actionId!)}>{item.actionTitle}<ChevronRight size={14} /></button>
+      : item.actionTitle && <span>{item.actionTitle}</span>}
+    {item.body && <span className={s.copy}>{item.body}</span>}
+    {item.status === "pending" && (sent ?
+      <button disabled={busy} onClick={() => answer("WITHDRAW")}>Withdraw offer</button> :
+      <div className={s.row}>
+        <button className={s.primary} disabled={busy} onClick={() => answer("ACCEPT")}>Accept task</button>
+        <button disabled={busy} onClick={() => answer("DECLINE")}>Decline</button>
+      </div>)}
+  </div>;
+}
+
+function History({ data, older, history, latest }: Props) {
+  return <div className={s.row}>
+    {history && <button className={s.link} onClick={latest}>Latest messages</button>}
+    {data.inbox.nextBefore && <button className={s.link} onClick={older}>Earlier messages</button>}
+  </div>;
+}
+
+function Conversation(props: Props) {
+  const { data, index, focus, send, busy, offer } = props;
+  const peer = focus.id;
+  const [taskId, setTaskId] = useState<string | null>(offer ?? null);
+  const [draft, setDraft] = useState("");
+  const [more, setMore] = useState(false);
+  const action = data.actions.find(a => a.id === taskId && a.canComplete);
+  const messages = data.inbox.items.filter(m => personId(m, data) === peer).reverse();
+  const pending = messages.filter(m => m.status === "pending");
+  const regular = messages.filter(m => m.status !== "pending");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (taskId !== null && !action) return;
+    const text = { recipientId: peer, body: draft.trim() };
+    const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
+      action ? "Handoff offered. You own it until accepted." : "Message sent");
+    if (result) { setDraft(""); setTaskId(null); }
+  }
+  return <>
+    {pending.map(m => <Message key={m.id} {...props} item={m} />)}
+    {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
+    <form onSubmit={submit}>
+      {taskId !== null && <label>Offer one of your tasks
+        <select value={taskId} onChange={e => setTaskId(e.target.value)} required>
+          <option value="">Select a task</option>
+          {index.mine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <small>You stay responsible until they accept.</small>
+      </label>}
+      <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000}
+        placeholder={taskId !== null ? "Add a handoff note…" : "Write a private message…"} required={taskId === null} />
+      <div className={s.row}>
+        <button className={s.primary} disabled={busy || (taskId !== null ? !action : !draft.trim())}>
+          <Send size={15} />{taskId !== null ? "Offer task" : "Send"}
+        </button>
+        {taskId !== null ? <button type="button" onClick={() => setTaskId(null)}>Cancel</button> :
+          !!index.mine.length && <button type="button" onClick={() => setTaskId("")}><ArrowRightLeft size={15} />Hand over</button>}
+      </div>
+    </form>
+    {(regular.length > 1 || data.inbox.nextBefore || props.history) && <>
+      {regular.length > 1 && <button className={s.link} onClick={() => setMore(!more)}>{more ? "Hide history" : "Conversation history"}</button>}
+      {more && regular.slice(1).map(m => <Message key={m.id} {...props} item={m} />)}
+      <History {...props} />
+    </>}
+  </>;
+}
+
+function Person(props: Props) {
+  const { data, index, focus, go, base } = props;
+  const me = focus.id === data.viewer.id;
+  const name = index.people.get(focus.id);
+  const roles = index.roles.get(focus.id) ?? [];
+  const work = data.actions.filter(a => a.assigneeId === focus.id).map(a => index.byKey.get("task/" + a.id + "/")!);
+  if (!name) return <p>Member unavailable.</p>;
+  return <>
+    <div className={s.stack}>
+      <small className={s.eyebrow}>{me ? "You" : "Colleague"}</small><h2>{name}</h2>
+      <div className={s.row}>{roles.map(r => <button className={s.link} key={r.id} onClick={() => go("role", r.id)}>{r.name}</button>)}</div>
+    </div>
+    {!me && <Conversation {...props} />}
+    <div className={s.divider}><h3>Open tasks</h3>
+      <Rows entries={work} go={go} empty={<small>No shared tasks assigned.</small>} />
+      <RecordLink base={base} path={"/members/" + encodeURIComponent(focus.id)} name="Member profile" />
+    </div>
+  </>;
+}
+
+function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh }: Props) {
+  const [offer, setOffer] = useState(false);
+  const task = data.actions.find(a => a.id === focus.id);
+  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null }>();
+  const revision = task?.updatedAt;
+  const memberId = data.viewer.id;
+  useEffect(() => {
+    if (!revision) return;
+    const controller = new AbortController();
+    fetch(api + "?task=" + encodeURIComponent(focus.id), { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error();
+        const record: WorldTask = await response.json();
+        if (record.memberId !== memberId || record.updatedAt !== revision || record.id !== focus.id) throw Error();
+        if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: record });
+      }).catch(() => { if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null }); });
+    return () => controller.abort();
+  }, [api, memberId, focus.id, revision, taskRefresh]);
+  const detail = result?.refresh === taskRefresh && result?.revision === revision ? result?.detail : undefined;
+  const current = detail?.memberId === memberId && detail?.id === focus.id ? detail : undefined;
+  if (!task) return <p>This task is no longer open or visible.</p>;
+  const owner = task.assigneeId && index.people.get(task.assigneeId);
+  const circle = index.circles.find(c => c.id === task.circleId);
+  return <>
+    <small className={s.eyebrow}>{task.status === "OPEN" ? "Open task" : "In progress"}</small>
+    <h2>{task.title}</h2>
+    {current?.body && <p className={s.copy}>{current.body}</p>}
+    {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}
+    {!!current?.total && <div className={s.block}>
+      <small>{current.done} of {current.total} steps complete</small>
+      {current.next && <h3>{current.next.title}</h3>}
+      {task.canComplete && current.next && current.stepsEnabled &&
+        <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
+          checklistItemId: current.next!.id }, "Step completed")}><Check size={16} />Finish step</button>}
+    </div>}
+    {task.due && <p>Due {new Date(task.due).toLocaleDateString("en", { dateStyle: "medium", timeZone: "UTC" })}</p>}
+    <div className={s.row}>
+      {owner && <button onClick={() => go("person", task.assigneeId!)}>{owner}</button>}
+      {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
+    </div>
+    {task.canComplete && <>
+      <button className={current?.next ? undefined : s.primary} disabled={busy || !current} onClick={async () => {
+        if (await send({ kind: "COMPLETE", ...actionRevision(task) }, "Task completed")) go("home");
+      }}><Check size={17} />Mark complete</button>
+      <button onClick={() => setOffer(!offer)}><ArrowRightLeft size={15} />{offer ? "Cancel" : "Hand over"}</button>
+      {offer && <label>Choose a colleague
+        <select value="" onChange={e => { if (e.target.value) go("person", e.target.value); }}>
+          <option value="">Choose a colleague</option>
+          {data.people.filter(p => p.id !== data.viewer.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>}
+      {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name="Work through in Focus" />}
+    </>}
+    <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name="Open full task" />
+  </>;
+}
+
+function Agent({ focus, data, base, send, busy }: Props) {
+  const [text, setText] = useState("");
+  const agent = data.agents.find(a => a.id === focus.id);
+  if (!agent) return <p>Agent unavailable.</p>;
+  const canAsk = agent.canAsk && agent.status === "AVAILABLE";
+  return <>
+    <small className={s.eyebrow}>{agent.external ? "External agent" : "AI colleague"}</small>
+    <h2><Bot size={23} /> {agent.name}</h2>
+    <p className={s.muted}>{agent.key.replaceAll("-", " ")} · {agentStatus[agent.status]}</p>
+    {agent.question && <div className={s.warning}>{agent.question}</div>}
+    {agent.review && <details><summary>Read draft and context</summary><div className={s.copy}>{agent.review}</div></details>}
+    {(canAsk || agent.canReply) && <form onSubmit={async e => {
+      e.preventDefault();
+      const result = await send(agent.canReply ? { kind: "AGENT_REPLY", agentId: agent.id, runId: agent.runId, stepId: agent.stepId, text }
+        : { kind: "AGENT_ASK", agentId: agent.id, text }, agent.canReply ? "Review sent for revision" : "Draft queued");
+      if (result) setText("");
+    }}>
+      <label>{agent.canReply ? "Your guidance" : "Request a proposal draft"}
+        <textarea rows={4} required value={text} onChange={e => setText(e.target.value)}
+          placeholder={agent.canReply ? "What should change?" : "What should the proposal address?"} maxLength={agent.canReply ? 4000 : 8000} />
+      </label>
+      <small>Queues an agent run for review. Nothing is approved or published.</small>
+      <button className={s.primary} disabled={busy || !text.trim()}><Send size={15} />{agent.canReply ? "Send feedback" : "Queue draft"}</button>
+    </form>}
+    {!canAsk && !agent.canReply && <small>{agent.external ? "Activity is managed by the connected service." :
+      agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}
+    {data.canManageAgents && <RecordLink base={base} path={agent.runId ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(agent.runId)
+      : "/agents?tab=registry"} name={agent.runId ? "Inspect run" : "Agent settings"} />}
+  </>;
+}
+
+export function Inspector(props: Props) {
+  const { data, index, focus, go, base } = props;
+  switch (focus.kind) {
+    case "home": return <Start {...props} />;
+    case "task": return <Task {...props} />;
+    case "person": return <Person {...props} />;
+    case "agent": return <Agent {...props} />;
+    case "inbox": {
+      const latest = new Map<string, Entry>();
+      for (const m of data.inbox.items.slice().reverse()) {
+        const id = personId(m, data);
+        const entry = index.byKey.get(entryKey({ kind: "person", id }));
+        if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || "Handoff").slice(0, 85) });
+      }
+      return <><h2>Messages</h2><Rows entries={[...latest.values()]} go={go} empty={<p>No conversations yet.</p>} />
+        <History {...props} />
+        <div className={s.divider}><h3>New conversation</h3>
+          <Rows entries={index.directory.filter(e => e.kind === "person" && e.id !== data.viewer.id)} go={go} size={6} />
+        </div></>;
+    }
+    case "circle": {
+      const place = index.circles.find(c => c.id === focus.id);
+      if (!place) return <p>Circle unavailable.</p>;
+      const circle = data.circles.find(c => c.id === place.id);
+      const children = index.circles.filter(e => data.circles.some(c => c.id === e.id && c.parentId === place.id));
+      const parent = index.circles.find(e => e.id === circle?.parentId);
+      const work = [...(index.byCircle.get(place.id)?.values() ?? [])];
+      const routes = data.flows.flatMap(f => f.stages.flatMap((stage, i) => stage.circleId === place.id ?
+        [{ kind: "stage", id: f.id, stage: i, name: f.title, detail: stage.name }] : []));
+      return <>
+        <small className={s.eyebrow}>{circle ? "Circle" : "Shared space"}</small>
+        <h2>{place.name}</h2>
+        {circle?.purpose && <p>{circle.purpose}</p>}
+        {parent && <button className={s.link} onClick={() => go("circle", parent.id)}>Part of {parent.name}</button>}
+        <Rows entries={work} go={go} empty={<small>No people or shared tasks here yet.</small>} />
+        {!!routes.length && <div className={s.divider}><h3>Responsible for</h3><Rows entries={routes} go={go} /></div>}
+        {!!children.length && <div className={s.divider}><h3>Circles</h3><Rows entries={children} go={go} /></div>}
+        {circle && <RecordLink base={base} path={"/circles/" + encodeURIComponent(circle.id)} name="Open circle" />}
+      </>;
+    }
+    case "role": {
+      const role = data.roles.find(r => r.id === focus.id);
+      if (!role) return <p>Role unavailable.</p>;
+      const place = index.circles.find(c => c.id === role.circleId);
+      return <><small className={s.eyebrow}>Role</small><h2>{role.name}</h2>
+        {place && <Line entry={place} go={go} />}
+        <Rows entries={index.directory.filter(e => e.kind === "person" && role.memberIds.includes(e.id))} go={go}
+          empty={<small>No visible role holders.</small>} />
+        <RecordLink base={base} path={"/roles/" + encodeURIComponent(role.id)} name="Open role" /></>;
+    }
+    default: return <Operations {...props} />;
+  }
+}

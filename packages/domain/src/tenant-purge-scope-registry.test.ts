@@ -72,7 +72,15 @@ describe("tenant purge scope registry", () => {
 
   it("matches every current owning direct target relation and preserves named composite selectors", () => {
     expect(() => assertTenantPurgeScopeRegistry(schema)).not.toThrow();
-    expect(TENANT_PURGE_DIRECT_RELATIONS).toHaveLength(197);
+    expect(TENANT_PURGE_DIRECT_RELATIONS).toHaveLength(200);
+    for (const model of ["WorldInboxEvent", "WorldFlow", "WorldFlowEvent"]) {
+      expect(TENANT_PURGE_MODEL_DISPOSITIONS.CASCADE).toContain(model);
+      expect(TENANT_PURGE_DIRECT_RELATIONS.filter((entry) => entry.model === model)).toMatchObject([{
+        target: "Workspace", relationField: "workspace", fields: ["workspaceId"], references: ["id"], onDelete: "Cascade",
+      }]);
+    }
+    expect(TENANT_PURGE_MODEL_DISPOSITIONS.CASCADE).toContain("WorldBatch");
+    expect(TENANT_PURGE_DIRECT_RELATIONS.some((entry) => entry.model === "WorldBatch")).toBe(false);
     expect(TENANT_PURGE_MODEL_DISPOSITIONS.CASCADE).toContain("ActionFocus");
     expect(TENANT_PURGE_DIRECT_RELATIONS.filter((entry) => entry.model === "ActionFocus")).toMatchObject([{
       target: "Workspace", relationField: "workspace", fields: ["workspaceId"], references: ["id"], onDelete: "Cascade",
