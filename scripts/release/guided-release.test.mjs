@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
-import { approved, fullCiRun, trustedRun } from "./guided-release.mjs";
+import { approved, fullCiRun, requireAutomaticPlan, trustedRun } from "./guided-release.mjs";
 import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs";
 
 const repo = "Corgtexdotcom/corgtex";
@@ -17,10 +17,25 @@ const env = {
 };
 
 describe("guided main-only release", () => {
-  it("rejects every untrusted source, different target, or replay", () => {
-    expect(() => trustedRun(env)).not.toThrow();
+  it("rejects every untrusted source, different target, or replay", async () => {
+    await expect(trustedRun(env)).resolves.toBeUndefined();
     for (const key of Object.keys(env).filter(key => key !== "GITHUB_RUN_ID")) {
-      expect(() => trustedRun({ ...env, [key]: "other" })).toThrow();
+      await expect(trustedRun({ ...env, [key]: "other" })).rejects.toThrow();
+    }
+  });
+
+  it("accepts repository administrators as operators while retaining owner review", async () => {
+    const user = { login: "release-admin", id: 71 };
+    const actor = { ...env, GITHUB_ACTOR: user.login, GITHUB_ACTOR_ID: "71" };
+    await trustedRun(actor, async () => ({ permission: "admin", user }));
+    await expect(trustedRun(actor, async () => ({ permission: "maintain", user }))).rejects.toThrow();
+    await expect(approved(actor, async () => [{ state: "approved", user,
+      environments: [{ name: "selfserve-release-approval" }] }])).rejects.toThrow(/Missing owner/);
+    const { jobs } = read("guided-release");
+    for (const job of ["source", "record-check", "preview", "approve", "automatic", "execute", "record"]) {
+      const step = jobs[job].steps.find(item => /(?:guided-release|accepted-selfserve)\.mjs /.test(item.run));
+      expect(step.env.GITHUB_TOKEN).toBe("${{ github.token }}");
+      expect(jobs[job].permissions.actions).toBe("read");
     }
   });
 
@@ -30,10 +45,55 @@ describe("guided main-only release", () => {
       expect(path).toBe("actions/runs/42/approvals");
       return [good];
     });
+    await expect(approved({ ...env, GITHUB_ACTOR: "github-actions[bot]" }, async () => [good]))
+      .rejects.toThrow(/cannot use manual approval/);
     for (const reviews of [[], [{ ...good, user: { login: "outsider" } }], [{ ...good, state: "rejected" }],
       [{ ...good, environments: [{ name: "fleet-release-production" }] }]]) {
       await expect(approved(env, async () => reviews)).rejects.toThrow(/Missing owner/);
     }
+  });
+
+  it("requires a fresh dedicated preview and acceptance recording for the automatic gate", () => {
+    const gate = { ...env, GITHUB_ACTOR: "github-actions[bot]", AUTO_OPERATION: "release",
+      AUTO_CREDENTIAL_SOURCE: "dedicated", AUTO_RECORD_ACCEPTANCE: "true",
+      APPROVED_PLAN: "a".repeat(64), INVENTORY_EXPIRY: "2026-01-01T01:00:00Z" };
+    const now = () => Date.parse("2026-01-01T00:00:00Z");
+    expect(() => requireAutomaticPlan(gate, now)).not.toThrow();
+    for (const change of [{ GITHUB_ACTOR: "puncar-dev" }, { AUTO_OPERATION: "preview" },
+      { AUTO_CREDENTIAL_SOURCE: "fleet" }, { AUTO_RECORD_ACCEPTANCE: "false" },
+      { APPROVED_PLAN: "" }, { APPROVED_PLAN: "x".repeat(64) }, { INVENTORY_EXPIRY: "" },
+      { INVENTORY_EXPIRY: "2026-01-01T00:00:00Z" }]) {
+      expect(() => requireAutomaticPlan({ ...gate, ...change }, now)).toThrow();
+    }
+  });
+
+  it("separates owner review from verified automatic dispatches and binds both to the preview", () => {
+    const { jobs, env: inputs } = read("guided-release");
+    expect(inputs).toMatchObject({
+      AUTO_REQUEST_ID: "${{ inputs.request_id }}", AUTO_OPERATION: "${{ inputs.operation }}",
+      AUTO_CREDENTIAL_SOURCE: "${{ inputs.credential_source }}", AUTO_RECORD_ACCEPTANCE: "${{ inputs.record_acceptance }}",
+    });
+    expect(jobs.approve.if).toContain("github.actor != 'github-actions[bot]'");
+    expect(jobs.automatic.needs).toBe("preview");
+    expect(jobs.automatic.if).toContain("github.actor == 'github-actions[bot]'");
+    expect(jobs.automatic.if).toContain("inputs.operation == 'release'");
+    expect(jobs.automatic.if).toContain("needs.preview.result == 'success'");
+    expect(jobs.automatic.environment).toBeUndefined();
+    expect(jobs.automatic.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(jobs.automatic.steps.at(-1)).toMatchObject({
+      run: "node scripts/release/guided-release.mjs automatic",
+      env: { APPROVED_PLAN: "${{ needs.preview.outputs.plan }}", INVENTORY_EXPIRY: "${{ needs.preview.outputs.expires }}" },
+    });
+    for (const job of [jobs.execute, jobs.record]) {
+      expect(job.needs).toEqual(expect.arrayContaining(["approve", "automatic", "preview"]));
+      expect(job.if).toContain("github.actor == 'github-actions[bot]' && needs.automatic.result == 'success' && needs.approve.result == 'skipped'");
+      expect(job.if).toContain("github.actor != 'github-actions[bot]' && needs.approve.result == 'success' && needs.automatic.result == 'skipped'");
+      expect(job.steps.at(-1).env.APPROVED_PLAN).toBe("${{ needs.preview.outputs.plan }}");
+    }
+    const steps = jobs.preview.steps;
+    const registration = steps.findIndex(step => step.run === "node scripts/release/managed-azure-readiness.mjs check");
+    expect(registration).toBeGreaterThanOrEqual(0);
+    expect(registration).toBeLessThan(steps.findIndex(step => step.id === "inventory"));
   });
 
   it("does not promote a docs pass, wrong SHA, partial rerun or cancelled run as full CI", async () => {

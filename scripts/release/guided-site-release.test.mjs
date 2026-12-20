@@ -50,7 +50,7 @@ it("uses a protected site-only workflow with preview default and a single review
   expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
   expect(workflow.on.workflow_dispatch.inputs.operation.default).toBe("preview");
   expect(workflow.concurrency).toEqual({ group: "fleet-release", "cancel-in-progress": false });
-  const { prepare, approve, execute, result } = workflow.jobs;
+  const { prepare, approve, automatic, execute, result } = workflow.jobs;
   expect(prepare.environment).toBe("site-release-read");
   expect(prepare.permissions.packages).toBe("read");
   expect(approve.environment).toBe("site-release-approval");
@@ -58,7 +58,13 @@ it("uses a protected site-only workflow with preview default and a single review
   expect(approve.name).toContain("needs.prepare.outputs.plan");
   expect(approve.permissions).toEqual({ contents: "read", actions: "read" });
   expect(execute.environment).toBe("site-release-production");
-  expect(execute.needs).toEqual(["prepare", "approve"]);
+  expect(approve.if).toContain("github.actor != 'github-actions[bot]'");
+  expect(automatic.if).toContain("github.actor == 'github-actions[bot]'");
+  expect(automatic.environment).toBeUndefined();
+  expect(automatic.steps.at(-1)).toEqual(approve.steps.at(-1));
+  expect(execute.needs).toEqual(["prepare", "approve", "automatic"]);
+  expect(execute.if).toContain("needs.automatic.result == 'success'");
+  expect(execute.if).toContain("!cancelled()");
   expect(execute.if).toContain("needs.approve.result == 'success'");
   expect(execute.steps.at(-1).env.APPROVED_PLAN).toContain("needs.prepare.outputs.plan");
   expect(result.steps[0].run).toContain("release:success:success:success");
@@ -70,7 +76,7 @@ it("requires a fresh authorized main run, exact CI, published receipt, source, a
   expect(verifyReceipt(env, receipt)).toEqual(receipt);
   for (const key of Object.keys(env).filter(key => !["SITE_TARGET_JSON", "AZURE_SUBSCRIPTION_ID", "GITHUB_TOKEN",
     "TRIAL_SHA256", "PLAN_EXPIRES"].includes(key))) {
-    expect(() => trustedDispatch({ ...env, [key]: "bad" })).toThrow();
+    await expect(trustedDispatch({ ...env, [key]: "bad" }, github)).rejects.toThrow();
   }
   for (const override of [{ head_sha: "c".repeat(40) }, { run_attempt: 2 }, { path: "other" }, { head_branch: "old" },
     { conclusion: "failure" }, { head_repository: {} }, { triggering_actor: { login: "outsider" } }]) {
@@ -79,6 +85,23 @@ it("requires a fresh authorized main run, exact CI, published receipt, source, a
   await expect(verifySource(env, path => path.startsWith("actions/workflows/") ? { workflow_runs: [] } : github(path))).rejects.toThrow();
   expect(() => verifyReceipt(env, { ...receipt, sourceCommit: "c".repeat(40) })).toThrow();
   expect(() => verifyReceipt({ ...env, HOSTING_RUN_ID: "42" }, receipt)).toThrow();
+});
+
+it("checks the site operator and both publication actors independently of the owner review", async () => {
+  const admin = { login: "release-admin", id: 71 };
+  const operator = { ...env, GITHUB_ACTOR: admin.login, GITHUB_ACTOR_ID: "71" };
+  const read = (overrides = {}) => path => {
+    if (path === "actions/runs/12") return { ...source, actor: admin, triggering_actor: admin, ...overrides };
+    if (path === "collaborators/release-admin/permission") return { user: admin, permission: "admin" };
+    return github(path);
+  };
+  await verifySource(operator, read());
+  await verifyApproval(operator, read());
+  for (const field of ["actor", "triggering_actor"]) {
+    await expect(verifySource(operator, read({ [field]: { ...admin, id: 72 } }))).rejects.toThrow(/Hosting Images/);
+  }
+  await expect(verifyApproval(operator, path => path.endsWith("/approvals")
+    ? [{ ...authorized, user: admin }] : read()(path))).rejects.toThrow(/owner approval/);
 });
 
 it("requires an authenticated site review on this run even if GitHub created an empty environment", async () => {
@@ -254,4 +277,42 @@ it.each([undefined, "unknown", "b".repeat(40)])("rejects an absent or stale publ
   expect(respond).toHaveBeenCalledOnce();
   expect(respond.mock.calls[0][0].pathname).toBe("/api/health");
   expect(respond.mock.calls[0][1].cache).toBe("no-store");
+});
+
+it("accepts only the live post-CI release and its own website publication", async () => {
+  const bot = { login: "github-actions[bot]", id: 41898282 };
+  const automatic = { ...env, GITHUB_ACTOR: bot.login, GITHUB_ACTOR_ID: String(bot.id),
+    GITHUB_TRIGGERING_ACTOR: bot.login, AUTO_REQUEST_ID: "auto-13-42-" + sha };
+  const parent = { ...source, id: 42, path: ".github/workflows/auto-release.yml", event: "workflow_run",
+    status: "in_progress", conclusion: null, display_title: "Release main after CI #13" };
+  const publication = { ...source, actor: bot, triggering_actor: bot,
+    display_title: "Hosting Images from main by github-actions[bot] #" + automatic.AUTO_REQUEST_ID };
+  const read = (override = {}) => path => {
+    if (path === "actions/runs/42") return { ...parent, ...override.parent };
+    if (path === "actions/runs/42/attempts/1/jobs?per_page=100") {
+      return { jobs: [{ name: "Release site", status: "in_progress", ...override.job }] };
+    }
+    if (path === "actions/runs/12") return { ...publication, ...override.publication };
+    if (path.startsWith("actions/workflows/ci.yml/")) {
+      return { workflow_runs: [{ ...source, id: 13, path: ".github/workflows/ci.yml", event: "push", ...override.ci }] };
+    }
+    if (path.endsWith("/approvals")) throw new Error("Unexpected manual approval lookup");
+    return github(path);
+  };
+  await verifySource(automatic, read());
+  await verifyApproval(automatic, read());
+  for (const change of [{ GITHUB_ACTOR_ID: "8" }, { GITHUB_TRIGGERING_ACTOR: "puncar-dev" },
+    { AUTO_REQUEST_ID: "auto-13-42-" + "c".repeat(40) }, { HOSTING_RUN_ATTEMPT: "2" }, { SITE_OPERATION: "preview" }]) {
+    await expect(verifyApproval({ ...automatic, ...change }, read())).rejects.toThrow();
+  }
+  for (const parentChange of [{ path: ".github/workflows/ci.yml" }, { head_repository: {} }, { display_title: "other" },
+    { run_attempt: 2 }, { status: "completed" }, { event: "pull_request" }, { head_sha: "b".repeat(40) }]) {
+    await expect(verifyApproval(automatic, read({ parent: parentChange }))).rejects.toThrow();
+  }
+  for (const override of [{ job: { name: "Release app" } }, { job: { status: "completed" } },
+    { ci: { event: "workflow_dispatch" } }, { ci: { conclusion: "failure" } }, { ci: { id: 14 } },
+    { publication: { actor: source.actor } }, { publication: { triggering_actor: { ...bot, id: 7 } } },
+    { publication: { display_title: "Hosting Images from a different release" } }]) {
+    await expect(verifySource(automatic, read(override))).rejects.toThrow();
+  }
 });

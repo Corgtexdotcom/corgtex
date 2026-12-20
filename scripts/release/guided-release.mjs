@@ -1,3 +1,4 @@
+import { fullCiRun, isReleaseOwner, isWorkflowOperator, readReleaseEvidence as github } from "./release-operator.mjs";
 import { timeSelfserveUpdate } from "./selfserve-timing.mjs";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -8,7 +9,6 @@ import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs
 
 const repository = "Corgtexdotcom/corgtex";
 const approvalEnvironment = "selfserve-release-approval";
-const operators = new Set(["puncar-dev", "beepto-codex", "Corgtex-builder"]);
 const sha = /^[a-f0-9]{40}$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 class Stop extends Error {}
@@ -21,48 +21,38 @@ function opsSummary({ ops }) {
   return ` Ops rejected ${ops.operation} (${status}${ops.code}).`;
 }
 
-export function trustedRun(env) {
+export async function trustedRun(env, read = github) {
   requireFact(env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "workflow_dispatch"
     && env.GITHUB_WORKFLOW_REF === repository + "/.github/workflows/guided-release.yml@refs/heads/main"
     && env.GITHUB_REF === "refs/heads/main" && env.GITHUB_REF_PROTECTED === "true"
-    && env.GITHUB_RUN_ATTEMPT === "1" && operators.has(env.GITHUB_ACTOR)
+    && env.GITHUB_RUN_ATTEMPT === "1"
     && sha.test(env.GITHUB_SHA) && env.RELEASE_INPUT_DEPLOYMENT_ID === SELFSERVE_RELEASE_HOST_ID
     && env.RELEASE_INPUT_RELEASE_SHA === env.GITHUB_SHA && env.RELEASE_INPUT_WORKLOAD_CLASS === "ACTIVE_CLIENT_PRIMARY",
-  "Start a fresh Selfserve run on protected main with an authorized owner. Do not rerun a previous plan.");
+  "Start a fresh Selfserve run on protected main with an authorized operator. Do not rerun a previous plan.");
   const reason = env.RELEASE_INPUT_REASON ?? "";
   requireFact(reason.trim().length >= 8 && reason.length <= 256 && !/[\r\n]/.test(reason),
     "Give a short public-safe reason of 8–256 characters.");
+  requireFact(await isWorkflowOperator(env, read), "Cannot verify the release operator or automatic CI evidence.");
 }
 
-async function github(path) {
-  const response = await fetch("https://api.github.com/repos/" + repository + "/" + path, {
-    headers: { Authorization: "Bearer " + process.env.GITHUB_TOKEN, Accept: "application/vnd.github+json" },
-    redirect: "error", signal: AbortSignal.timeout(20000),
-  });
-  requireFact(response.ok, "Unable to verify GitHub Actions evidence. Check Actions read permission and the run history.");
-  return response.json();
-}
-
-// Only exact full-suite results from this repository qualify. A docs route
-// reports green wrappers too, so require real build, DB, native and shard jobs.
-export async function fullCiRun(source, read = github) {
-  const { workflow_runs: runs } = await read("actions/workflows/ci.yml/runs?branch=main&head_sha=" + source + "&per_page=100");
-  const last = runs.find(run => run.head_branch === "main" && run.head_sha === source
-    && run.head_repository?.full_name === repository && ["push", "workflow_dispatch"].includes(run.event));
-  if (!last || last.conclusion !== "success" || last.status !== "completed") return null;
-  const { jobs } = await read("actions/runs/" + last.id + "/jobs?per_page=100");
-  const required = ["Lint, Typecheck & Native Checks", "Lint, Typecheck & Test", "Build application and site",
-    "Verify database fixtures and schema", ...Array.from({ length: 5 }, (_, i) => "Unit & Integration Tests (" + (i + 1) + "/5)")];
-  return required.every(name => jobs.some(job => job.name === name && job.conclusion === "success")) ? last.id : null;
-}
+export { fullCiRun };
 
 export async function approved(env, read = github) {
+  requireFact(env.GITHUB_ACTOR !== "github-actions[bot]", "Automatic dispatches cannot use manual approval.");
   // A missing environment is created without protection by GitHub. A successful
   // environment job alone is therefore insufficient evidence of approval.
   const reviews = await read("actions/runs/" + env.GITHUB_RUN_ID + "/approvals");
-  requireFact(reviews.some(r => r.state === "approved" && operators.has(r.user?.login)
+  requireFact(reviews.some(r => r.state === "approved" && isReleaseOwner(r.user?.login)
     && r.environments?.some(e => e.name === approvalEnvironment)),
   "Missing owner approval for this run. Configure required reviewers on selfserve-release-approval.");
+}
+
+export function requireAutomaticPlan(env, now = Date.now) {
+  requireFact(env.GITHUB_ACTOR === "github-actions[bot]" && env.AUTO_OPERATION === "release"
+    && env.AUTO_CREDENTIAL_SOURCE === "dedicated" && env.AUTO_RECORD_ACCEPTANCE === "true",
+  "Only automatic dedicated releases with acceptance recording may use this check.");
+  requireFact(/^[a-f0-9]{64}$/.test(env.APPROVED_PLAN) && Date.parse(env.INVENTORY_EXPIRY) > now(),
+    "Automatic release requires a complete, unexpired preview.");
 }
 
 export async function guidedTransaction(env, execute, deps, now = Date.now) {
@@ -117,16 +107,21 @@ export async function guidedTransaction(env, execute, deps, now = Date.now) {
 }
 
 async function main(mode, env) {
-  trustedRun(env);
+  await trustedRun(env);
   const output = (name, value) => appendFileSync(env.GITHUB_OUTPUT, name + "=" + value + "\n");
   const summary = value => appendFileSync(env.GITHUB_STEP_SUMMARY, value + "\n");
   if (mode === "ci") {
-    const run = await fullCiRun(env.GITHUB_SHA);
+    const run = await fullCiRun(env.GITHUB_SHA, github, env.GITHUB_ACTOR === "github-actions[bot]");
     output("validated", Boolean(run));
     summary(run ? "Reused full CI run " + run + " on " + env.GITHUB_SHA : "Running full CI for " + env.GITHUB_SHA);
     return;
   }
   if (mode === "approval") return approved(env);
+  if (mode === "automatic") {
+    requireAutomaticPlan(env);
+    summary("Verified automatic release for " + env.GITHUB_SHA + " with plan " + env.APPROVED_PLAN);
+    return;
+  }
   requireFact(["preview", "execute"].includes(mode), "Unknown release operation.");
   const execute = mode === "execute";
   const { plan, result, schemaDigest, recoveryDigest } = await timeSelfserveUpdate(
@@ -143,7 +138,8 @@ async function main(mode, env) {
       "Recovery worker " + images.recovery_worker_digest, "Schema approval " + schemaDigest, "Recovery approval " + recoveryDigest,
       "Inventory " + result.inventorySha256 + " valid until " + env.INVENTORY_EXPIRY,
       result.status === "ALREADY_CURRENT" ? "Verify in place without a new rollout."
-        : "Exclusive activation drains both writers. Expect a short interruption. Review the migration and recovery proofs before approving.",
+        : "Exclusive activation drains both writers. Expect a short interruption."
+          + (env.GITHUB_ACTOR === "github-actions[bot]" ? "" : " Review the migration and recovery proofs before approving."),
     ].join("\n\n"));
   }
 }
