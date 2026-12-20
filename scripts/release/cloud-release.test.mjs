@@ -20,10 +20,14 @@ function environment(name) {
 function simulate(options = {}) {
   const envs = names.filter(name => !options.exclude?.includes(name)).map(environment);
   const submitted = [], writes = [], messages = [];
+  const user = { login: options.actor ?? login, id: 71 };
   let run, job, count = 0;
   function request(path, verb = "GET", body) {
     if (verb !== "GET") writes.push([path, verb, body]);
-    if (path === "user") return { login: options.actor ?? login };
+    if (path === "user") return user;
+    if (path === "repos/" + repo + "/collaborators/" + user.login + "/permission") {
+      return { permission: options.permission ?? "write", user };
+    }
     expect(path.startsWith("repos/" + repo + "/")).toBe(true);
     if (path.endsWith("/git/ref/heads/main")) return { object: { sha: options.drift && submitted.length ? "c".repeat(40) : sha } };
     if (path.includes("/environments?")) return { environments: envs, total_count: envs.length };
@@ -42,7 +46,7 @@ function simulate(options = {}) {
       for (const input of Object.keys(body.inputs)) expect(Object.hasOwn(workflow.on.workflow_dispatch.inputs, input)).toBe(true);
       submitted.push([file, body.inputs]);
       run = { id: 1200 + submitted.length, path: ".github/workflows/" + file + ".yml", head_sha: sha,
-        head_branch: "main", head_repository: { full_name: repo }, actor: { login }, event: "workflow_dispatch",
+        head_branch: "main", head_repository: { full_name: repo }, actor: user, event: "workflow_dispatch",
         run_attempt: 1, display_title: "Release #" + body.inputs.request_id };
       job = (workflow.jobs.result ?? workflow.jobs.summary ?? workflow.jobs.publish).name;
       count = 0;
@@ -63,6 +67,16 @@ function simulate(options = {}) {
 }
 
 describe("one release coordinator", () => {
+  it("lets verified administrators run both releases but keeps setup restricted to the existing owners", async () => {
+    const admin = simulate({ actor: "release-admin", permission: "admin" });
+    await admin.start("both", "release", why);
+    expect(admin.submitted.map(([file]) => file)).toEqual(["release-readiness", "release-readiness",
+      "guided-release", "hosting-images", "guided-site-release"]);
+    const setup = simulate({ actor: "release-admin", permission: "admin", exclude: ["site-release-approval"] });
+    await expect(setup.start("site", "setup")).rejects.toThrow(/Only release owners/);
+    expect(setup.writes).toEqual([]);
+  });
+
   it("runs both settings checks and releases the same main in order, without reviewing its own plans", async () => {
     const f = simulate();
     await f.start("both", "release", why);

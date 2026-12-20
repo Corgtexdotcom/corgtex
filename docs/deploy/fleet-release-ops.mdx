@@ -100,10 +100,38 @@ Dry-runs use the lightweight preflight workflow by default. That path validates 
 
 `MISSING_SUPPORT_SCOPE` means the support connector credential needs an audited scope repair. It is not customer OAuth/sign-in reauthorization.
 
+## Automatic releases after a merge
+
+Open **Actions → Release after CI** to see the app and public website results
+and follow their linked workflows. After full CI passes on a signed push to
+protected `main`, GitHub starts the two targets independently. Documentation
+pull requests keep their fast checks. Every merged main tree runs full CI so
+it can include earlier changes that have yet to ship. Pull requests and
+superseded commits cannot initiate a rollout.
+
+- The website builds from the verified commit. The release checks the current
+  image, the new image digest, both exercise routes and the serving revision.
+- Selfserve compares the commit with the last accepted app version. Changes
+  confined to the website, documentation or release tooling normally leave the
+  app running. App changes trigger the dedicated release, including database
+  startup proofs, recovery checks, live validation and acceptance recording.
+- Ops must already recognize the **exact new app commit** and its schema and
+  recovery evidence. An unregistered commit stops before the Azure update,
+  even when the database schema is unchanged. Review the startup evidence,
+  arrange registration through the existing Ops process and start a fresh
+  guided app release on current main. The site can finish independently.
+
+Only the matching Actions bot runs from the active coordinator use automatic
+authorization. Each checks the originating CI run and the prepared plan.
+Manual releases still require owner review. To pause future automatic releases,
+set the repository variable `AUTO_RELEASE_PAUSED` to `true`. Let active writers
+finish. Clear the variable to resume with the next eligible push. Inspect a
+failed run and reconcile any partial update before starting another release.
+
 ## Release Selfserve
 
 Use **Actions → Release Selfserve → Run workflow** on protected `main` for an
-ordinary shared-host release. Enter a public-safe reason. The default
+manual shared-host release. Enter a public-safe reason. The default
 `preview` may publish missing GHCR images and create private inventory evidence.
 It cannot change the serving apps. Choose `release` to prepare a fresh plan and
 pause once for owner approval. No manual SHA, registry or inventory copying is
@@ -119,8 +147,14 @@ environments.
 
 ### One operator for the app and public site
 
-Use a clean checkout of current protected main, Node 22 and an authorized
-GitHub CLI login. Wait for full CI on the exact commit. Check for existing
+Use a clean checkout of current protected main, Node 22 and a GitHub CLI
+login with Actions write access. The existing release owners and current
+repository administrators can run checks, previews and guided releases.
+GitHub verifies each additional administrator by account ID and repository
+permission. A failed lookup stops the release. Only the existing owners can
+run environment setup or approve plans, subject to GitHub's reviewer rules.
+
+Wait for full CI on the exact commit. Check for existing
 deployments, reviews and retained leases before starting. One operator can
 follow both targets in order from one terminal.
 
@@ -168,8 +202,8 @@ existing policies.
   at repository level for the isolated job.
 - `selfserve-release-approval` has no secrets. Require the authorized release
   owner as reviewer and allow the sole owner to approve their own dispatch.
-  Execution requires an actual approval on this run. Unprotected or missing
-  approval environments cannot authorize a rollout.
+  A manual release requires a recorded owner review on this run. Unprotected
+  or missing approval environments cannot authorize a manual rollout.
 - `selfserve-release-record` needs only the environment secret
   `SELFSERVE_RECORD_TOKEN`. Use an expiring fine-grained credential scoped to
   this repository with Variables read and write. GitHub grants this permission

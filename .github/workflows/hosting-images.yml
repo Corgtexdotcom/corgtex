@@ -22,13 +22,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  operator:
+    if: >-
+      inputs.dedicated && github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify release operator
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AUTO_DEDICATED: ${{ inputs.dedicated }}
+          AUTO_REQUEST_ID: ${{ inputs.request_id }}
+        run: node scripts/release/release-operator.mjs
+
   publish:
     name: Build site and ops-monitor images
+    needs: operator
+    if: "!cancelled() && (!inputs.dedicated || needs.operator.result == 'success')"
     runs-on: ubuntu-latest
-    if: >-
-      !inputs.dedicated || (github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == '1' &&
-      (github.actor == 'puncar-dev' || github.actor == 'beepto-codex' || github.actor == 'Corgtex-builder'))
     environment: ${{ inputs.dedicated && 'site-release-build' || 'fleet-release-production' }}
     steps:
       - name: Require reviewed public settings for the dedicated build

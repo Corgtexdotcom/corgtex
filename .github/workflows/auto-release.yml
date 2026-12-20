@@ -1,0 +1,49 @@
+name: Release after CI
+run-name: "Release main after CI #${{ github.event.workflow_run.id }}"
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  release:
+    name: Release ${{ matrix.target }}
+    # Never check out PR code or use artifacts from the triggering workflow.
+    if: >-
+      vars.AUTO_RELEASE_PAUSED != 'true' &&
+      github.repository == 'Corgtexdotcom/corgtex' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' && github.sha == github.event.workflow_run.head_sha
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [app, site]
+    concurrency:
+      group: auto-release-${{ matrix.target }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          package-manager-cache: false
+      - name: Verify push CI and follow the dedicated release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELFSERVE_VALIDATION_ACCEPTED_SHA: ${{ vars.SELFSERVE_VALIDATION_ACCEPTED_SHA }}
+        run: node scripts/release/auto-release.mjs ${{ matrix.target }}

@@ -3,10 +3,10 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { isReleaseOperator, isReleaseOwner } from "./release-operator.mjs";
 
 const repo = "Corgtexdotcom/corgtex";
 const root = "repos/" + repo;
-const operators = ["puncar-dev", "beepto-codex", "Corgtex-builder"];
 const settings = {
   app: ["release-images-main", "selfserve-release-validation", "selfserve-release-approval", "selfserve-release-record"],
   site: ["site-release-build", "site-release-read", "site-release-approval", "site-release-production"],
@@ -35,7 +35,7 @@ export function verifyProtection(env, branches) {
     && branches.branch_policies[0]?.type === "branch" && branches.branch_policies[0].name === "main",
   env.name + " must be restricted to main only.");
   if (env.name.endsWith("-approval")) {
-    requireFact(reviewer?.reviewers?.some(r => r.type === "User" && operators.includes(r.reviewer?.login)),
+    requireFact(reviewer?.reviewers?.some(r => r.type === "User" && isReleaseOwner(r.reviewer?.login)),
       "Missing release owner approval on " + env.name);
   } else {
     requireFact(!reviewer, "Additional reviewer required for " + env.name + ". Preserve its policy and check the environment selection.");
@@ -87,8 +87,11 @@ export async function coordinate(argv, { request = api, wait = sleep, log = cons
     && !rest.length && (["check", "setup"].includes(mode) ? !reason
       : reason?.trim().length >= 8 && reason.length <= 256 && !/[\r\n]/.test(reason)),
   'Usage: npm run release:cloud -- app|site|both check|setup|preview|release ["short public reason for preview or release"]');
-  const actor = request("user").login;
-  requireFact(operators.includes(actor), "Use an authorized release operator.");
+  const user = request("user");
+  const actor = user.login;
+  const allowed = mode === "setup" ? isReleaseOwner(actor)
+    : await isReleaseOperator(user, path => request(root + "/" + path));
+  requireFact(allowed, "Use an authorized release operator. Only release owners can run setup.");
   const head = () => request(root + "/git/ref/heads/main").object.sha;
   const sha = head();
   requireFact(/^[a-f0-9]{40}$/.test(sha), "Could not verify main.");

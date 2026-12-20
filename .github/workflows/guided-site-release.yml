@@ -36,6 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  AUTO_REQUEST_ID: ${{ inputs.request_id }}
   SITE_OPERATION: ${{ inputs.operation }}
   HOSTING_RUN_ID: ${{ inputs.hosting_run_id }}
   HOSTING_RUN_ATTEMPT: ${{ inputs.hosting_run_attempt }}
@@ -109,7 +110,7 @@ jobs:
   approve:
     name: Approve site plan ${{ needs.prepare.outputs.plan }}
     needs: prepare
-    if: inputs.operation == 'release' && needs.prepare.outputs.plan != ''
+    if: github.actor != 'github-actions[bot]' && inputs.operation == 'release' && needs.prepare.outputs.plan != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: site-release-approval
@@ -120,15 +121,32 @@ jobs:
       - *checkout
       - *node
       - &review
-        name: Require the actual site owner review for this run
+        name: Verify owner review or the active CI release for this run
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/release/guided-site-release.mjs approval
 
+  automatic:
+    name: Verify post-CI site plan ${{ needs.prepare.outputs.plan }}
+    needs: prepare
+    if: github.actor == 'github-actions[bot]' && inputs.operation == 'release' && needs.prepare.outputs.plan != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *checkout
+      - *node
+      - *review
+
   execute:
     name: Verify the plan, import, release and check the public site
-    needs: [prepare, approve]
-    if: inputs.operation == 'release' && needs.approve.result == 'success' && needs.prepare.result == 'success'
+    needs: [prepare, approve, automatic]
+    if: >-
+      !cancelled() && inputs.operation == 'release' && needs.prepare.result == 'success' &&
+      ((github.actor == 'github-actions[bot]' && needs.automatic.result == 'success' && needs.approve.result == 'skipped') ||
+       (github.actor != 'github-actions[bot]' && needs.approve.result == 'success' && needs.automatic.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     environment: site-release-production
@@ -152,14 +170,14 @@ jobs:
 
   result:
     name: Require the requested site outcome
-    needs: [prepare, approve, execute]
+    needs: [prepare, approve, automatic, execute]
     if: "!cancelled()"
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - env:
           PREPARE: ${{ needs.prepare.result }}
-          APPROVE: ${{ needs.approve.result }}
+          APPROVE: ${{ github.actor == 'github-actions[bot]' && needs.automatic.result || needs.approve.result }}
           EXECUTE: ${{ needs.execute.result }}
         run: |
           case "$SITE_OPERATION:$PREPARE:$APPROVE:$EXECUTE" in
