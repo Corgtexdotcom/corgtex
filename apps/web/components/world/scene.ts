@@ -1,4 +1,5 @@
 import * as T from "three";
+import { createCompanyMap } from "./company/map";
 import { createCampus, createRoom } from "./campus";
 import { createFactory, type FactoryLot } from "./factory";
 import type { Scene } from "./model";
@@ -6,7 +7,7 @@ import type { Scene } from "./model";
 export type CameraAction = "left" | "right" | "in" | "out" | "reset";
 export type Viewport = {
   move: (action: CameraAction) => void;
-  sync: (lots: FactoryLot[]) => void;
+  sync: (lots: FactoryLot[], traffic: string) => void;
   dispose: () => void;
 };
 
@@ -14,8 +15,10 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
   pick: (index: number, lotId?: string) => void, lost: () => void): Viewport {
   const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
   const scene = new T.Scene();
-  const camera = new T.OrthographicCamera(-16, 16, 10, -10, 0.1, 180);
-  const model = spec.type === "factory" ? createFactory(spec.stages)
+  const company = spec.type === "company";
+  const camera = new T.OrthographicCamera(-16, 16, 10, -10, 0.1, company ? 280 : 180);
+  const map = company ? createCompanyMap(spec) : undefined;
+  const model = company ? map! : spec.type === "factory" ? createFactory(spec.stages)
     : spec.type === "room" ? createRoom(spec.site, spec.seats) : createCampus(spec.sites);
   const { group, width, depth, height, anchors } = model;
   renderer.shadowMap.enabled = true;
@@ -39,15 +42,18 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
   const pointer = new T.Vector2();
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const limit = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-  let w = 1, h = 1, yaw = 0.075, tilt = 0.59, zoom = 1, panX = 0, panY = 0;
+  const heading = company ? 0.12 : 0.075;
+  const pitch = company ? 0.73 : 0.59;
+  let w = 1, h = 1, yaw = heading, tilt = pitch, zoom = 1, panX = 0, panY = 0;
   let lots: FactoryLot[] = [];
   let dirty = true, running = true, visible = true, frame = 0, previous = 0;
-  const pins = Array.from(labels.children) as HTMLElement[];
+  let pins = Array.from(labels.children) as HTMLElement[];
+  let traffic = "", transit = false, tracing = false;
 
   function positionPins() {
     const used: { x: number; y: number; half: number }[] = [];
-    const columns = spec.type === "factory" ? pins.length : spec.type === "campus" ? Math.ceil(pins.length / (pins.length <= 3 ? 1 : 2)) : Math.min(3, pins.length);
-    const maxWidth = limit(w * 0.87 * zoom / columns, 55, 166);
+    const columns = company ? Math.ceil(width / 8) : spec.type === "factory" ? pins.length : spec.type === "campus" ? Math.ceil(pins.length / (pins.length <= 3 ? 1 : 2)) : Math.min(3, pins.length);
+    const maxWidth = limit(w * (company ? 0.93 : 0.87) * zoom / columns, 55, 166);
     for (const pin of pins) pin.style.maxWidth = maxWidth + "px";
     const dimensions = pins.map(pin => pin.offsetWidth / 2);
     anchors.forEach((point, i) => {
@@ -55,12 +61,13 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
       const pin = pins[i];
       const half = dimensions[i];
       const px = (1 + projected.x) * w / 2;
-      const py = (1 - projected.y) * h / 2;
+      const lift = company && w < 555 && i < spec.sites.length ? Math.sign(point.z) * 16 : 0;
+      const py = (1 - projected.y) * h / 2 + lift;
       const x = limit(px, half + 4, w - half - 4);
       let y = py;
       for (const offset of [0, -39, 39, -78, 78, -117, 117]) {
-        const candidate = limit(py + offset, 22, h - 24);
-        if (!used.some(p => Math.abs(p.y - candidate) < 37 && Math.abs(p.x - x) < half + p.half + 5)) {
+        const candidate = limit(py + offset, company ? 70 : 22, h - (company ? 70 : 24));
+        if (!used.some(p => Math.abs(p.y - candidate) < 37 && Math.abs(p.x - x) < half + p.half + (company && w < 555 ? 1 : 5))) {
           y = candidate;
           break;
         }
@@ -76,11 +83,13 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
 
   function fit() {
     const x = Math.cos(yaw), z = Math.sin(yaw);
-    const target = new T.Vector3(-panX * x, 1 + panY, panX * z);
-    camera.position.set(z * Math.cos(tilt), Math.sin(tilt), x * Math.cos(tilt)).multiplyScalar(48).add(target);
+    const center = company && spec.sites.length && spec.sites.every(p => p.z < 0) ? -4.8 : 0;
+    const target = new T.Vector3(-panX * x, 1 + panY, panX * z + center);
+    camera.position.set(z * Math.cos(tilt), Math.sin(tilt), x * Math.cos(tilt)).multiplyScalar(company ? 110 : 48).add(target);
     camera.lookAt(target);
     const aspect = w / h;
-    const H = Math.max(width / aspect * 1.115, depth * 0.57 + height * 0.85 + 1.4) / zoom;
+    const H = company ? Math.min(64, Math.max(width / aspect * 1.095, spec.sites.length < 3 ? 21 : 24) / zoom) :
+      Math.max(width / aspect * 1.115, depth * 0.57 + height * 0.85 + 1.4) / zoom;
     Object.assign(camera, { left: -H * aspect / 2, right: H * aspect / 2, top: H / 2, bottom: -H / 2 });
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -96,21 +105,30 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
     fit();
   }
 
+  let lastPin = 0;
   function render(time: number) {
     if (!running) return;
     frame = requestAnimationFrame(render);
     if (!visible || document.hidden) return;
-    const animate = !motion.matches && spec.type !== "campus";
-    if (!dirty && (!animate || time - previous < 1000 / 30)) return;
+    const animate = !motion.matches && spec.type !== "campus" && (!company || transit);
+    // At route scale a typical journey takes hours. Only repaint at animation
+    // speed for the selected route. The office and factory remain interactive.
+    const estimateDue = company && transit && motion.matches && time - previous >= 30_000;
+    const interval = company && !tracing ? 1000 : 1000 / 30;
+    if (!dirty && !estimateDue && (!animate || time - previous < interval)) return;
     const dt = animate && previous ? limit((time - previous) / 1000, 0.001, 0.1) : 0;
     model.update(dt, lots);
+    if (company && transit && time - lastPin >= 500) {
+      positionPins();
+      lastPin = time;
+    }
     renderer.render(scene, camera);
     previous = time;
     dirty = false;
   }
 
   function move(action: CameraAction) {
-    if (action === "reset") { zoom = 1; yaw = 0.075; tilt = 0.59; panX = panY = 0; }
+    if (action === "reset") { zoom = 1; yaw = heading; tilt = pitch; panX = panY = 0; }
     if (action === "left" || action === "right") yaw += action === "left" ? -Math.PI / 8 : Math.PI / 8;
     if (action === "in" || action === "out") zoom = limit(zoom * (action === "in" ? 1.28 : 1 / 1.28), 0.65, 4);
     fit();
@@ -144,7 +162,7 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
       panY = limit(panY + dy * camera.top * 2 / h, -depth / 2, depth / 2);
     } else {
       yaw -= dx * 0.006;
-      tilt = limit(tilt + dy * 0.005, 0.25, 1.42);
+      tilt = limit(tilt + dy * 0.005, company ? 0.51 : 0.25, 1.42);
     }
     fit();
   }, { signal });
@@ -180,7 +198,17 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
   frame = requestAnimationFrame(render);
   return {
     move,
-    sync(next) {
+    sync(next, nextTraffic) {
+      if (company && map) {
+        if (traffic === nextTraffic) return;
+        traffic = nextTraffic;
+        const trips: typeof spec.trips = JSON.parse(traffic);
+        map.setTrips(trips);
+        transit = trips.length > 0;
+        tracing = trips.some(trip => trip.selected);
+        pins = Array.from(labels.children) as HTMLElement[];
+        positionPins();
+      }
       lots = next;
       renderer.shadowMap.needsUpdate = true;
       dirty = true;

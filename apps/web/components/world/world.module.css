@@ -174,3 +174,31 @@
 @media (prefers-reduced-motion:reduce) {
   .root button { transition: none; }
 }
+
+.map[data-company] .canvas, .map[data-company] .labels { inset: 0; height: 100%; }
+.map[data-company] .pin { border-radius: 9px; border: 1px solid #ffffffa1; }
+.map[data-company] .pin[data-kind=delivery] {
+  color: white; background: #104c4c; padding: 0; width: 33px; min-height: 33px;
+  border: 2px solid #fff; border-radius: 50%; transform: translate(-50%,-110%);
+}
+.map[data-company] .pin[data-kind=delivery]:is(:hover,[aria-pressed=true]) { background: #087968; box-shadow: 0 0 0 5px #ffffff80; }
+.item[data-kind=delivery] small { white-space: pre-line; }
+@container (max-width: 790px) {
+  .map[data-company] .pin:not([data-kind=delivery]) { padding: 4px 3px; }
+  .map[data-company] .pin .truncate {
+    white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    line-height: 1.1;
+  }
+  .map[data-company] .pin[data-kind=delivery] { width: 28px; min-height: 28px; transform: translate(-50%,-90%); }
+}
+
+/* Keep both banks legible inside the workspace's two mobile gutters. */
+@media (max-width: 720px) {
+  :global(.ws-main):has(.root) { padding-inline: 0; }
+  :global(.ws-main-content):has(.root) { padding-inline: 8px; }
+}
+@container (max-width: 355px) {
+  .map[data-company] .pin:not([data-kind=delivery]) {
+    padding: 4px 1px; font-size: 10.5px; letter-spacing: -.025em;
+  }
+}

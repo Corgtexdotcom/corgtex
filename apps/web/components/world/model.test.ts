@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { entryKey, home, locate, makeIndex, sceneAt, type Data } from "./model";
+import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
+import { createCompanyMap } from "./company/map";
+import { entryKey, home, locate, lotsAt, makeIndex, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -61,5 +63,111 @@ describe("shared world navigation", () => {
     const index = makeIndex(data);
     expect(index.places[0].question).toBe(true);
     expect(locate(data, index, { kind: "flow", id: "f" }).entries[0]).toMatchObject({ question: true, detail: "37 items" });
+  });
+});
+
+function freight() {
+  const data = organization();
+  data.circles = data.circles.slice(0, 5);
+  data.flows.push({ id: "mill", title: "Workshop", output: "Desks", unit: "pieces", stages: [{ name: "Intake" }],
+    canReceive: true, totals: { received: 0, inProgress: 0, shipped: 0, scrap: 0, stages: [{ active: 0, held: 0, units: 0 }] } });
+  const incoming: Data["batches"][number] = {
+    id: "oak", label: "White oak", version: 1, flowId: "mill", supplier: "North Mill", units: 8, received: 0, stage: 0,
+    status: "incoming", reworks: 0, question: null, proposedUnits: null, scrap: 0, events: [], canAct: true,
+    delivery: { direction: "inbound", destination: "Intake", departedAt: "2026-04-01T00:00:00.000Z", eta: "2026-04-01T12:00:00.000Z" },
+  };
+  const outgoing: typeof incoming = { ...incoming, id: "drop", label: "Desks", status: "shipped", received: 8,
+    supplier: " NORTH MILL ", delivery: { ...incoming.delivery!, direction: "outbound", destination: "Hotel", carrier: "Swift" } };
+  data.batches = [incoming];
+  data.deliveries = [incoming, outgoing];
+  return { data, incoming, outgoing };
+}
+
+describe("company map", () => {
+  it("collapses the same supplier, makes both endpoints searchable and traces an off-page shipment", () => {
+    const { data, outgoing } = freight();
+    const index = makeIndex(data);
+    const { scene, entries } = companyView(index.company, { kind: "delivery", id: outgoing.id });
+    expect(index.company.endpoints).toHaveLength(2);
+    expect(index.company.partners.get("supplier/north mill")?.loads).toHaveLength(2);
+    expect(index.search.filter(e => e.kind === "delivery")).toHaveLength(2);
+    expect(index.search.filter(e => e.name === "White oak")).toHaveLength(1);
+    expect(index.search.find(e => e.detail.includes("Swift"))?.id).toBe(outgoing.id);
+    expect(locate(data, index, home).entries.map(e => e.name)).toContain("Hotel");
+    const trip = scene.trips.find(t => t.selected)!;
+    expect(entries[trip.index].id).toBe(outgoing.id);
+    expect(scene.sites.find(s => s.kind === "factory")).toMatchObject(trip.from);
+    expect(scene.sites.find(s => s.kind === "customer")).toMatchObject(trip.to);
+    const location = locate(data, index, { kind: "batch", id: outgoing.id });
+    expect(location.name).toBe("Workshop");
+    expect(lotsAt(data, location)).toEqual([]);
+  });
+
+  it("keeps all sites and loads reachable, prioritizes the selection, and replaces traffic in place", () => {
+    const { data, outgoing } = freight();
+    data.circles = organization().circles;
+    data.deliveries = Array.from({ length: 40 }, (_, i) => ({
+      ...outgoing, id: "load" + i, supplier: "Warehouse " + i, delivery: { ...outgoing.delivery!, destination: "Store " + i },
+    }));
+    const index = makeIndex(data);
+    const { scene, entries } = companyView(index.company, { kind: "delivery", id: "load37" });
+    expect(scene.sites).toHaveLength(10);
+    expect(new Set(scene.sites.map(s => s.x + "," + s.z)).size).toBe(10);
+    expect(scene.trips).toHaveLength(5);
+    expect(index.company.deliveries).toHaveLength(41);
+    expect(entries[scene.trips[0].index]).toMatchObject({ kind: "delivery", id: "load37" });
+    const members = index.company.plots.flatMap(p => index.company.districts.get(p.entry.id)?.members ?? [p.entry]);
+    expect(new Set(members.map(entryKey))).toEqual(new Set([...index.places, ...index.company.endpoints].map(entryKey)));
+    const map = createCompanyMap(scene);
+    map.setTrips(scene.trips);
+    expect(map.anchors).toHaveLength(entries.length);
+    expect(map.anchors.every(anchor => Number.isFinite(anchor.length()))).toBe(true);
+    const parcel = map.group.children[1];
+    map.setTrips([]);
+    expect(map.group.children[1]).toBe(parcel);
+    expect(map.anchors).toHaveLength(scene.sites.length);
+    map.dispose();
+    expect(map.group.children).toHaveLength(0);
+  });
+
+  it("clamps the illustrated position and leaves even overdue loads open until confirmed", () => {
+    const { data, incoming, outgoing } = freight();
+    const trip = companyView(makeIndex(data).company, home).scene.trips.find(t => t.inbound)!;
+    const noon = Date.parse(incoming.delivery!.eta);
+    expect(deliveryProgress(incoming, 0)).toBe(0);
+    expect(truckAt(trip, noon - 6 * 3600000).fraction).toBe(0.5);
+    expect(deliveryProgress(incoming, noon + 3600000)).toBe(1);
+    data.deliveries = [];
+    data.batches = [];
+    data.selectedBatch = { ...outgoing, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } };
+    const { company } = makeIndex(data);
+    expect(company.deliveries).toEqual([]);
+    expect(company.partners.get("customer/hotel")?.loads[0].id).toBe(outgoing.id);
+  });
+
+  it("keeps the selected site and active lot available outside the history page without duplicate parcels", () => {
+    const { data, outgoing, incoming } = freight();
+    data.batches = [];
+    data.deliveries = [];
+    data.selectedBatch = { ...outgoing, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } };
+    const { company } = makeIndex(data);
+    expect(selectedLoad(company, { kind: "customer", id: "hotel" }, outgoing.id)).toBe(outgoing.id);
+    expect(selectedLoad(company, { kind: "supplier", id: "north mill" })).toBe(outgoing.id);
+    expect(selectedLoad(company, home, outgoing.id)).toBeUndefined();
+    data.selectedBatch = { ...incoming, status: "active", received: 8, delivery: undefined };
+    const place = locate(data, makeIndex(data), { kind: "batch", id: incoming.id });
+    expect(lotsAt(data, place).map(l => l.id)).toEqual([incoming.id]);
+    data.batches = [data.selectedBatch];
+    expect(lotsAt(data, place).map(l => l.id)).toEqual([incoming.id]);
+  });
+
+  it("does not turn the sources of a service workflow into freight or supplier sites", () => {
+    const { data, incoming } = freight();
+    data.flows[0].finish = "complete";
+    data.deliveries = [];
+    data.batches = [{ ...incoming, status: "active", received: 8, delivery: undefined }];
+    const { company } = makeIndex(data);
+    expect(company.endpoints).toEqual([]);
+    expect(company.plots[0].site.kind).toBe("service");
   });
 });

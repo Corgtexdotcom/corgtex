@@ -1,0 +1,155 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
+import { deliveryProgress } from "./company";
+import type { Data, PanelProps } from "./model";
+import s from "./world.module.css";
+import css from "./shipping.module.css";
+
+type Batch = Data["batches"][number];
+type Flow = Data["flows"][number];
+
+type MovingBatch = Batch & { delivery: NonNullable<Batch["delivery"]> & { arrivedAt?: undefined } };
+export function inTransit(batch: Batch): batch is MovingBatch {
+  return !!batch.delivery && !batch.delivery.arrivedAt;
+}
+
+const dateOptions: Intl.DateTimeFormatOptions = {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+};
+const dateTime = new Intl.DateTimeFormat("en", dateOptions);
+const dated = new Intl.DateTimeFormat("en", { ...dateOptions, year: "numeric" });
+const currentYear = new Date().getFullYear();
+
+function Time({ value }: { value: string }) {
+  const date = new Date(value);
+  const formatter = date.getFullYear() === currentYear ? dateTime : dated;
+  return <time dateTime={value}>{formatter.format(date)}</time>;
+}
+
+function localTime(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export function DeliveryFields({ currentEta }: { currentEta?: string }) {
+  return <>
+    <label>Estimated arrival
+      <input type="datetime-local" name="eta" required max="9999-12-31T23:59" aria-label="Estimated arrival"
+        defaultValue={currentEta && localTime(new Date(currentEta))}
+        onInput={e => e.currentTarget.setCustomValidity("")} />
+      <small>Local time · {dateTime.resolvedOptions().timeZone.replaceAll("_", " ")}</small>
+    </label>
+    {!currentEta && <label>Carrier (optional)<input name="carrier" maxLength={120} placeholder="Delivery company" /></label>}
+  </>;
+}
+
+// datetime-local supplies a wall time. Reject times skipped by daylight saving
+// instead of silently scheduling an hour later.
+export function readArrival(form: HTMLFormElement, currentEta?: string) {
+  const input = form.elements.namedItem("eta");
+  if (!(input instanceof HTMLInputElement)) return null;
+  const at = new Date(input.value);
+  if (!Number.isFinite(at.getTime()) || localTime(at) !== input.value || at.getTime() <= Date.now()) {
+    input.setCustomValidity("Choose a valid local arrival time in the future.");
+  } else if (currentEta && at.getTime() === Date.parse(currentEta)) {
+    input.setCustomValidity("Choose a different arrival time.");
+  }
+  if (!input.validity.valid) {
+    input.reportValidity();
+    return null;
+  }
+  const carrier = String(new FormData(form).get("carrier") ?? "").trim();
+  return { eta: at.toISOString(), ...(carrier && { carrier }) };
+}
+
+export function TrackingOption({ paused = false }: { paused?: boolean }) {
+  const [tracking, setTracking] = useState(false);
+  // Keep the draft while the operator edits quantity through a low yield.
+  // Disabled fields never validate or submit as part of a hold.
+  return <fieldset className={css.tracking} hidden={paused} disabled={paused} aria-label="Outbound delivery">
+    <button type="button" className={s.link} aria-expanded={tracking} onClick={() => setTracking(!tracking)}>
+      <Truck size={16} /> Track delivery <ChevronDown size={15} className={tracking ? css.open : undefined} />
+    </button>
+    {tracking && <>
+      <label>Destination<input name="destination" required maxLength={120} placeholder="Customer or site" /></label>
+      <DeliveryFields />
+    </>}
+  </fieldset>;
+}
+
+export function readDispatch(form: HTMLFormElement) {
+  const destination = new FormData(form).get("destination");
+  if (destination === null) return {};
+  const timing = readArrival(form);
+  return timing && { delivery: { destination, ...timing } };
+}
+
+type TripProps = PanelProps & { batch: Batch; flow: Flow };
+
+export function Shipment({ batch, flow, go, focus, busy, send }: TripProps) {
+  const [editing, setEditing] = useState(false);
+  const [now, setNow] = useState<number>();
+  const trip = batch.delivery;
+  const active = inTransit(batch);
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = setInterval(tick, 30_000);
+    return () => clearInterval(timer);
+  }, [active]);
+  if (!trip) return null;
+  const inbound = trip.direction === "inbound";
+  if (inbound && !active && focus.kind !== "delivery") return null;
+  const late = active && now !== undefined && now >= Date.parse(trip.eta);
+  const ref = { batchId: batch.id, version: batch.version };
+
+  return <>
+    <div className={s.block}>
+      <div className={css.route}>
+        {inbound ? <button type="button" className={css.endpoint} aria-label={`Open supplier ${batch.supplier}`}
+          onClick={() => go("supplier", batch.supplier.trim().toLowerCase())}>{batch.supplier}</button>
+          : <span>{flow.title}</span>}
+        <ArrowRight size={16} aria-label="to" />
+        {inbound ? <span>{flow.title}</span>
+          : <button type="button" className={css.endpoint} aria-label={`Open customer ${trip.destination}`}
+            onClick={() => go("customer", trip.destination.trim().toLowerCase())}>{trip.destination}</button>}
+      </div>
+      {active && <progress className={css.progress} max={1} value={now && deliveryProgress(batch, now)}
+        aria-label="Estimated journey progress" />}
+      <small>Departed · <Time value={trip.departedAt} /></small>
+      {trip.arrivedAt ? <strong>{inbound ? "Received" : "Delivered"} · <Time value={trip.arrivedAt} /></strong>
+        : <strong className={late ? css.late : undefined}>
+          {late ? "ETA passed" : "Expected"} · <Time value={trip.eta} />
+        </strong>}
+      {trip.carrier && <small><Truck size={15} /> {trip.carrier}</small>}
+      {active && <small>Position is estimated from travel time. Arrival needs confirmation.</small>}
+    </div>
+    {batch.canAct && active && (editing ?
+      <form onSubmit={event => {
+        event.preventDefault();
+        const timing = readArrival(event.currentTarget, trip.eta);
+        if (timing) void send({ kind: "reschedule", ...ref, eta: timing.eta }, "Arrival time updated");
+      }}>
+        <DeliveryFields currentEta={trip.eta} />
+        <div className={s.row}>
+          <button className={s.primary} disabled={busy}>Save ETA</button>
+          <button type="button" className={s.link} onClick={() => setEditing(false)}>Cancel</button>
+        </div>
+      </form> :
+      <div className={s.row}>
+        <button type="button" className={s.primary} disabled={busy}
+          onClick={() => send({ kind: "arrive", ...ref }, inbound ? "Batch received" : "Delivery confirmed")}>
+          {inbound ? "Confirm receipt" : "Confirm delivery"}
+        </button>
+        <button type="button" className={s.link} onClick={() => setEditing(true)}>Change ETA</button>
+      </div>
+    )}
+    {focus.kind === "delivery" ?
+      <button type="button" className={inbound && !active ? s.primary : s.link} onClick={() => go("batch", batch.id)}>
+        <Factory size={16} /> Open factory
+      </button> :
+      active && <button className={s.link} onClick={() => go("delivery", batch.id)}><MapPinned size={16} /> Show on map</button>}
+  </>;
+}

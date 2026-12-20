@@ -70,6 +70,98 @@ describe("World production operations", () => {
     expect(audit[4].command).toEqual(release);
   });
 
+  it("keeps trips with their stage owners and posts inventory exactly once on receipt and dispatch", async () => {
+    const { workspaceId, admin, owner, partner, visible, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, {
+      ...create, stages: [create.stages[0], create.stages[2]],
+    });
+    const eta = new Date(Date.now() + 3_600_000).toISOString();
+    const incoming = { ...receive(flowId), kind: "expect", eta, carrier: "City Freight" };
+    await expect(command(partner.actor, workspaceId, incoming)).rejects.toMatchObject({ status: 403 });
+    const booked = await command(owner.actor, workspaceId, incoming);
+    const { batchId } = booked;
+    if (!batchId) throw new Error("Missing batch");
+    expect(await command(owner.actor, workspaceId, incoming)).toEqual(booked);
+    expect(await read(owner.actor, workspaceId, visible.slice(0, 1), { batchId })).toMatchObject({
+      batches: [], deliveries: [], selectedBatch: null,
+    });
+    const expected = await read(owner.actor, workspaceId, visible);
+    expect(expected.deliveries).toEqual(expected.batches);
+    expect(expected.deliveries).toMatchObject([{
+      id: batchId, status: "incoming", canAct: true, received: 0, units: 100,
+      delivery: { direction: "inbound", destination: "Receiving", eta, carrier: incoming.carrier },
+    }]);
+    expect(expected.flows[0].totals).toMatchObject({ received: 0, inProgress: 0, scrap: 0, shipped: 0 });
+    expect(expected.flows[0].totals.stages[0]).toEqual({ active: 0, held: 0, units: 0 });
+    const delay = {
+      kind: "reschedule", requestId: randomUUID(), batchId, version: 1, eta: new Date(Date.now() + 7_200_000).toISOString(),
+    };
+    await expect(command(partner.actor, workspaceId, delay)).rejects.toMatchObject({ status: 403 });
+    await command(owner.actor, workspaceId, delay);
+    const arrival = { kind: "arrive", requestId: randomUUID(), batchId, version: 2 };
+    await expect(command(owner.actor, workspaceId, { ...arrival, version: 1 })).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    const receipt = await command(owner.actor, workspaceId, arrival);
+    expect(await command(owner.actor, workspaceId, arrival)).toEqual(receipt);
+    expect(await read(owner.actor, workspaceId, visible)).toMatchObject({
+      deliveries: [], batches: [{ status: "active", received: 100, delivery: { eta: delay.eta, arrivedAt: expect.any(String) } }],
+      flows: [{ totals: { received: 100, inProgress: 100, shipped: 0 } }],
+    });
+    await command(owner.actor, workspaceId, advance(batchId, 3));
+    const delivery = { destination: "Market", eta };
+    await command(partner.actor, workspaceId, { ...advance(batchId, 4, 98), delivery });
+    const dispatch = await read(partner.actor, workspaceId, visible);
+    expect(dispatch.deliveries).toMatchObject([{
+      id: batchId, status: "shipped", canAct: true, delivery: { ...delivery, direction: "outbound" },
+    }]);
+    expect(dispatch.flows[0].totals).toMatchObject({ received: 100, inProgress: 0, shipped: 98, scrap: 2 });
+    expect(await prisma.worldBatch.count({ where: { workspaceId, closed: false } })).toBe(1);
+    const confirm = { ...arrival, requestId: randomUUID(), version: 5 };
+    await expect(command(owner.actor, workspaceId, confirm)).rejects.toMatchObject({ status: 403 });
+    const readSelected = () => read(owner.actor, workspaceId, visible, { batchPage: 2, batchId });
+    expect((await readSelected()).selectedBatch).toMatchObject({ id: batchId, canAct: false, version: 5 });
+    await command(partner.actor, workspaceId, confirm);
+    const done = await read(partner.actor, workspaceId, visible);
+    expect(done.deliveries).toEqual([]);
+    expect(done.flows[0].totals).toEqual(dispatch.flows[0].totals);
+    expect(done.batches[0]).toMatchObject({ status: "shipped", canAct: false, delivery: { arrivedAt: expect.any(String) } });
+    expect(done.batches[0].events.map(e => e.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(await readSelected()).toMatchObject({
+      batches: [], deliveries: [], selectedBatch: done.batches[0], hasMoreBatches: false,
+    });
+    expect(await prisma.worldBatch.count({ where: { workspaceId, closed: true } })).toBe(1);
+  });
+
+  it("shows the nearest arrivals beyond the active work page without including them in production totals", async () => {
+    const { workspaceId, admin, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [{ name: "Receiving" }] });
+    const state = {
+      stage: 0, supplier: "East", received: 3, units: 3, scrap: 0, reworks: 0, status: "active", question: null, proposedUnits: null,
+    };
+    const start = Date.UTC(2026, 0, 1);
+    await prisma.worldBatch.createMany({ data: Array.from({ length: 194 }, (_, i) => ({
+      workspaceId, flowId, label: `Case ${i}`, version: 1, updatedAt: new Date(start + i * 1000),
+      state: i >= 97 ? state : {
+        ...state, received: 0, status: "incoming",
+        delivery: {
+          direction: "inbound", destination: "Receiving", departedAt: new Date(start).toISOString(),
+          eta: new Date(start + (i + 1) * 60_000).toISOString(),
+        },
+      },
+    })) });
+    const page = await read(admin.actor, workspaceId, []);
+    expect(page.batches).toHaveLength(96);
+    expect(page.batches.every(b => b.status === "active")).toBe(true);
+    expect(page.hasMoreDeliveries).toBe(true);
+    expect(page.deliveries?.map(b => b.label)).toEqual(Array.from({ length: 96 }, (_, i) => `Case ${i}`));
+    expect(page.flows[0].totals).toMatchObject({
+      received: 291, inProgress: 291, stages: [{ active: 97, held: 0, units: 291 }],
+    });
+    const last = await read(admin.actor, workspaceId, [], { batchPage: 3 });
+    expect(last.batches.map(b => b.label)).toEqual(["Case 1", "Case 0"]);
+    expect(last.hasMoreBatches).toBe(false);
+    expect(last.deliveries).toEqual(page.deliveries);
+  });
+
   it("serializes duplicate and competing requests without double-booking material or audit entries", async () => {
     const { workspaceId, admin, owner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
@@ -98,8 +190,10 @@ describe("World production operations", () => {
     await expect(command(admin.actor, workspaceId, other.create)).rejects.toMatchObject({ status: 404 });
     const { flowId } = await command(admin.actor, workspaceId, create);
     const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    if (!batchId) throw new Error("Missing batch");
     await expect(command(other.admin.actor, other.workspaceId, receive(flowId))).rejects.toMatchObject({ status: 404 });
     await expect(command(other.admin.actor, other.workspaceId, advance(batchId, 1))).rejects.toMatchObject({ status: 404 });
+    expect((await read(other.admin.actor, other.workspaceId, other.visible, { batchId })).selectedBatch).toBeNull();
     await expect(read(other.admin.actor, workspaceId, visible)).rejects.toThrow();
     expect(await read(admin.actor, workspaceId, visible.slice(0, 1))).toMatchObject({ flows: [], batches: [], hasMore: false });
     await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId }, data: { expiresAt: new Date(0) } });

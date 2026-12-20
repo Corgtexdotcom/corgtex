@@ -6,12 +6,15 @@ import { getAction, listActionChecklistItems } from "./actions";
 import { invariant } from "./errors";
 import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
+import { worldBatchId } from "./world-flow";
 import { commandWorldOperations, readWorldOperations } from "./world-operations";
 import { commandWorldAgent, readWorldAgents, worldAgentCommand } from "./world-agents";
 
 const id = z.string().trim().min(1).max(191);
 const page = z.coerce.number().int().min(1).max(100000).optional();
-const query = z.strictObject({ peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page });
+const query = z.strictObject({
+  peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page, batchId: worldBatchId.optional(),
+});
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
 const completion = z.strictObject({
   kind: z.literal("COMPLETE"), actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
@@ -22,7 +25,7 @@ const completion = z.strictObject({
 export async function readWorld(actor: AppActor, workspaceId: string, options: unknown = {}) {
   const parsed = query.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world view.");
-  const { peerId, before, flowPage, batchPage } = parsed.data;
+  const { peerId, before, flowPage, batchPage, batchId } = parsed.data;
   const permissions = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(permissions.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const directory = await readWorldDirectory(actor, workspaceId);
@@ -31,7 +34,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
   invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
   const [agents, operations, messages] = await Promise.all([
     readWorldAgents(actor, workspaceId, circles),
-    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage }),
+    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId }),
     members.has(directory.viewer.id) ? readWorldInbox(actor, workspaceId, { peerId, before }) : null,
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
@@ -68,7 +71,7 @@ const updateQuery = query.extend({ part: z.enum(["agents", "operations", "inbox"
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId } = parsed.data;
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   async function update(): Promise<Partial<WorldSnapshot>> {
@@ -85,7 +88,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const circles = directory.circles.map(c => c.id);
     return part === "agents" ? readWorldAgents(actor, workspaceId, circles)
-      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage });
+      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId });
   }
   const changes = await update();
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),

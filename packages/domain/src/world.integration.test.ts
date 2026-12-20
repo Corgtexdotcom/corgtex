@@ -12,6 +12,36 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("workspace world transport", () => {
+  it("keeps a selected delivery available on the full view and operations refresh after receipt", async () => {
+    const [{ workspaceId, admin }] = await seedCommitmentOrganizations(["startup"]);
+    const send = (command: object) => commandWorld(admin.actor, workspaceId, { memberId: admin.memberId, command });
+    const route = await send({
+      kind: "createFlow", title: "Parts", unit: "crates", output: "Kits", stages: [{ name: "Receiving" }],
+      requestId: randomUUID(),
+    });
+    if (!("flowId" in route)) throw new Error("Missing flow");
+    const expected = await send({
+      kind: "expect", flowId: route.flowId, requestId: randomUUID(), label: "C2", units: 24, supplier: "West",
+      eta: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    if (!("batchId" in expected) || !expected.batchId) throw new Error("Missing batch");
+    const { batchId } = expected;
+    const selection = { batchId, batchPage: "2" };
+    const map = await readWorld(admin.actor, workspaceId, selection);
+    expect(map.batches).toEqual([]);
+    expect(map.selectedBatch).toMatchObject({ id: batchId, status: "incoming", canAct: true });
+    expect(map.deliveries).toEqual([map.selectedBatch]);
+    await send({ kind: "arrive", batchId, version: 1, requestId: randomUUID() });
+    const { changes } = await readWorldUpdate(admin.actor, workspaceId, { part: "operations", ...selection });
+    expect(changes).toMatchObject({
+      batches: [], deliveries: [], selectedBatch: { id: batchId, status: "active", canAct: true, version: 2, received: 24 },
+    });
+    expect(changes.selectedBatch?.events.map(e => e.version)).toEqual([1, 2]);
+    await expect(readWorld(admin.actor, workspaceId, { batchId: "invalid" })).rejects.toMatchObject({ status: 400 });
+    await expect(readWorldUpdate(admin.actor, workspaceId, { part: "operations", batchId: "" }))
+      .rejects.toMatchObject({ status: 400 });
+  });
+
   it("requires the current member and never accepts a client-supplied visibility scope", async () => {
     const [{ workspaceId, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
     const command = { kind: "CHAT", recipientId: partner.memberId, body: "Ready?", requestId: randomUUID() };

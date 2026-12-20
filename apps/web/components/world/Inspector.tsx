@@ -2,6 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
 import { agentStatus, count, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
@@ -34,6 +35,7 @@ function Start({ data, index, go, base, focusEnabled }: Props) {
       <h2>{attention.length ? "Needs your attention" : "Your work"}</h2>
       {attention.length > 0 && <Rows entries={attention} go={go} size={4} />}
     </div>
+    <InTransit index={index} go={go} />
     <div className={s.divider}>
       <div className={s.row}><h3 className={s.grow}>My tasks · {index.mine.length}</h3>
         {focusEnabled && <RecordLink base={base} path="/today?focus=1" name="Focus" />}</div>
@@ -56,7 +58,7 @@ function Start({ data, index, go, base, focusEnabled }: Props) {
         {data.canManageAgents && <RecordLink base={base} path="/agents?tab=access" name="Connect agent" />}
       </div>
       <details><summary><CircleHelp size={14} /> Exploring the map</summary>
-        <p className={s.muted}>Open a building, then select a colleague, agent or task. A question marks a decision. Desks show role assignments. Machines and vehicles illustrate the flow. Positions do not track attendance.</p>
+        <p className={s.muted}>Open a building, then select a colleague, agent or task. A question marks a decision. Desks show role assignments. Follow a truck to see its estimated route. Vehicle locations use departure time and ETA. Office seats do not show attendance.</p>
         <p className={s.muted}>Drag to turn, scroll or pinch to zoom. Shift-drag to pan. List opens the same records with a keyboard.</p>
       </details>
     </div>
@@ -250,6 +252,7 @@ function Agent({ focus, data, base, send, busy }: Props) {
 export function Inspector(props: Props) {
   const { data, index, focus, go, base } = props;
   switch (focus.kind) {
+    case "supplier": case "customer": case "network": case "district": return <CompanyPanel {...props} />;
     case "home": return <Start {...props} />;
     case "task": return <Task {...props} />;
     case "person": return <Person {...props} />;

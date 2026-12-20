@@ -6,7 +6,7 @@ import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
 import { requireWorldAccess } from "./world-directory";
 import {
-  batchState, flowDefinition, nextWorldBatch, worldOperationCommand,
+  batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, worldBatchId, worldOperationCommand,
   type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
 } from "./world-flow";
 
@@ -71,6 +71,7 @@ async function loadTotals(tx: Tx, workspaceId: string, flows: Map<string, WorldF
       COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
     FROM "WorldBatch"
     WHERE "workspaceId" = ${workspaceId} AND "flowId" = ANY(${[...flows.keys()]}::text[])
+      AND state->>'status' <> 'incoming'
     GROUP BY 1, 2, 3`;
   for (const row of rows) {
     const totals = flows.get(row.flowId)!.totals;
@@ -87,12 +88,13 @@ async function loadTotals(tx: Tx, workspaceId: string, flows: Map<string, WorldF
   }
 }
 
-type Page = { flowPage?: number; batchPage?: number };
+type Page = { flowPage?: number; batchPage?: number; batchId?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
-  { flowPage = 1, batchPage = 1 }: Page = {},
+  { flowPage = 1, batchPage = 1, batchId }: Page = {},
 ): Promise<WorldOperations> {
-  invariant([flowPage, batchPage].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000),
+  invariant([flowPage, batchPage].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
+    && (batchId === undefined || worldBatchId.safeParse(batchId).success),
     400, "INVALID_INPUT", "Invalid operations page.");
   return prisma.$transaction(async tx => {
     const viewer = await requireWorldAccess(tx, actor, workspaceId);
@@ -131,12 +133,33 @@ export async function readWorldOperations(
     if (moreFlows) flows.pop();
     const byId = new Map(flows.map(f => [f.id, f]));
     await loadTotals(tx, workspaceId, byId);
+    const where = { workspaceId, flowId: { in: [...byId.keys()] } };
+    const select = { id: true, flowId: true, label: true, version: true, state: true } as const;
     const rows = flows.length ? await tx.worldBatch.findMany({
-      where: { workspaceId, flowId: { in: [...byId.keys()] } },
+      where, select,
       skip: (batchPage - 1) * batchLimit, take: batchLimit + 1,
       orderBy: [{ closed: "asc" }, { updatedAt: "desc" }, { id: "asc" }],
     }) : [];
-    const shown = rows.slice(0, batchLimit);
+    // Keep the map's next arrivals visible while paging through production
+    // history. Restrict both lists to the same admitted flows and snapshot.
+    const transit = flows.length ? await tx.$queryRaw<typeof rows>`
+      SELECT id, "flowId", label, version, state
+      FROM "WorldBatch"
+      WHERE "workspaceId" = ${workspaceId} AND "flowId" = ANY(${[...byId.keys()]}::text[])
+        AND NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
+        AND state->'delivery'->>'arrivedAt' IS NULL
+      ORDER BY (state->'delivery'->>'eta') COLLATE "C", id
+      LIMIT ${batchLimit + 1}` : [];
+    const page = rows.slice(0, batchLimit);
+    const trips = transit.slice(0, batchLimit);
+    const records = new Map([...page, ...trips].map(row => [row.id, row]));
+    // A completed delivery can move off both pages. Selecting an ID never
+    // expands the admitted set of flows or changes pagination.
+    if (batchId && flows.length && !records.has(batchId)) {
+      const selected = await tx.worldBatch.findFirst({ where: { ...where, id: batchId }, select });
+      if (selected) records.set(selected.id, selected);
+    }
+    const shown = [...records.values()];
     const turns = shown.length ? await tx.worldFlowEvent.findMany({
       where: { workspaceId, OR: shown.map(b => ({
         flowId: b.flowId, batchId: b.id, version: { gt: b.version - historyLimit, lte: b.version },
@@ -151,16 +174,20 @@ export async function readWorldOperations(
       events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString() });
       history.set(t.batchId, events);
     }
-    const batches = shown.map(({ id, flowId, label, version, state }) => {
+    const visible = new Map<string, WorldBatch>();
+    for (const { id, flowId, label, version, state } of shown) {
       const data = parseRecord(batchState.safeParse(state));
       const current = byId.get(flowId)!.stages[data.stage];
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
-      const canAct = (data.status === "active" || data.status === "held") && rights.get(flowId)!(current);
-      return { id, flowId, label, version, ...data, canAct, events: history.get(id) ?? [] };
-    });
+      const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
+      visible.set(id, { id, flowId, label, version, ...data, canAct, events: history.get(id) ?? [] });
+    }
     const moreBatches = rows.length > batchLimit;
     return {
-      flows, batches, canCreate: viewer.admin, hasMore: moreFlows || moreBatches,
+      flows, batches: page.map(row => visible.get(row.id)!),
+      deliveries: trips.map(row => visible.get(row.id)!), hasMoreDeliveries: transit.length > batchLimit,
+      selectedBatch: batchId ? visible.get(batchId) ?? null : null,
+      canCreate: viewer.admin, hasMore: moreFlows || moreBatches,
       hasMoreFlows: moreFlows, hasMoreBatches: moreBatches,
     };
   }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
@@ -226,7 +253,7 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     const row = "batchId" in move ? await tx.worldBatch.findFirst({
       where: { workspaceId, id: move.batchId },
     }) : null;
-    const flowId = move.kind === "receive" ? move.flowId : row?.flowId;
+    const flowId = "flowId" in move ? move.flowId : row?.flowId;
     invariant(flowId, 404, "NOT_FOUND", "Flow or batch unavailable.");
     const flow = await tx.worldFlow.findFirst({ where: { id: flowId, workspaceId } });
     invariant(flow, 404, "NOT_FOUND", "Flow or batch unavailable.");
@@ -237,13 +264,13 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     const old = row ? parseRecord(batchState.safeParse(row.state)) : null;
     const stage = definition.stages[old?.stage ?? 0];
     invariant(stage && access.canAct(stage), 403, "FORBIDDEN", "Only the current stage owner can act here.");
-    invariant(move.kind === "receive" || move.version === row?.version, 409, "VERSION_CONFLICT",
+    invariant(!("version" in move) || move.version === row?.version, 409, "VERSION_CONFLICT",
       "Review the latest change before acting.");
     const { state, summary } = nextWorldBatch(definition, old, move);
     const version = (row?.version ?? 0) + 1;
-    const closed = state.status === "shipped" || state.status === "rejected";
+    const closed = isWorldBatchClosed(state);
     let batchId: string;
-    if (move.kind === "receive") {
+    if ("flowId" in move) {
       const batch = await tx.worldBatch.create({
         data: { workspaceId, flowId, label: move.label, version, state, closed },
       });

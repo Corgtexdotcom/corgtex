@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
-  Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, UserRound, Users } from "lucide-react";
+  Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, Truck, Warehouse, MapPin, UserRound, Users } from "lucide-react";
 import type { Viewport } from "./scene";
 import { entryKey, matches, type Entry, type Focus, type PanelProps, type Scene } from "./model";
 import type { FactoryLot } from "./factory";
@@ -8,7 +8,7 @@ import s from "./world.module.css";
 
 function Glyph({ kind }: { kind: string }) {
   const Icon = ({ agent: Bot, task: CheckSquare, circle: Building2, flow: Factory, batch: Package, stage: Box,
-    person: UserRound, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
+    delivery: Truck, supplier: Warehouse, customer: MapPin, person: UserRound, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
   return <Icon size={17} aria-hidden />;
 }
 
@@ -18,7 +18,7 @@ export function Badge({ entry }: { entry: Entry }) {
 }
 
 export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
-  return <button className={s.item} aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
+  return <button className={s.item} data-kind={entry.kind} aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}</span>
     <Badge entry={entry} /><ChevronRight size={15} aria-hidden />
@@ -60,14 +60,16 @@ export function View({ scene, entries, lots, focus, go, fallback, page, pages, s
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<HTMLDivElement>(null);
   const viewport = useRef<Viewport | null>(null);
-  const live = useRef({ entries, go, fallback, lots });
+  const live = useRef({ entries, go, fallback, lots, traffic: "" });
   const [ready, setReady] = useState(false);
-  const signature = JSON.stringify(scene);
+  // Updating an ETA or tracing a trip must not rebuild the landscape or reset the camera.
+  const signature = JSON.stringify(scene.type === "company" ? { ...scene, trips: [] } : scene);
+  const traffic = scene.type === "company" ? JSON.stringify(scene.trips) : "";
 
   useEffect(() => {
-    live.current = { entries, go, fallback, lots };
-    viewport.current?.sync(lots);
-  }, [entries, go, fallback, lots]);
+    live.current = { entries, go, fallback, lots, traffic };
+    viewport.current?.sync(lots, traffic);
+  }, [entries, go, fallback, lots, traffic]);
 
   useEffect(() => {
     let stopped = false;
@@ -80,7 +82,7 @@ export function View({ scene, entries, lots, focus, go, fallback, page, pages, s
         else if (entry) live.current.go(entry.kind, entry.id, entry.stage);
       }, fail);
       viewport.current = api;
-      api.sync(live.current.lots);
+      api.sync(live.current.lots, live.current.traffic);
       setReady(true);
     }).catch(fail);
     return () => {
@@ -95,9 +97,9 @@ export function View({ scene, entries, lots, focus, go, fallback, page, pages, s
     {!ready && <span className={s.loading} role="status">Opening 3D view…</span>}
     <div className={s.labels} ref={labels} hidden={!ready}>
       {entries.map(e => <button key={entryKey(e)} title={e.name + " · " + e.detail}
-        className={s.pin} aria-pressed={matches(e, focus)} onClick={() => go(e.kind, e.id, e.stage)}>
+        className={s.pin} data-kind={e.kind} aria-label={e.kind === "delivery" ? e.name + " · " + e.detail : undefined} aria-pressed={matches(e, focus)} onClick={() => go(e.kind, e.id, e.stage)}>
         <Badge entry={e} />
-        <span className={s.truncate}>{e.name}</span>
+        {e.kind === "delivery" ? <Truck size={16} aria-hidden /> : <span className={s.truncate}>{e.name}</span>}
       </button>)}
     </div>
     <div className={s.tools}>

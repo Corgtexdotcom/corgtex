@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { batchState, flowDefinition, nextWorldBatch, worldOperationCommand } from "./world-flow";
+import { batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, worldOperationCommand } from "./world-flow";
 
 const flow = {
   unit: "hinges", output: "Checked hinges",
@@ -99,5 +99,89 @@ describe("production records", () => {
       expect(state.status).toBe("shipped");
       expect(state.scrap).toBe(length * (length + 1) / 2);
     }
+  });
+});
+
+describe("tracked deliveries", () => {
+  const sent = new Date("2031-05-07T10:00:00.000Z");
+  const eta = "2031-05-07T11:00:00.000Z";
+  const delayed = new Date("2031-05-07T11:30:00.000Z");
+  const inbound = { ...receive, kind: "expect" as const, carrier: "City Freight", eta };
+  const arrive = { ...ref, kind: "arrive" as const };
+  const reschedule = { ...ref, kind: "reschedule" as const, eta: "2031-05-07T12:00:00.000Z" };
+  const delivery = { destination: "River Market", eta };
+  const route = { ...flow, stages: [{ name: "Dispatch", minYield: 95 }] };
+
+  it("accepts only user-entered routing details, and requires valid future estimates", () => {
+    for (const command of [
+      { ...inbound, departedAt: eta }, { ...inbound, eta: "later" }, { ...inbound, eta: "2031-05-07T11:00" },
+      { ...inbound, carrier: " " }, { ...arrive, arrivedAt: eta }, { ...reschedule, units: 55 },
+      { ...advance(100), delivery: { ...delivery, destination: " " } },
+      { ...advance(100), delivery: { ...delivery, direction: "inbound" } },
+    ]) expect(worldOperationCommand.safeParse(command).success).toBe(false);
+    expect(() => nextWorldBatch(flow, null, inbound, delayed)).toThrow(/future/);
+    const start = nextWorldBatch(flow, null, receive, sent).state;
+    expect(() => nextWorldBatch(flow, start, { ...advance(120), delivery }, sent)).toThrow(/final/);
+    expect(() => nextWorldBatch(route, start, { ...advance(120), delivery }, delayed)).toThrow(/future/);
+    const service = { ...route, finish: "complete" as const };
+    expect(() => nextWorldBatch(service, null, inbound, sent)).toThrow(/physical/);
+    expect(() => nextWorldBatch(service, start, { ...advance(120), delivery }, sent)).toThrow(/final/);
+  });
+
+  it("waits for a confirmed receipt even after ETA and preserves plain shipping", () => {
+    const due = nextWorldBatch(flow, null, inbound, sent).state;
+    expect(batchState.parse(due)).toMatchObject({ status: "incoming", received: 0, units: 120, delivery: {
+      direction: "inbound", carrier: inbound.carrier, destination: "Receipt", departedAt: sent.toISOString(), eta,
+    } });
+    for (const change of [{ received: 120 }, { stage: 1 }, { delivery: undefined }, { status: "active", received: 120 },
+      { delivery: { ...due.delivery, arrivedAt: sent.toISOString() } }]) {
+      expect(batchState.safeParse({ ...due, ...change }).success).toBe(false);
+    }
+    for (const command of [advance(120), hold, resolve("release")]) {
+      expect(() => nextWorldBatch(flow, due, command, delayed)).toThrow();
+    }
+    expect(() => nextWorldBatch(flow, due, { ...reschedule, eta }, sent)).toThrow(/different/);
+    expect(() => nextWorldBatch(flow, due, { ...reschedule, eta }, delayed)).toThrow();
+    const later = nextWorldBatch(flow, due, reschedule, delayed).state;
+    expect(later.delivery).toEqual({ ...due.delivery, eta: reschedule.eta });
+    expect(later.received).toBe(0);
+    const stock = nextWorldBatch(flow, later, arrive, delayed).state;
+    expect(batchState.parse(stock)).toMatchObject({ status: "active", received: 120, units: 120,
+      delivery: { arrivedAt: delayed.toISOString() } });
+    expect(() => nextWorldBatch(flow, stock, arrive, delayed)).toThrow(/transit/);
+    expect(() => nextWorldBatch(flow, stock, reschedule, delayed)).toThrow(/transit/);
+    const inspected = nextWorldBatch(flow, stock, advance(110)).state;
+    const packed = nextWorldBatch(flow, inspected, advance(110)).state;
+    const shipped = nextWorldBatch(flow, packed, advance(110)).state;
+    expect(isWorldBatchClosed(shipped)).toBe(true);
+    expect(() => nextWorldBatch(flow, shipped, arrive, delayed)).toThrow(/transit/);
+  });
+
+  it("books dispatch once and accepts a late delivery confirmation without changing units", () => {
+    const stock = nextWorldBatch(route, null, receive, sent).state;
+    const dispatched = nextWorldBatch(route, stock, { ...advance(117), delivery }, sent).state;
+    expect(batchState.parse(dispatched)).toMatchObject({ status: "shipped", units: 117, scrap: 3,
+      delivery: { ...delivery, direction: "outbound", departedAt: sent.toISOString() } });
+    expect(isWorldBatchClosed(dispatched)).toBe(false);
+    expect(() => nextWorldBatch(route, dispatched, advance(117), delayed)).toThrow(/closed/);
+    expect(batchState.safeParse({ ...dispatched, status: "active" }).success).toBe(false);
+    const confirmed = nextWorldBatch(route, dispatched, arrive, delayed).state;
+    expect(confirmed).toEqual({ ...dispatched, delivery: { ...dispatched.delivery, arrivedAt: delayed.toISOString() } });
+    expect(isWorldBatchClosed(confirmed)).toBe(true);
+    expect(() => nextWorldBatch(route, confirmed, reschedule, delayed)).toThrow(/transit/);
+  });
+
+  it("cannot dispatch held work until the final quantity is approved", () => {
+    const stock = nextWorldBatch(route, null, receive, sent).state;
+    expect(() => nextWorldBatch(route, stock, { ...advance(100), delivery }, sent)).toThrow(/review/);
+    const manual = nextWorldBatch(route, stock, hold, sent).state;
+    const release = { ...resolve("release"), delivery };
+    expect(() => nextWorldBatch(route, manual, release, sent)).toThrow(/final/);
+    const waiting = nextWorldBatch(route, stock, advance(100), sent).state;
+    expect(() => nextWorldBatch(route, waiting, { ...resolve("reject"), delivery }, sent)).toThrow(/final/);
+    const dispatched = nextWorldBatch(route, waiting, release, sent);
+    expect(dispatched.state).toMatchObject({ status: "shipped", units: 100, scrap: 20, received: 120, delivery });
+    expect(dispatched.summary).toContain(delivery.destination);
+    expect(dispatched.summary).toContain(release.note);
   });
 });
