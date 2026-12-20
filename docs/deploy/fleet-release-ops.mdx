@@ -104,8 +104,10 @@ Dry-runs use the lightweight preflight workflow by default. That path validates 
 
 Open **Actions → Release after CI** to see the app and public website results
 and follow their linked workflows. After full CI passes on a signed push to
-protected `main`, GitHub starts the two targets independently. Pull requests,
-documentation-only CI and superseded commits cannot initiate a rollout.
+protected `main`, GitHub starts the two targets independently. Documentation
+pull requests keep their fast checks. Every merged main tree runs full CI so
+it can include earlier changes that have yet to ship. Pull requests and
+superseded commits cannot initiate a rollout.
 
 - The website builds from the verified commit. The release checks the current
   image, the new image digest, both exercise routes and the serving revision.

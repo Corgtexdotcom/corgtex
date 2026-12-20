@@ -20,8 +20,8 @@ export async function isReleaseOperator(actor, read) {
 export async function fullCiRun(source, read = readReleaseEvidence, pushOnly = false) {
   const { workflow_runs: runs } = await read("actions/workflows/ci.yml/runs?branch=main&head_sha=" + source + "&per_page=100");
   const last = runs.find(run => run.head_branch === "main" && run.head_sha === source
-    && run.head_repository?.full_name === repository && ["push", "workflow_dispatch"].includes(run.event));
-  if (pushOnly && (last?.event !== "push" || last.path !== ".github/workflows/ci.yml")) return null;
+    && run.head_repository?.full_name === repository && (run.event === "push" || (!pushOnly && run.event === "workflow_dispatch")));
+  if (pushOnly && last?.path !== ".github/workflows/ci.yml") return null;
   if (!last || last.conclusion !== "success" || last.status !== "completed") return null;
   const { jobs } = await read("actions/runs/" + last.id + "/jobs?per_page=100");
   const required = ["Lint, Typecheck & Native Checks", "Lint, Typecheck & Test", "Build application and site",

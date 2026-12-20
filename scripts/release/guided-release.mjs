@@ -111,7 +111,7 @@ async function main(mode, env) {
   const output = (name, value) => appendFileSync(env.GITHUB_OUTPUT, name + "=" + value + "\n");
   const summary = value => appendFileSync(env.GITHUB_STEP_SUMMARY, value + "\n");
   if (mode === "ci") {
-    const run = await fullCiRun(env.GITHUB_SHA);
+    const run = await fullCiRun(env.GITHUB_SHA, github, env.GITHUB_ACTOR === "github-actions[bot]");
     output("validated", Boolean(run));
     summary(run ? "Reused full CI run " + run + " on " + env.GITHUB_SHA : "Running full CI for " + env.GITHUB_SHA);
     return;

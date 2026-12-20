@@ -54,7 +54,7 @@ export async function verifySource(env, read) {
         && run.display_title === "Hosting Images from main by github-actions[bot] #" + env.AUTO_REQUEST_ID
       : await isReleaseOperator(run.actor, read) && await isReleaseOperator(run.triggering_actor, read)),
   "Use the successful Hosting Images attempt for the exact main commit.");
-  check(await fullCiRun(env.GITHUB_SHA, read), "Complete full CI on this main commit before a site release.");
+  check(await fullCiRun(env.GITHUB_SHA, read, env.GITHUB_ACTOR === "github-actions[bot]"), "Complete full CI on this main commit before a site release.");
 }
 
 export function verifyReceipt(env, receipt) {

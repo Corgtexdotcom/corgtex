@@ -19,6 +19,9 @@ const bot = { login: "github-actions[bot]", id: 41898282 };
 const workflow = file => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
 
 it("limits automatic deployment to protected main pushes and keeps the two targets independent", () => {
+  const jobs = workflow("ci").jobs;
+  expect(jobs.scope.outputs.route).toBe("${{ github.event_name == 'push' && 'full' || steps.select.outputs.route }}");
+  expect(jobs.docs.if).toContain("needs.scope.outputs.pages == 'true'");
   const w = workflow("auto-release");
   expect(w.on).toEqual({ workflow_run: { workflows: [workflow("ci").name], types: ["completed"], branches: ["main"] } });
   expect(w.permissions).toEqual({ contents: "read", actions: "write" });
@@ -58,7 +61,9 @@ function setup(opts = {}) {
     if (path === "branches/main") return {
       protected: true, commit: { sha: opts.move && posted.length ? base : head, commit: { verification: { verified: !opts.unsigned } } },
     };
-    if (path.startsWith("actions/workflows/ci.yml/runs?")) return { workflow_runs: [{ ...ci, ...opts.evidence }] };
+    if (path.startsWith("actions/workflows/ci.yml/runs?")) return {
+      workflow_runs: [{ ...ci, id: 78, event: "workflow_dispatch", status: "in_progress" }, { ...ci, ...opts.evidence }],
+    };
     if (path === "actions/runs/25/jobs?per_page=100") {
       const jobs = required.map(name => ({ name, conclusion: opts.docs ? "skipped" : "success" }));
       if (opts.docs) jobs.push({ name: "Docs Validation", conclusion: "success" }, { name: "Select application checks", conclusion: "success" });
@@ -98,7 +103,7 @@ function setup(opts = {}) {
     releaseAfterCI(target, { ...env, ...opts.env }, { ...ci, ...opts.ci }, { api, run, log, wait, now: () => clock }) };
 }
 
-it("dispatches a dedicated release, waits for proof and links the exact child", async () => {
+it("keeps the exact push proof during a concurrent manual CI run and links the verified child", async () => {
   const app = setup();
   await app.start();
   const request_id = "auto-25-55-" + head;
