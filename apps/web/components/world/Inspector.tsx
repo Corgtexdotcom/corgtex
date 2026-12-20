@@ -8,7 +8,7 @@ import s from "./world.module.css";
 
 type Props = PanelProps & {
   api: string; base?: string; focusEnabled?: boolean; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
-  offer?: string;
+  offer?: string; taskRefresh: number;
 };
 type Item = Data["inbox"]["items"][number];
 
@@ -159,10 +159,10 @@ function Person(props: Props) {
   </>;
 }
 
-function Task({ data, index, focus, go, send, busy, base, focusEnabled, api }: Props) {
+function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh }: Props) {
   const [offer, setOffer] = useState(false);
   const task = data.actions.find(a => a.id === focus.id);
-  const [detail, setDetail] = useState<WorldTask | null>();
+  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null }>();
   const revision = task?.updatedAt;
   const memberId = data.viewer.id;
   useEffect(() => {
@@ -173,11 +173,12 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api }: P
         if (!response.ok) throw Error();
         const record: WorldTask = await response.json();
         if (record.memberId !== memberId || record.updatedAt !== revision || record.id !== focus.id) throw Error();
-        if (!controller.signal.aborted) setDetail(record);
-      }).catch(() => { if (!controller.signal.aborted) setDetail(null); });
+        if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: record });
+      }).catch(() => { if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null }); });
     return () => controller.abort();
-  }, [api, memberId, focus.id, revision]);
-  const current = detail?.updatedAt === revision ? detail : undefined;
+  }, [api, memberId, focus.id, revision, taskRefresh]);
+  const detail = result?.refresh === taskRefresh && result?.revision === revision ? result?.detail : undefined;
+  const current = detail?.memberId === memberId && detail?.id === focus.id ? detail : undefined;
   if (!task) return <p>This task is no longer open or visible.</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);

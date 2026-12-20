@@ -21,6 +21,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const [term, setTerm] = useState("");
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(mapOnly);
+  const [taskRefresh, setTaskRefresh] = useState(0);
   const [denied, setDenied] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [pages, setPages] = useState<Pages>(first);
@@ -203,7 +204,9 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
           }} />
         {term && <button aria-label="Clear search" onClick={() => setTerm("")}><X size={16} /></button>}
       </label>
-      <button className={s.icon} title="Refresh" disabled={busy || reading} aria-label="Refresh" onClick={() => refresh(pages)}><RefreshCw size={16} /></button>
+      <button className={s.icon} title="Refresh" disabled={busy || reading} aria-label="Refresh" onClick={async () => {
+        if (await refresh(pages)) setTaskRefresh(previous => previous + 1);
+      }}><RefreshCw size={16} /></button>
       <button className={s.icon} title="Messages" aria-label="Messages" onClick={() => go("inbox")}>
         <Inbox size={19} />{openOffer && <span className={s.dot} />}</button>
       <button className={s.icon} title="My work" aria-label="My work" onClick={() => go("home")}>
@@ -241,7 +244,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
           </>}
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
-          <Inspector api={api} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+          <Inspector api={api} taskRefresh={taskRefresh} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
             offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
               ? previous.id : undefined}
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
