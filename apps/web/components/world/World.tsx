@@ -212,7 +212,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
       <label className={s.search}>
         <Search size={17} />
-        <input aria-label="Search organization" placeholder="Find people, places, tasks, deliveries…" ref={search}
+        <input aria-label="Search organization" placeholder="Search company…" ref={search}
           value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
             if (e.key === "Enter" && results.length === 1) go(results[0].kind, results[0].id);
           }} />

@@ -67,7 +67,7 @@ export function mount(canvas: HTMLCanvasElement, labels: HTMLElement, spec: Scen
       let y = py;
       for (const offset of [0, -39, 39, -78, 78, -117, 117]) {
         const candidate = limit(py + offset, company ? 70 : 22, h - (company ? 70 : 24));
-        if (!used.some(p => Math.abs(p.y - candidate) < 37 && Math.abs(p.x - x) < half + p.half + 5)) {
+        if (!used.some(p => Math.abs(p.y - candidate) < 37 && Math.abs(p.x - x) < half + p.half + (company && w < 555 ? 1 : 5))) {
           y = candidate;
           break;
         }

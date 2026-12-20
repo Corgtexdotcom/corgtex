@@ -191,3 +191,14 @@
   }
   .map[data-company] .pin[data-kind=delivery] { width: 28px; min-height: 28px; transform: translate(-50%,-90%); }
 }
+
+/* Keep both banks legible inside the workspace's two mobile gutters. */
+@media (max-width: 720px) {
+  :global(.ws-main):has(.root) { padding-inline: 0; }
+  :global(.ws-main-content):has(.root) { padding-inline: 8px; }
+}
+@container (max-width: 355px) {
+  .map[data-company] .pin:not([data-kind=delivery]) {
+    padding: 4px 1px; font-size: 10.5px; letter-spacing: -.025em;
+  }
+}
