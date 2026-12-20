@@ -2,9 +2,11 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import {
-  ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MessageCircle, Plus, Trash2,
+  ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
+import { visibleBatches } from "./company";
 import type { PanelProps } from "./model";
+import { DeliveryFields, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
 
@@ -17,10 +19,14 @@ type BatchProps = RouteProps & { batch: Batch };
 const number = new Intl.NumberFormat("en-US");
 const count = (n: number) => number.format(n);
 const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const status = { active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
+const status = { incoming: "Inbound", active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
 const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";
-const statusLabel = (flow: Flow, batch: Batch) =>
-  batch.status === "shipped" && flow.finish === "complete" ? "Completed" : status[batch.status];
+function statusLabel(flow: Flow, batch: Batch) {
+  if (batch.status === "shipped" && flow.finish === "complete") return "Completed";
+  if (inTransit(batch)) return batch.status === "incoming" ? "Inbound · On the way" : "Outbound · On the way";
+  if (batch.delivery?.direction === "outbound" && batch.delivery.arrivedAt) return "Delivered";
+  return status[batch.status];
+}
 const stations = {
   receiving: "Receiving dock", assembly: "Workstation", quality: "Inspection", packing: "Packing", dispatch: "Dispatch dock",
 };
@@ -152,22 +158,36 @@ function CreateFlow({ data, busy, send, go }: PanelProps) {
 }
 
 function Receive({ flow, busy, send, go }: RouteProps) {
+  const [incoming, setIncoming] = useState(false);
   async function receive(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const timing = incoming ? readArrival(event.currentTarget) : {};
+    if (!timing) return;
     const result = await send({
-      kind: "receive", flowId: flow.id, label: form.get("label"), supplier: form.get("supplier"), units: Number(form.get("units")),
-    }, "Batch received");
-    if (result?.batchId) go("batch", result.batchId);
+      kind: incoming ? "expect" : "receive", flowId: flow.id, label: form.get("label"),
+      supplier: form.get("supplier"), units: Number(form.get("units")), ...timing,
+    }, incoming ? "Incoming delivery added" : "Batch received");
+    if (result?.batchId) go(incoming ? "delivery" : "batch", result.batchId);
   }
   return <>
     <small className={s.eyebrow}>{flow.title}</small>
-    <h2>Receive a batch</h2>
+    <h2>{incoming ? "Incoming delivery" : "Receive a batch"}</h2>
+    {flow.finish !== "complete" && <div className={s.row}>
+      <div className={s.switch} role="group" aria-label="Delivery status">
+        <button type="button" aria-pressed={!incoming} onClick={() => setIncoming(false)}>Receive now</button>
+        <button type="button" aria-pressed={incoming} onClick={() => setIncoming(true)}>On the way</button>
+      </div>
+    </div>}
     <form onSubmit={receive} onInput={validateText}>
       <label>Batch name<input name="label" required maxLength={100} placeholder="Order or delivery reference" /></label>
       <label>Supplier or source<input name="supplier" required maxLength={120} placeholder="Company or team" /></label>
       <label>Quantity in {flow.unit}<input name="units" type="number" inputMode="numeric" required min="1" max="1000000000" /></label>
-      <button className={s.primary} disabled={busy}>Receive at {flow.stages[0].name}</button>
+      {incoming && <>
+        <DeliveryFields />
+        <small>Quantity enters {flow.stages[0].name} when someone confirms receipt.</small>
+      </>}
+      <button className={s.primary} disabled={busy}>{incoming ? "Add delivery" : "Receive at " + flow.stages[0].name}</button>
     </form>
   </>;
 }
@@ -215,10 +235,12 @@ function Advance({ batch, flow, busy, send }: BatchProps) {
       <button type="button" className={s.link} onClick={() => setAsking(false)}>Cancel</button>
     </div>
   </form>;
-  return <form onSubmit={event => {
+  return <form onInput={validateText} onSubmit={event => {
     event.preventDefault();
+    const dispatch = readDispatch(event.currentTarget);
+    if (!dispatch) return;
     const success = next ? "Batch moved" : flow.finish === "complete" ? "Batch completed" : "Batch shipped";
-    void send({ ...ref, kind: "advance", units: amount }, pause ? "Held for review" : success);
+    void send({ ...ref, kind: "advance", units: amount, ...dispatch }, pause ? "Held for review" : success);
   }}>
     <label>Output in {flow.unit}
       <input type="number" inputMode="numeric" required min="1" max={batch.units} value={units} onChange={e => setUnits(e.target.value)} />
@@ -226,6 +248,7 @@ function Advance({ batch, flow, busy, send }: BatchProps) {
     {pause ? <small className={s.warning}>Below {minimum}% yield. This pauses the batch for review before any loss is recorded.</small>
       : valid && amount < batch.units && <small className={s.warning}>{count(batch.units - amount)} {flow.unit} will be recorded as lost.</small>}
     {minimum > 0 && !pause && <small className={s.muted}>Minimum yield {minimum}%</small>}
+    {!next && flow.finish !== "complete" && <TrackingOption paused={pause} />}
     <button className={s.primary} disabled={busy || !valid}>{pause ? "Report for review" : move} <ArrowRight size={16} /></button>
     <button type="button" className={s.link} onClick={() => setAsking(true)}><CirclePause size={15} /> Hold for a decision</button>
   </form>;
@@ -247,7 +270,9 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
     event.preventDefault();
     if (!decision) return;
     const note = new FormData(event.currentTarget).get("note");
-    void send({ kind: "resolve", batchId: batch.id, version: batch.version, decision, note }, "Decision recorded");
+    const dispatch = readDispatch(event.currentTarget);
+    if (!dispatch) return;
+    void send({ kind: "resolve", batchId: batch.id, version: batch.version, decision, note, ...dispatch }, "Decision recorded");
   }}>
     <div className={s.row} role="group" aria-label="Resolve hold">
       {options.map(([key, label]) => <button type="button" key={key} aria-pressed={key === decision}
@@ -256,6 +281,7 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
     {selected && <>
       <p aria-live="polite">{selected[2]}</p>
       <label>Reason<textarea name="note" rows={2} required maxLength={400} /></label>
+      {decision === "release" && batch.proposedUnits !== null && !next && flow.finish !== "complete" && <TrackingOption />}
       <button className={s.primary} disabled={busy}>{decision === "reject" ? "Reject batch" : "Confirm decision"}</button>
     </>}
   </form>;
@@ -264,38 +290,57 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
 function BatchDetails(props: BatchProps) {
   const { batch, flow } = props;
   const stage = flow.stages[batch.stage];
-  const closed = batch.status === "shipped" || batch.status === "rejected";
-  return <>
-    <small className={s.eyebrow}>{closed ? statusLabel(flow, batch) : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
+  const transit = inTransit(batch);
+  const closed = !transit && (batch.status === "shipped" || batch.status === "rejected");
+  if (props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
+    <small className={s.eyebrow}>Inbound · Received</small>
     <h2>{batch.label}</h2>
-    <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>
+    <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
+    <Shipment {...props} />
+    <RecentActivity batch={batch} />
+  </>;
+  return <>
+    <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
+      : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
+    <h2>{batch.label}</h2>
+    {batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
+      : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} · {flow.output}</p>
+      : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
+    {batch.delivery && <Shipment {...props} />}
     {batch.question && <div className={s.warning}>
       <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
       <p>{batch.question}</p>
     </div>}
-    {batch.canAct && (batch.status === "held" ? <Resolve {...props} /> : <Advance {...props} />)}
+    {batch.canAct && !transit && !closed && (batch.status === "held" ? <Resolve {...props} /> : <Advance {...props} />)}
     {!closed && <div className={s.divider}>
       <Responsibility {...props} stage={stage} />
     </div>}
-    <details className={s.divider} open={closed}>
-      <summary>Recent activity</summary>
-      <div className={s.stack}>
-        {batch.events.slice().reverse().map(event => <div key={event.version}>
-          <small className={s.muted}><time dateTime={event.at}>{when.format(new Date(event.at))}</time></small>
-          <p>{event.summary}</p>
-        </div>)}
-      </div>
-    </details>
+    <RecentActivity batch={batch} open={closed} />
   </>;
+}
+
+function RecentActivity({ batch, open }: { batch: Batch; open?: boolean }) {
+  return <details className={s.divider} open={open}>
+    <summary>Recent activity</summary>
+    <div className={s.stack}>
+      {batch.events.slice().reverse().map(event => <div key={event.version}>
+        <small className={s.muted}><time dateTime={event.at}>{when.format(new Date(event.at))}</time></small>
+        <p>{event.summary}</p>
+      </div>)}
+    </div>
+  </details>;
 }
 
 function BatchList({ data, flow, go, focus }: RouteProps) {
   const stage = focus.kind === "stage" ? focus.stage : undefined;
-  const batches = data.batches.filter(b => b.flowId === flow.id && (stage === undefined || stage === b.stage));
+  const here = (b: Batch) => b.flowId === flow.id && (stage === undefined || stage === b.stage);
+  const batches = data.batches.filter(here);
+  const trips = [...visibleBatches(data).values()].filter(here).filter(inTransit)
+    .sort((a, b) => a.delivery.eta.localeCompare(b.delivery.eta));
   const open = batches.filter(b => b.status === "held" || b.status === "active")
     .sort((a, b) => Number(!!b.question) - Number(!!a.question));
-  const completed = batches.filter(b => b.status === "shipped" || b.status === "rejected");
+  const completed = batches.filter(b => (b.status === "shipped" || b.status === "rejected") && !inTransit(b));
   const expected = flow.totals.stages.reduce((sum, item, i) =>
     sum + (stage === undefined || stage === i ? item.active + item.held : 0), 0);
   function row(b: Batch) {
@@ -303,6 +348,14 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
     return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
   }
   return <div className={s.stack}>
+    {trips.length > 0 && <>
+      <h3>On the way</h3>
+      <Rows entries={trips.map(b => {
+        const route = b.status === "incoming" ? `From ${b.supplier}` : `To ${b.delivery.destination}`;
+        return { kind: "delivery", id: b.id, name: b.label, detail: `${route} · ETA ${when.format(new Date(b.delivery.eta))}` };
+      })} go={go} size={3} />
+    </>}
+    {data.hasMoreDeliveries && flow.finish !== "complete" && <small>More deliveries may be on other batch pages.</small>}
     <h3>Open batches</h3>
     <Rows entries={open.map(row)} go={go} size={5} />
     {!expected && <p className={s.muted}>No open batches here.</p>}
@@ -330,9 +383,14 @@ function Route(props: RouteProps) {
         <p>{count(shipped)} of {count(received)} {flow.unit} {flow.finish === "complete" ? "completed" : "shipped"}</p>
         <small className={s.muted}>{count(inProgress)} in progress · {count(scrap)} lost</small>
       </div>}
-    {flow.canReceive && (!stage || index === 0) && <button type="button" className={s.primary} onClick={() => go("receive", flow.id)}>
-      <Plus size={16} /> Receive batch
-    </button>}
+    <div className={s.row}>
+      {flow.canReceive && (!stage || index === 0) && <button type="button" className={s.primary} onClick={() => go("receive", flow.id)}>
+        <Plus size={16} /> Receive batch
+      </button>}
+      {!stage && <button type="button" className={s.link} onClick={() => go("network", flow.id)}>
+        <MapPinned size={16} /> Show on map
+      </button>}
+    </div>
     <BatchList {...props} />
     <div className={s.divider}>
       {stage ? <Responsibility {...props} stage={stage} /> : <div className={s.stack}>
@@ -355,7 +413,10 @@ function Route(props: RouteProps) {
 export function Operations(props: PanelProps) {
   const { data, focus, go } = props;
   if (focus.kind === "create" && data.canCreate) return <CreateFlow {...props} />;
-  const batch = focus.kind === "batch" ? data.batches.find(b => b.id === focus.id) : undefined;
+  const batch = focus.kind === "batch" || focus.kind === "delivery"
+    ? data.batches.find(b => b.id === focus.id) ?? data.deliveries?.find(b => b.id === focus.id)
+      ?? (data.selectedBatch?.id === focus.id ? data.selectedBatch : undefined)
+    : undefined;
   const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
   if (flow && batch) return <BatchDetails key={`${batch.id}-${batch.version}`} {...props} flow={flow} batch={batch} />;
   if (flow && focus.kind === "receive" && flow.canReceive) return <Receive key={flow.id} {...props} flow={flow} />;

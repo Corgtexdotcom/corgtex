@@ -1,4 +1,5 @@
 import type { WorldSnapshot } from "@corgtex/domain";
+import { companyIndex, type CompanyScene } from "./company";
 import type { Seat, Site } from "./campus";
 import type { FactoryLot, FactoryStage } from "./factory";
 
@@ -13,7 +14,7 @@ export type PanelProps = {
   send: (command: Record<string, unknown>, success: string) => Promise<{flowId?: string; batchId?: string | null} | null>;
 };
 export type Entry = Focus & { name: string; detail: string; question?: boolean; handoff?: boolean; working?: boolean };
-export type Scene = { type: "campus"; sites: Site[] } | { type: "room"; site: Site; seats: Seat[] }
+export type Scene = CompanyScene | { type: "campus"; sites: Site[] } | { type: "room"; site: Site; seats: Seat[] }
   | { type: "factory"; stages: FactoryStage[] };
 export type Location = { kind: "campus" | "room" | "factory"; id: string; name: string; entries: Entry[]; page: number };
 export const agentStatus = {
@@ -86,20 +87,24 @@ export function makeIndex(data: Data, mapOnly = false) {
   const flows: Entry[] = data.flows.map(f => ({ kind: "flow", id: f.id, name: f.title, detail: f.output,
     question: f.totals.stages.some(stage => stage.held > 0) }));
   const places = [...flows, ...circles];
+  const company = companyIndex(data, places);
   const services = new Set(data.flows.filter(f => f.finish === "complete").map(f => f.id));
   const batches: Entry[] = data.batches.map(b => ({ kind: "batch", id: b.id, name: b.label,
     detail: b.supplier + " · " + (b.status === "shipped" && services.has(b.flowId) ? "completed" : b.status), question: !!b.question }));
-  const search: Entry[] = [...places, ...directory, ...batches, ...data.roles.map(r => ({
+  const traveling = new Set(company.journeys.map(j => j.batch.id));
+  const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.journeys.map(j => ({
+    ...j.entry, detail: [j.entry.detail, j.batch.delivery?.carrier].filter(Boolean).join(" · "),
+  })), ...batches.filter(b => !traveling.has(b.id)), ...data.roles.map(r => ({
     id: r.id, name: r.name, kind: "role", detail: count(r.memberIds.length, "member"),
   }))];
   const byKey = new Map(search.map(e => [entryKey(e), e]));
   const mine = tasks.filter((_, i) => data.actions[i].canComplete);
-  return { byCircle, roles, directory, locations, places, people, batches, search, byKey, mine, circles };
+  return { company, byCircle, roles, directory, locations, places, people, batches, search, byKey, mine, circles };
 }
 export type WorldIndex = ReturnType<typeof makeIndex>;
 
 export function locate(data: Data, index: WorldIndex, focus: Focus, priorRoom?: string): Location {
-  const batch = focus.kind === "batch" ? data.batches.find(b => b.id === focus.id) : null;
+  const batch = focus.kind === "batch" ? index.company.records.get(focus.id) : null;
   const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
   if (flow && ["flow", "receive", "stage", "batch"].includes(focus.kind)) {
     const entries = flow.stages.map((s, i) => {
@@ -118,7 +123,12 @@ export function locate(data: Data, index: WorldIndex, focus: Focus, priorRoom?: 
     const entries = [...(index.byCircle.get(circle.id)?.values() ?? [])];
     return { kind: "room", id: circle.id, name: circle.name, entries, page: Math.max(0, Math.floor(entries.findIndex(e => matches(e, focus)) / 6)) };
   }
-  return { kind: "campus", id: "", name: data.workspace.name, entries: index.places, page: 0 };
+  const district = focus.kind === "district" && index.company.districts.get(focus.id);
+  if (district && district.members.every(e => e.kind === "flow" || e.kind === "circle")) {
+    return { kind: "campus", id: district.id, name: district.name, entries: district.members, page: 0 };
+  }
+  return { kind: "campus", id: "", name: data.workspace.name,
+    entries: [...index.places, ...index.company.endpoints, ...index.company.deliveries], page: 0 };
 }
 
 export function sceneAt(data: Data, location: Location, entries: Entry[]): Scene {
@@ -135,6 +145,6 @@ export function sceneAt(data: Data, location: Location, entries: Entry[]): Scene
 }
 
 export function lotsAt(data: Data, location: Location): FactoryLot[] {
-  return data.batches.filter(b => b.flowId === location.id).map(b =>
-    ({ id: b.id, stage: b.stage, blocked: b.status === "held", quantity: b.units, status: b.status }));
+  return data.batches.flatMap(b => b.flowId !== location.id || b.status === "incoming" ? [] :
+    [{ id: b.id, stage: b.stage, blocked: b.status === "held", quantity: b.units, status: b.status }]);
 }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
+import { companyView } from "./company";
 import { Inspector } from "./Inspector";
 import { entryKey, home, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -29,6 +30,8 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const panel = useRef<HTMLElement>(null);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
+  const selectedBatch = useRef<string | undefined>(undefined);
+  const lastOperations = useRef(0);
   const fullRead = useRef(0);
   const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
   const retry = useRef<{ payload: string; requestId: string } | null>(null);
@@ -38,10 +41,11 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const previous = path.at(-2);
   const index = useMemo(() => makeIndex(data, opening), [data, opening]);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
+  const company = place.kind === "campus" && !place.id ? companyView(index.company, focus) : null;
   const pageSize = place.kind === "campus" ? 7 : place.kind === "room" ? 6 : 8;
-  const total = Math.max(1, Math.ceil(place.entries.length / pageSize));
+  const total = company ? 1 : Math.max(1, Math.ceil(place.entries.length / pageSize));
   const current = Math.min(total - 1, page ?? place.page);
-  const entries = place.entries.slice(current * pageSize, (current + 1) * pageSize);
+  const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
   const results = q ? index.search.filter(e => [e.name, e.detail, e.kind].some(field => field.toLowerCase().includes(q))) : [];
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
@@ -55,6 +59,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       const query = new URLSearchParams();
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
+      if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
       if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
@@ -67,6 +72,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         return false;
       }
       const patch = partial ? fresh.changes : fresh;
+      if (patch.flows) lastOperations.current = Date.now();
       if (!partial) {
         fullRead.current = Date.now();
         setOpening(false);
@@ -85,7 +91,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
 
   useEffect(() => {
     if (mapOnly) void refresh(first);
-    else fullRead.current = Date.now();
+    else lastOperations.current = fullRead.current = Date.now();
     return () => request.current?.abort();
   }, [mapOnly, refresh]);
   useEffect(() => {
@@ -110,12 +116,13 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         if (stopped || sending.current || request.current) return;
         if (signal.memberId !== me) { setDenied(true); return; }
         const expired = Date.now() - fullRead.current > 180000;
-        const interval = watchAgent ? 5500 : place.kind === "factory" ? 20000 : 180000;
+        const updateRoutes = place.kind !== "room" && Date.now() - lastOperations.current > 20000;
+        const updateAgent = watchAgent && Date.now() - last > 5500;
         const incoming = signal.event !== seen.current;
-        if (expired || incoming || Date.now() - last > interval) {
+        if (expired || incoming || updateRoutes || updateAgent) {
           last = Date.now();
           const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
-            : watchAgent ? "agents" : "operations";
+            : updateRoutes ? "operations" : "agents";
           if (await refresh(pages, part) && incoming) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
@@ -129,10 +136,17 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   function navigate(nextPath: Focus[]) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
+    selectedBatch.current = ["delivery", "batch"].includes(next.kind) ? next.id : undefined;
     setTerm("");
     setPath(nextPath);
     setPage(undefined);
-    if (panel.current) panel.current.scrollTop = 0;
+    if (panel.current) {
+      panel.current.scrollTop = 0;
+      const content = panel.current.parentElement;
+      if (content && panel.current.offsetWidth === content.clientWidth && content.getBoundingClientRect().top < 0) {
+        content.scrollIntoView({ block: "start" });
+      }
+    }
     const peerId = next.kind === "person" && next.id !== me && (pages.peerId || data.inbox.nextBefore) ? next.id : undefined;
     if (pages.before || pages.peerId !== peerId) void refresh({ ...pages, before: undefined, peerId }, "inbox");
   }
@@ -168,10 +182,10 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         return null;
       }
       retry.current = null;
-      const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: kind === "receive" ? 1 : pages.batchPage };
+      const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: ["expect", "receive", "arrive"].includes(kind) ? 1 : pages.batchPage };
       const part = kind.startsWith("AGENT_") ? "agents" :
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
-        ["createFlow", "receive", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
+        ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true });
       return result;
@@ -189,7 +203,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const openOffer = data.inbox.items.some(i => i.recipientId === me && i.status === "pending");
   const isList = flat || !!q;
   const selection = focus.kind === "batch"
-    ? { kind: "stage", id: place.id, stage: data.batches.find(b => b.id === focus.id)?.stage } : focus;
+    ? { kind: "stage", id: place.id, stage: index.company.records.get(focus.id)?.stage } : focus;
   return <div className={s.root} onKeyDown={e => {
     if (e.key === "Escape" && !busy) { e.stopPropagation(); back(); }
     if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea,select")) { e.preventDefault(); search.current?.focus(); }
@@ -198,7 +212,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
       <label className={s.search}>
         <Search size={17} />
-        <input aria-label="Search organization" placeholder="Find people, tasks, places…" ref={search}
+        <input aria-label="Search organization" placeholder="Find people, places, tasks, deliveries…" ref={search}
           value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
             if (e.key === "Enter" && results.length === 1) go(results[0].kind, results[0].id);
           }} />
@@ -214,14 +228,14 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       {!opening && <span className={s.avatar} title={data.viewer.name}>{data.viewer.name.split(" ").slice(0, 2).map(part => part[0]).join("")}</span>}
     </header>
     <div className={s.content}>
-      <div className={s.map}>
+      <div className={s.map} data-company={!!company && !isList || undefined}>
         <div className={s.topbar}>
           <div className={s.crumb}>
-            {place.kind !== "campus" || q ? <>
+            {place.kind !== "campus" || place.id || q || focus.kind !== "home" ? <>
               <button aria-label="Organization" onClick={() => go("home")}><House size={16} /></button>
               <ChevronRight size={14} />
-              <span className={s.truncate}>{q ? "Search" : place.name}</span>
-            </> : <span>Organization</span>}
+              <span className={s.truncate}>{q ? "Search" : company ? "Company map" : place.name}</span>
+            </> : <span>Company map</span>}
           </div>
           <Switch flat={isList} setFlat={value => { setFlat(value); setTerm(""); }} />
         </div>
@@ -230,7 +244,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
             <Rows entries={q ? results : place.entries} focus={selection} go={go} size={30}
               empty={<p>{opening ? "Waiting for the directory…" : q ? "No matches on this page." : "This space is empty."}</p>} />
           </div>
-          : <View scene={sceneAt(data, place, entries)} entries={entries} lots={lotsAt(data, place)} go={go} focus={selection}
+          : <View scene={company?.scene ?? sceneAt(data, place, entries)} entries={entries} lots={lotsAt(data, place)} go={go} focus={selection}
             page={current} pages={total} setPage={setPage}
             fallback={() => { setFlat(true); setNotice({ text: "3D is unavailable here. You can keep working in List." }); }} />}
       </div>

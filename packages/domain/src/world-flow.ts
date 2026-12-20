@@ -17,28 +17,49 @@ export const flowDefinition = z.strictObject({
   finish: z.enum(["ship", "complete"]).optional(),
 });
 const request = { requestId: z.uuid() };
-const change = { ...request, batchId: z.uuid(), version: z.int().positive().max(2_147_483_646) };
+export const worldBatchId = z.uuid();
+const change = { ...request, batchId: worldBatchId, version: z.int().positive().max(2_147_483_646) };
+const source = { ...request, flowId: z.uuid(), label: text(100), supplier: text(120), units: quantity };
+// Store UTC instants at the same precision so ETA order is stable in the map query.
+const timestamp = z.iso.datetime().max(32).transform(value => new Date(value).toISOString());
+const transit = { eta: timestamp, carrier: text(120).optional() };
+const shipment = z.strictObject({ ...transit, destination: text(120) });
+const delivery = shipment.extend({
+  direction: z.enum(["inbound", "outbound"]), departedAt: timestamp, arrivedAt: timestamp.optional(),
+}).refine(trip => trip.eta > trip.departedAt && (!trip.arrivedAt || trip.arrivedAt >= trip.departedAt));
+
 export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...request, kind: z.literal("createFlow"), title: text(100), ...flowDefinition.shape }),
-  z.strictObject({ ...request, kind: z.literal("receive"), flowId: z.uuid(), label: text(100), supplier: text(120), units: quantity }),
-  z.strictObject({ ...change, kind: z.literal("advance"), units: quantity }),
+  z.strictObject({ ...source, kind: z.literal("receive") }),
+  z.strictObject({ ...source, ...transit, kind: z.literal("expect") }),
+  z.strictObject({ ...change, kind: z.literal("arrive") }),
+  z.strictObject({ ...change, kind: z.literal("reschedule"), eta: timestamp }),
+  z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
-  z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]), note: text(400) }),
+  z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]),
+    note: text(400), delivery: shipment.optional() }),
 ]);
 export const batchState = z.strictObject({
   supplier: text(120),
   stage: z.int().min(0).max(7),
-  received: quantity, units: quantity.or(z.literal(0)), scrap: quantity.or(z.literal(0)),
+  received: quantity.or(z.literal(0)), units: quantity.or(z.literal(0)), scrap: quantity.or(z.literal(0)),
   reworks: z.int().nonnegative(),
-  status: z.enum(["active", "held", "shipped", "rejected"]),
+  status: z.enum(["incoming", "active", "held", "shipped", "rejected"]),
+  delivery: delivery.optional(),
   question: text(400).nullable(),
   proposedUnits: quantity.nullable(),
-}).refine(v =>
-  v.units + v.scrap === v.received &&
-  (v.units === 0) === (v.status === "rejected") &&
-  (v.status === "held") === (v.question !== null) &&
-  (v.proposedUnits === null || (v.status === "held" && v.proposedUnits <= v.units)),
-);
+}).refine(v => {
+  if (v.status === "incoming") {
+    return v.delivery?.direction === "inbound" && !v.delivery.arrivedAt && v.units > 0 && !v.received &&
+      !v.scrap && !v.reworks && !v.stage && v.question === null && v.proposedUnits === null;
+  }
+  if (v.delivery?.direction === "inbound" && !v.delivery.arrivedAt) return false;
+  if (v.delivery?.direction === "outbound" && v.status !== "shipped") return false;
+  return v.received > 0 && v.units + v.scrap === v.received &&
+    (v.units === 0) === (v.status === "rejected") &&
+    (v.status === "held") === (v.question !== null) &&
+    (v.proposedUnits === null || (v.status === "held" && v.proposedUnits <= v.units));
+});
 
 export type WorldOperationCommand = z.infer<typeof worldOperationCommand>;
 export type WorldStage = z.infer<typeof stageSchema>;
@@ -57,26 +78,74 @@ export type WorldBatch = WorldBatchState & {
 };
 export type WorldOperations = {
   canCreate: boolean; flows: WorldFlow[]; batches: WorldBatch[];
+  deliveries?: WorldBatch[]; hasMoreDeliveries?: boolean; selectedBatch?: WorldBatch | null;
   hasMoreFlows: boolean; hasMoreBatches: boolean; hasMore: boolean;
 };
 
 type Movement = Exclude<WorldOperationCommand, { kind: "createFlow" }>;
 type Transition = { state: WorldBatchState; summary: string };
 
+export function isWorldBatchClosed(state: WorldBatchState) {
+  return state.status === "rejected" || (state.status === "shipped" &&
+    !(state.delivery?.direction === "outbound" && !state.delivery.arrivedAt));
+}
+
 export function nextWorldBatch(
   flow: Definition,
   old: WorldBatchState | null,
   move: Movement,
+  now = new Date(),
 ): Transition {
-  if (move.kind === "receive") {
+  // Check freshness only on first execution so a retry after the ETA can
+  // still retrieve the original command receipt without changing inventory.
+  const future = (eta: string) => {
+    invariant(Date.parse(eta) > now.getTime(), 400, "INVALID_INPUT", "Choose an arrival time in the future.");
+    return eta;
+  };
+  if (move.kind === "receive" || move.kind === "expect") {
     invariant(old === null, 409, "INVALID_STATE", "A batch can only be received once.");
     invariant(quantity.safeParse(move.units).success, 400, "INVALID_INPUT", "Enter a positive whole quantity.");
+    const start = { supplier: move.supplier, stage: 0, units: move.units, scrap: 0, reworks: 0, question: null, proposedUnits: null };
+    const destination = flow.stages[0].name;
+    if (move.kind === "expect") {
+      invariant(flow.finish !== "complete", 400, "INVALID_INPUT", "Only physical flows can track a delivery.");
+      return {
+        state: {
+          ...start, received: 0, status: "incoming",
+          delivery: { direction: "inbound", departedAt: now.toISOString(), eta: future(move.eta), destination,
+            ...(move.carrier && { carrier: move.carrier }) },
+        },
+        summary: `Expected ${move.units} ${flow.unit} from ${move.supplier} at ${destination} by ${move.eta}.`,
+      };
+    }
     return {
-      state: {
-        supplier: move.supplier, received: move.units, stage: 0, units: move.units, scrap: 0, reworks: 0,
-        status: "active", question: null, proposedUnits: null,
-      },
-      summary: `Received ${move.units} ${flow.unit} from ${move.supplier} at ${flow.stages[0].name}.`,
+      state: { ...start, received: move.units, status: "active" },
+      summary: `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
+    };
+  }
+
+  if (move.kind === "arrive" || move.kind === "reschedule") {
+    const trip = old?.delivery;
+    invariant(flow.finish !== "complete" && old && trip && !trip.arrivedAt &&
+      (trip.direction === "inbound" ? old.status === "incoming" && old.stage === 0
+        : old.status === "shipped" && old.stage === flow.stages.length - 1),
+    409, "INVALID_STATE", "This delivery is no longer in transit.");
+    invariant(now.getTime() >= Date.parse(trip.departedAt), 409, "INVALID_STATE", "Check the recorded departure time.");
+    if (move.kind === "reschedule") {
+      invariant(trip.eta !== move.eta, 400, "INVALID_INPUT", "Choose a different arrival time.");
+      return {
+        state: { ...old, delivery: { ...trip, eta: future(move.eta) } },
+        summary: `Updated arrival at ${trip.destination} from ${trip.eta} to ${move.eta}.`,
+      };
+    }
+    const arrived = { ...trip, arrivedAt: now.toISOString() };
+    if (trip.direction === "inbound") return {
+      state: { ...old, delivery: arrived, received: old.units, status: "active" },
+      summary: `Received ${old.units} ${flow.unit} from ${old.supplier} at ${trip.destination}.`,
+    };
+    return {
+      state: { ...old, delivery: arrived },
+      summary: `Confirmed delivery of ${old.units} ${flow.unit} to ${trip.destination}.`,
     };
   }
 
@@ -84,18 +153,27 @@ export function nextWorldBatch(
     409, "INVALID_STATE", "This batch is closed or unavailable.");
   const stage = flow.stages[old.stage];
   invariant(stage, 409, "INVALID_STATE", "Batch stage unavailable.");
+  const outbound = move.kind === "advance" || move.kind === "resolve" ? move.delivery : undefined;
+  if (outbound) {
+    invariant(flow.finish !== "complete" && old.stage === flow.stages.length - 1 &&
+      (move.kind === "advance" || (move.kind === "resolve" && move.decision === "release" && old.proposedUnits !== null)),
+    400, "INVALID_INPUT", "Only a final shipment can start a delivery.");
+    future(outbound.eta);
+  }
   const clear = { ...old, status: "active" as const, question: null, proposedUnits: null };
   const advance = (units: number, approval = ""): Transition => {
     const scrap = old.units - units;
     const next = flow.stages[old.stage + 1];
     const movement = next ? `Moved ${units} ${flow.unit} to ${next.name}.`
       : flow.finish === "complete" ? `Completed ${units} ${flow.unit}.` : `Shipped ${units} ${flow.unit} of ${flow.output}.`;
+    const route = outbound ? ` Due at ${outbound.destination} by ${outbound.eta}.` : "";
     return {
       state: {
         ...clear, units, scrap: old.scrap + scrap,
         stage: next ? old.stage + 1 : old.stage, status: next ? "active" : "shipped",
+        ...(outbound && { delivery: { ...outbound, direction: "outbound" as const, departedAt: now.toISOString() } }),
       },
-      summary: `${stage.name}. ${movement}${scrap ? ` Recorded ${scrap} lost.` : ""}${approval}`,
+      summary: `${stage.name}. ${movement}${route}${scrap ? ` Recorded ${scrap} lost.` : ""}${approval}`,
     };
   };
 
@@ -131,6 +209,7 @@ export function nextWorldBatch(
   const limit = stage.minYield ?? 0;
   // Compare integer basis points so an exact yield never trips a decimal threshold.
   if (move.units * 10_000 < old.units * Math.round(limit * 100)) {
+    invariant(!outbound, 400, "INVALID_INPUT", "Report the loss for review before starting delivery.");
     const question = `${stage.name} reported ${move.units} of ${old.units} ${flow.unit}, below the ${limit}% minimum. Accept the loss, rework or reject the batch?`;
     return {
       state: { ...old, status: "held", question, proposedUnits: move.units },
