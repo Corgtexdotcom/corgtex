@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
 import { completeFocusStep } from "./action-focus";
@@ -34,7 +35,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
     members.has(directory.viewer.id) ? readWorldInbox(actor, workspaceId, { peerId, before }) : null,
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
-  invariant(access.memberId === directory.viewer.id, 409, "SOURCE_CHANGED", "Membership changed.");
+  invariant(isDeepStrictEqual(permissions, access) && access.memberId === directory.viewer.id, 409, "SOURCE_CHANGED", "Membership changed.");
   const inbox = {
     items: (messages?.items ?? []).filter(m => members.has(m.senderId) && members.has(m.recipientId)),
     nextBefore: messages?.nextBefore ?? null,
@@ -44,6 +45,38 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
 }
 
 export type WorldSnapshot = Awaited<ReturnType<typeof readWorld>>;
+
+const updateQuery = query.extend({ part: z.enum(["agents", "operations", "inbox"]) });
+
+// Polling a run or moving a shipment must not scan every member and task.
+// Re-admit only references used by this update. Scope comes from the server.
+export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
+  const parsed = updateQuery.safeParse(options);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
+  const { part, before, peerId, flowPage, batchPage } = parsed.data;
+  const access = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  async function update(): Promise<Partial<WorldSnapshot>> {
+    if (part === "inbox") {
+      const { items, nextBefore } = await readWorldInbox(actor, workspaceId, { peerId, before });
+      const participants = [...new Set([access.memberId, ...(peerId ? [peerId] : []),
+        ...items.flatMap(m => [m.senderId, m.recipientId])])];
+      const directory = await readWorldDirectory(actor, workspaceId, { participants });
+      const members = new Set(directory.people.map(p => p.id));
+      invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
+      return { inbox: { items: items.filter(m => members.has(m.senderId) && members.has(m.recipientId)),
+        nextBefore, peerId: peerId ?? null } };
+    }
+    const directory = await readWorldDirectory(actor, workspaceId, "circles");
+    const circles = directory.circles.map(c => c.id);
+    return part === "agents" ? readWorldAgents(actor, workspaceId, circles)
+      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage });
+  }
+  const changes = await update();
+  invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
+    409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");
+  return { memberId: access.memberId, workspaceId, changes };
+}
 
 export async function commandWorld(actor: AppActor, workspaceId: string, body: unknown) {
   const parsed = worldRequest.safeParse(body);
@@ -88,9 +121,9 @@ export async function worldInboxSignal(actor: AppActor, workspaceId: string) {
   invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const latest = access.members === "none" ? null : await prisma.worldInboxEvent.findFirst({
     where: { workspaceId, OR: [{ recipientId: memberId }, { senderId: memberId }] },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, kind: true },
   });
-  return { memberId, event: latest?.id ?? null };
+  return { memberId, event: latest?.id ?? null, chat: latest?.kind === "CHAT" };
 }
 
 // Details stay out of the organization-wide snapshot. Recheck the action

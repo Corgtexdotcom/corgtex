@@ -10,6 +10,7 @@ import s from "./world.module.css";
 type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string };
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
+type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean };
 
 export function World({ initial, api, base, focusEnabled, actionId }: Props) {
@@ -26,6 +27,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
   const panel = useRef<HTMLElement>(null);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
+  const fullRead = useRef(0);
   const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
   const retry = useRef<{ payload: string; requestId: string } | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -42,7 +44,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
   const results = q ? index.search.filter(e => [e.name, e.detail, e.kind].some(field => field.toLowerCase().includes(q))) : [];
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
-  const refresh = useCallback(async (next: Pages) => {
+  const refresh = useCallback(async (next: Pages, part?: Part) => {
     request.current?.abort();
     const control = new AbortController();
     request.current = control;
@@ -50,17 +52,22 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
     try {
       const query = new URLSearchParams();
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
+      if (part) query.set("part", part);
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
       if ([401, 403].includes(response.status)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
-      const fresh: Data = await response.json();
+      const fresh: Data | { memberId: string; workspaceId: string; changes: Partial<Data> } = await response.json();
       if (control.signal.aborted) return false;
-      if (fresh.viewer.id !== me || fresh.workspace.id !== initial.workspace.id) {
+      const partial = "changes" in fresh;
+      if ((partial ? fresh.memberId : fresh.viewer.id) !== me ||
+        (partial ? fresh.workspaceId : fresh.workspace.id) !== initial.workspace.id) {
         setDenied(true);
         return false;
       }
-      if (!next.before && !next.peerId) seen.current = fresh.inbox.items.at(-1)?.id ?? null;
-      setData(fresh);
+      const patch = partial ? fresh.changes : fresh;
+      if (!partial) fullRead.current = Date.now();
+      if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
+      setData(previous => ({ ...previous, ...patch }));
       setPages(next);
       return true;
     } catch {
@@ -71,7 +78,10 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
     }
   }, [api, me, initial.workspace.id]);
 
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    fullRead.current = Date.now();
+    return () => request.current?.abort();
+  }, []);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -93,10 +103,14 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
         const signal = await response.json();
         if (stopped || sending.current || request.current) return;
         if (signal.memberId !== me) { setDenied(true); return; }
-        const interval = watchAgent ? 5500 : place.kind === "factory" && data.people.length <= 100 ? 20000 : 180000;
-        if (signal.event !== seen.current || Date.now() - last > interval) {
+        const expired = Date.now() - fullRead.current > 180000;
+        const interval = watchAgent ? 5500 : place.kind === "factory" ? 20000 : 180000;
+        const incoming = signal.event !== seen.current;
+        if (expired || incoming || Date.now() - last > interval) {
           last = Date.now();
-          if (await refresh(pages)) seen.current = signal.event;
+          const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
+            : watchAgent ? "agents" : "operations";
+          if (await refresh(pages, part) && incoming) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
       finally { checking = false; }
@@ -104,7 +118,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
     const timer = setInterval(check, focus.kind === "person" || watchAgent ? 4000 : 12000);
     document.addEventListener("visibilitychange", check);
     return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
-  }, [api, me, denied, focus.kind, pages, refresh, place.kind, watchAgent, data.people.length]);
+  }, [api, me, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
 
   function navigate(nextPath: Focus[]) {
     if (sending.current) return;
@@ -114,7 +128,7 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
     setPage(undefined);
     if (panel.current) panel.current.scrollTop = 0;
     const peerId = next.kind === "person" && next.id !== me && (pages.peerId || data.inbox.nextBefore) ? next.id : undefined;
-    if (pages.before || pages.peerId !== peerId) void refresh({ ...pages, before: undefined, peerId });
+    if (pages.before || pages.peerId !== peerId) void refresh({ ...pages, before: undefined, peerId }, "inbox");
   }
   function go(kind: string, id = "", stage?: number) {
     const next = { kind, id, stage };
@@ -149,7 +163,10 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
       }
       retry.current = null;
       const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: kind === "receive" ? 1 : pages.batchPage };
-      const refreshed = await refresh(next);
+      const part = kind.startsWith("AGENT_") ? "agents" :
+        ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
+        ["createFlow", "receive", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
+      const refreshed = await refresh(next, part);
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true });
       return result;
     } catch {
@@ -214,8 +231,8 @@ export function World({ initial, api, base, focusEnabled, actionId }: Props) {
         <Inspector api={api} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
           offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
             ? previous.id : undefined}
-          history={!!pages.before} latest={() => refresh({ ...pages, before: undefined })}
-          older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }); }} />
+          history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
+          older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
         <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
           go("home"); void refresh({ ...first, flowPage });
         }} />

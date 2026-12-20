@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, createActionChecklistItem } from "./actions";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
-import { commandWorld, readWorld, readWorldTask, worldInboxSignal } from "./world";
+import { commandWorld, readWorld, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
 
 beforeEach(() => {
   vi.stubEnv("CORGTEX_WORLD", "1");
@@ -22,6 +22,11 @@ describe("workspace world transport", () => {
     expect((await worldInboxSignal(partner.actor, workspaceId)).event).toBeNull();
     const reply = await commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command });
     expect(reply).toMatchObject({ id: (await worldInboxSignal(partner.actor, workspaceId)).event });
+    const inbox = await readWorldUpdate(partner.actor, workspaceId, { part: "inbox" });
+    expect(inbox.changes.inbox).toEqual((await readWorld(partner.actor, workspaceId)).inbox);
+    expect(inbox.changes).not.toHaveProperty("people");
+    await expect(readWorldUpdate(partner.actor, workspaceId, { part: "agents", circleIds: ["other"] }))
+      .rejects.toMatchObject({ status: 400 });
     vi.stubEnv("CORGTEX_WORLD", "0");
     await expect(readWorld(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
     await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command }))
@@ -37,6 +42,11 @@ describe("workspace world transport", () => {
     const params = { workspaceId, actionId: action.id };
     await createActionChecklistItem(owner.actor, { ...params, title: "Inspect crate" });
     const snapshot = await readWorld(owner.actor, workspaceId);
+    for (const part of ["agents", "operations"]) {
+      const update = await readWorldUpdate(owner.actor, workspaceId, { part });
+      expect(snapshot).toMatchObject(update.changes);
+      expect(update.changes).not.toHaveProperty("actions");
+    }
     expect(JSON.stringify(snapshot)).not.toMatch(/Private draft|carrier reference|Inspect crate/);
     await expect(readWorldTask(owner.actor, workspaceId, personal.id)).rejects.toMatchObject({ status: 404 });
     const detail = await readWorldTask(owner.actor, workspaceId, action.id);

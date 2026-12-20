@@ -92,7 +92,10 @@ async function scan<T extends { id: string }>(
   }
 }
 
-async function collectDirectory(actor: AppActor, workspaceId: string, { access, memberId, admin }: Access) {
+// Partial refreshes only need the circle allowlist or the participants of a
+// server-read conversation. The same admission and release checks apply.
+type Scope = "all" | "circles" | { participants: string[] };
+async function collectDirectory(actor: AppActor, workspaceId: string, { access, memberId, admin }: Access, scope: Scope) {
   const proofs: LineageRoot[][] = [];
   async function admit<T extends { id: string }>(kind: DirectoryKind, records: T[]) {
     const captured = await captureReadableDirectoryInputs(actor, workspaceId, kind, records)
@@ -105,9 +108,11 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   proofs.push(names.roots);
 
   const members: Parameters<typeof indexRoster>[0][number][] = [];
-  if (access.members !== "none") {
+  if (scope !== "circles" && access.members !== "none") {
     await scan(75, after => prisma.member.findMany({
-      where: { ...eligible(workspaceId), ...(after && { id: { gt: after } }) },
+      where: { ...eligible(workspaceId), id: {
+        ...(after && { gt: after }), ...(scope !== "all" && { in: scope.participants }),
+      } },
       select: { id: true, practiceEpoch: true, user: { select: { id: true, displayName: true } } },
       orderBy: { id: "asc" }, take: 75,
     }), async rows => {
@@ -122,7 +127,7 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
 
   const circles: { id: string; name: string; purpose: string; parentId: string | null }[] = [];
   const active = { workspaceId, archivedAt: null };
-  if (access.circles !== "none") {
+  if (typeof scope === "string" && access.circles !== "none") {
     await scan(75, after => prisma.circle.findMany({
       where: { ...active, ...(after && { id: { gt: after } }) },
       select: { id: true, name: true, purposeMd: true, parentCircleId: true }, orderBy: { id: "asc" }, take: 75,
@@ -137,7 +142,7 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
 
   const roles = new Map<string, { id: string; circleId: string; name: string; memberIds: string[] }>();
   const openRole = { archivedAt: null, circle: active };
-  if (access.roles !== "none" && circles.length) {
+  if (scope === "all" && access.roles !== "none" && circles.length) {
     await scan(75, after => prisma.role.findMany({
       where: { ...openRole, ...(after && { id: { gt: after } }) },
       select: { id: true, name: true, circleId: true }, orderBy: { id: "asc" }, take: 75,
@@ -178,12 +183,12 @@ function mergeHeads(target: Map<string, string>, source: ReadonlyMap<string, str
 
 /** Release the original directory and action observations together. Never use
  * an author as an assignee or render a foreign key to a withheld record. */
-export async function readWorldDirectory(actor: AppActor, workspaceId: string) {
+export async function readWorldDirectory(actor: AppActor, workspaceId: string, scope: Scope = "all") {
   const access = await requireWorldAccess(prisma, actor, workspaceId);
-  const { value, heads } = await captureArtifactReadHeadObservation(() => collectDirectory(actor, workspaceId, access));
+  const { value, heads } = await captureArtifactReadHeadObservation(() => collectDirectory(actor, workspaceId, access, scope));
   const { view, proofs, roster, circleIds, expiresAt } = value;
   const actions: WorldAction[] = [];
-  if (access.access.actions !== "none") {
+  if (scope === "all" && access.access.actions !== "none") {
     const work = await collectWorkItemReadSnapshot(workspaceId, async tx => {
       const items: WorldAction[] = [];
       const observations = new Map<string, string>();

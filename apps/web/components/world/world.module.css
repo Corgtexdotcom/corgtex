@@ -35,7 +35,7 @@
   border-radius: 10px; gap: 7px; min-height: 37px; min-width: 0; max-width: 100%;
   transition: background .14s, border-color .14s;
 }
-.root svg { flex-shrink: 0; }
+.root svg { flex-shrink: 0; display: inline-block; vertical-align: middle; }
 .root button:hover { background: var(--wash); border-color: #aecac4; }
 .root button:disabled { opacity: .5; cursor: default; }
 .root :is(button,input,select,textarea,a,summary):focus-visible { outline: 3px solid #15877d; outline-offset: 2px; }
