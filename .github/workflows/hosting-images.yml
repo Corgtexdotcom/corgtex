@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -36,6 +37,8 @@ jobs:
       - name: Verify release operator
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          AUTO_DEDICATED: ${{ inputs.dedicated }}
+          AUTO_REQUEST_ID: ${{ inputs.request_id }}
         run: node scripts/release/release-operator.mjs
 
   publish:

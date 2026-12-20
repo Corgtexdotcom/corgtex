@@ -38,6 +38,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  AUTO_REQUEST_ID: ${{ inputs.request_id }}
+  AUTO_OPERATION: ${{ inputs.operation }}
+  AUTO_CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+  AUTO_RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
   RELEASE_INPUT_DEPLOYMENT_ID: e0d34b24-bd86-4cb2-8ccb-f2f84309ca16
   RELEASE_INPUT_WORKLOAD_CLASS: ACTIVE_CLIENT_PRIMARY
   # The shared managed environment also serves other hosts. This registry
@@ -53,7 +57,7 @@ jobs:
     name: Check release owner, main history and exact CI evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
+    permissions: &evidence
       contents: read
       actions: read
     outputs:
@@ -178,6 +182,7 @@ jobs:
     needs: [readiness, images]
     if: "!cancelled() && inputs.record_acceptance && needs.readiness.result == 'success' && needs.images.result == 'success'"
     environment: selfserve-release-record
+    permissions: *evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -207,6 +212,7 @@ jobs:
     environment: managed-azure-release-production
     permissions: &managed
       contents: read
+      actions: read
       id-token: write
       packages: read
     outputs:
@@ -266,13 +272,13 @@ jobs:
 
   approve:
     name: Approve Selfserve plan ${{ needs.preview.outputs.plan }}
-    if: "!cancelled() && inputs.operation == 'release' && needs.preview.result == 'success' && needs.preview.outputs.plan != ''"
+    if: >-
+      !cancelled() && github.actor != 'github-actions[bot]' && inputs.operation == 'release' &&
+      needs.preview.result == 'success' && needs.preview.outputs.plan != ''
     needs: preview
     environment: selfserve-release-approval
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
+    permissions: *evidence
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -284,11 +290,35 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/release/guided-release.mjs approval
 
+  automatic:
+    name: Verify automatic Selfserve plan ${{ needs.preview.outputs.plan }}
+    needs: preview
+    if: >-
+      !cancelled() && github.actor == 'github-actions[bot]' && inputs.operation == 'release' &&
+      inputs.credential_source == 'dedicated' && inputs.record_acceptance &&
+      needs.preview.result == 'success' && needs.preview.outputs.plan != ''
+    runs-on: ubuntu-24.04
+    permissions: *evidence
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - name: Recheck the CI evidence and the exact plan before deployment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APPROVED_PLAN: ${{ needs.preview.outputs.plan }}
+          INVENTORY_EXPIRY: ${{ needs.preview.outputs.expires }}
+        run: node scripts/release/guided-release.mjs automatic
+
   execute:
     name: Recheck the approved plan and run the existing managed transaction
-    needs: [readiness, images, preview, approve]
+    needs: [readiness, images, preview, approve, automatic]
     if: >-
-      !cancelled() && inputs.operation == 'release' && needs.approve.result == 'success' &&
+      !cancelled() && inputs.operation == 'release' &&
+      ((github.actor == 'github-actions[bot]' && needs.automatic.result == 'success' && needs.approve.result == 'skipped') ||
+       (github.actor != 'github-actions[bot]' && needs.approve.result == 'success' && needs.automatic.result == 'skipped')) &&
       needs.preview.result == 'success' && needs.images.result == 'success' && needs.readiness.result == 'success'
     environment: managed-azure-release-production
     permissions: *managed
@@ -347,14 +377,17 @@ jobs:
 
   record:
     name: Record the verified web image and accepted serving revision
-    needs: [readiness, images, preview, approve, execute, validation]
+    needs: [readiness, images, preview, approve, automatic, execute, validation]
     if: >-
       !cancelled() && inputs.record_acceptance && inputs.credential_source == 'dedicated' &&
-      inputs.operation == 'release' && needs.approve.result == 'success' &&
+      inputs.operation == 'release' &&
+      ((github.actor == 'github-actions[bot]' && needs.automatic.result == 'success' && needs.approve.result == 'skipped') ||
+       (github.actor != 'github-actions[bot]' && needs.approve.result == 'success' && needs.automatic.result == 'skipped')) &&
       needs.execute.result == 'success' && needs.validation.result == 'success' &&
       needs.validation.outputs.smoke_proof == 'true' && needs.validation.outputs.observed == 'true' &&
       needs.validation.outputs.focus_passed == 'true' && needs.validation.outputs.expected_git_sha == github.sha
     environment: selfserve-release-record
+    permissions: *evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -371,7 +404,7 @@ jobs:
           WEB_DIGEST: ${{ needs.images.outputs.web_digest }}
           GITHUB_TOKEN: ${{ github.token }}
           RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
-          APPROVAL: ${{ needs.approve.result }}
+          APPROVAL: ${{ github.actor == 'github-actions[bot]' && needs.automatic.result || needs.approve.result }}
           APPROVED_PLAN: ${{ needs.preview.outputs.plan }}
           EXECUTED_PLAN: ${{ needs.execute.outputs.plan }}
           EXECUTE: ${{ needs.execute.result }}

@@ -185,7 +185,7 @@ describe("guided acceptance workflow", () => {
       "needs.validation.outputs.smoke_proof == 'true'", "needs.validation.outputs.observed == 'true'",
       "needs.validation.outputs.expected_git_sha == github.sha"]) expect(jobs.record.if).toContain(condition);
     expect(jobs.record.steps.at(-1).env).toMatchObject({
-      APPROVAL: "${{ needs.approve.result }}", EXECUTE: "${{ needs.execute.result }}", VALIDATION: "${{ needs.validation.result }}",
+      APPROVAL: "${{ github.actor == 'github-actions[bot]' && needs.automatic.result || needs.approve.result }}", EXECUTE: "${{ needs.execute.result }}", VALIDATION: "${{ needs.validation.result }}",
       APPROVED_PLAN: "${{ needs.preview.outputs.plan }}", EXECUTED_PLAN: "${{ needs.execute.outputs.plan }}",
       VERIFIED_SHA: "${{ needs.validation.outputs.expected_git_sha }}",
       SMOKE: "${{ needs.validation.outputs.smoke_proof }}", OBSERVED: "${{ needs.validation.outputs.observed }}",

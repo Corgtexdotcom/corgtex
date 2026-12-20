@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { azureCommand, inspectApp, releaseSite, validateTarget } from "../azure-site-image-release.mjs";
 import { buildHostingImageReceipt } from "../migration/hosting-image-receipt.mjs";
 import { checkSiteCandidate } from "../migration/site-candidate-smoke.mjs";
-import { isReleaseOperator, isReleaseOwner, isWorkflowOperator, readReleaseEvidence } from "./release-operator.mjs";
+import { isActionsBot, isReleaseOperator, isReleaseOwner, isWorkflowOperator, readReleaseEvidence } from "./release-operator.mjs";
 import { fullCiRun } from "./guided-release.mjs";
 
 const repository = "Corgtexdotcom/corgtex";
@@ -49,7 +49,10 @@ export async function verifySource(env, read) {
     && run.head_sha === env.GITHUB_SHA && String(run.id) === env.HOSTING_RUN_ID
     && String(run.run_attempt) === env.HOSTING_RUN_ATTEMPT
     && run.status === "completed" && run.conclusion === "success"
-    && await isReleaseOperator(run.actor, read) && await isReleaseOperator(run.triggering_actor, read),
+    && (isActionsBot({ login: env.GITHUB_ACTOR, id: env.GITHUB_ACTOR_ID })
+      ? isActionsBot(run.actor) && isActionsBot(run.triggering_actor)
+        && run.display_title === "Hosting Images from main by github-actions[bot] #" + env.AUTO_REQUEST_ID
+      : await isReleaseOperator(run.actor, read) && await isReleaseOperator(run.triggering_actor, read)),
   "Use the successful Hosting Images attempt for the exact main commit.");
   check(await fullCiRun(env.GITHUB_SHA, read), "Complete full CI on this main commit before a site release.");
 }
@@ -65,6 +68,8 @@ export function verifyReceipt(env, receipt) {
 export async function verifyApproval(env, read) {
   await trustedDispatch(env, read);
   check(env.SITE_OPERATION === "release", "Preview cannot execute.");
+  // trustedDispatch just rechecked the matching live coordinator, CI and current protected main.
+  if (isActionsBot({ login: env.GITHUB_ACTOR, id: env.GITHUB_ACTOR_ID })) return;
   const reviews = await read("actions/runs/" + env.GITHUB_RUN_ID + "/approvals");
   const siteReviews = reviews.filter(review => review.environments?.some(entry => entry.name === "site-release-approval"));
   check(siteReviews.length === 1 && siteReviews[0].state === "approved" && isReleaseOwner(siteReviews[0].user?.login),
