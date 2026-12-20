@@ -959,6 +959,12 @@ export async function createAction(actor: AppActor, params: CreateActionParams) 
     return action;
   };
 
+  // Take the same lock before either path inserts an Action. Otherwise
+  // concurrent inserts can both hold a Workspace FK lock and deadlock when
+  // lineage checks need to lock that row for an absent grant.
+  const lockCreation = (tx: Prisma.TransactionClient) => tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtext('action_create_workspace'), hashtext(${params.workspaceId}))
+  `;
   if (!source) {
     const duplicateDecision = await duplicateDecisionForCreate();
     if (duplicateDecision?.resolution === "use_existing") {
@@ -969,13 +975,15 @@ export async function createAction(actor: AppActor, params: CreateActionParams) 
         ? applyActionDuplicateUpdate(actor, params, duplicateDecision.match.entityId, membership, params._tx)
         : prisma.$transaction((tx) => applyActionDuplicateUpdate(actor, params, duplicateDecision.match.entityId, membership, tx));
     }
-    return params._tx ? create(params._tx, duplicateDecision) : prisma.$transaction((tx) => create(tx, duplicateDecision));
+    if (params._tx) return create(params._tx, duplicateDecision);
+    return prisma.$transaction(async tx => {
+      await lockCreation(tx);
+      return create(tx, duplicateDecision);
+    });
   }
 
   const run = async (tx: Prisma.TransactionClient) => {
-    await tx.$executeRaw`
-      SELECT pg_advisory_xact_lock(hashtext('action_create_workspace'), hashtext(${params.workspaceId}))
-    `;
+    await lockCreation(tx);
     await tx.$executeRaw`
         SELECT pg_advisory_xact_lock(hashtext('action_creation_source'), hashtext(${`${params.workspaceId}:${source.type}:${source.id}`}))
       `;
