@@ -140,15 +140,20 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   const circleIds = new Set(circles.map(row => row.id));
   for (const row of circles) if (row.parentId && !circleIds.has(row.parentId)) row.parentId = null;
 
-  const roles = new Map<string, { id: string; circleId: string; name: string; memberIds: string[] }>();
+  const roles = new Map<string, {
+    id: string; circleId: string; name: string; purpose: string; accountabilities: string[]; memberIds: string[];
+  }>();
   const openRole = { archivedAt: null, circle: active };
   if (scope === "all" && access.roles !== "none" && circles.length) {
     await scan(75, after => prisma.role.findMany({
       where: { ...openRole, ...(after && { id: { gt: after } }) },
-      select: { id: true, name: true, circleId: true }, orderBy: { id: "asc" }, take: 75,
+      select: { id: true, name: true, circleId: true, purposeMd: true, accountabilities: true },
+      orderBy: { id: "asc" }, take: 75,
     }), async rows => {
-      for (const row of await admit("Role", rows)) {
-        if (circleIds.has(row.circleId)) roles.set(row.id, { ...row, memberIds: [] });
+      for (const { id, circleId, name, purposeMd, accountabilities } of await admit("Role", rows)) {
+        if (circleIds.has(circleId)) roles.set(id, {
+          id, circleId, name, purpose: purposeMd ?? "", accountabilities, memberIds: [],
+        });
       }
     });
   }

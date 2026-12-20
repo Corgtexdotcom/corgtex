@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { entryKey, home, locate, lotsAt, makeIndex, sceneAt, type Data } from "./model";
+import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -10,7 +10,7 @@ function organization(): Data {
   }));
   return {
     workspace: { id: "w", name: "Team" }, viewer: { ...people[0], admin: true }, people, circles,
-    roles: circles.map((c, i) => ({ id: "r" + i, circleId: c.id, name: "Role " + i,
+    roles: circles.map((c, i) => ({ id: "r" + i, circleId: c.id, name: "Role " + i, purpose: "", accountabilities: [],
       memberIds: people.slice(i * 50, (i + 1) * 50).map(p => p.id) })),
     actions: people.map((p, i) => ({ id: "a" + i, title: "Task " + i, circleId: "c" + Math.floor(i / 50),
       version: 1, updatedAt: new Date(0).toISOString(), due: null, status: "OPEN", assigneeId: p.id, canComplete: !i })),
@@ -20,6 +20,46 @@ function organization(): Data {
 }
 
 describe("shared world navigation", () => {
+  it("finds responsibility by purpose and accountability without assigning the role's work to its holder", () => {
+    const data = organization();
+    data.circles[0].purpose = "Check the evidence behind reports.";
+    Object.assign(data.roles[0], {
+      name: "Review coordinator", memberIds: ["1"], purpose: "Guide accessible publishing",
+      accountabilities: ["Vérifier le contraste", "Record exceptions"],
+    });
+    data.roles[1].memberIds = [];
+    const index = makeIndex(data);
+    expect(index.find("EVIDENCE   check")).toMatchObject([{ kind: "circle", id: "c0", detail: data.circles[0].purpose }]);
+    expect(index.find("publishing guide")).toMatchObject([{ kind: "role", id: "r0" }]);
+    expect(index.find("contraste verifier")).toMatchObject([{ kind: "role", id: "r0", detail: "Vérifier le contraste" }]);
+    expect(index.find("record contraste")).toEqual([]);
+    expect(index.find("exceptions evidence")).toEqual([]);
+    expect(index.responsibilities.get("c0")).toMatchObject([{ name: "Review coordinator", detail: "Member 1" }]);
+    expect(index.responsibilities.get("c1")?.[0].detail).toBe("No visible role holders");
+    expect(index.mine.map(t => t.id)).toEqual(["a0"]);
+    data.roles = [];
+    expect(makeIndex(data).find("contraste")).toEqual([]);
+  });
+
+  it("opens one exact name ahead of related results but leaves ambiguous matches for the reader", () => {
+    const data = organization();
+    data.people[0].name = "Léa Gray";
+    const results = makeIndex(data).find("lea gray");
+    expect(results.length).toBeGreaterThan(1);
+    expect(keyboardMatch(results, "lea gray")).toMatchObject({ kind: "person", id: "0" });
+    data.people[1].name = "Lea Gray";
+    expect(keyboardMatch(makeIndex(data).find("lea gray"), "lea gray")).toBeUndefined();
+    expect(keyboardMatch([], "nothing")).toBeUndefined();
+  });
+
+  it("orders dated work before undated work, independent of database id", () => {
+    const data = organization();
+    data.actions[1].canComplete = data.actions[2].canComplete = true;
+    data.actions[1].due = "2027-02-01T00:00:00.000Z";
+    data.actions[2].due = "2027-01-31T00:00:00.000Z";
+    expect(makeIndex(data).mine.map(t => t.id)).toEqual(["a2", "a1", "a0"]);
+  });
+
   it("keeps the selected room while its directory loads without displaying a false task count", () => {
     const data = organization();
     const map = { ...data, people: [], roles: [], actions: [] };
