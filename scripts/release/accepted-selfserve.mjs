@@ -3,6 +3,8 @@
 import { pathToFileURL } from "node:url";
 import { scheduledHealth } from "../production-scheduled-health.mjs";
 import { trustedRun } from "./guided-release.mjs";
+import { retained } from "./retained-selfserve.mjs";
+import { isReleaseOwner } from "./release-operator.mjs";
 
 const web = "SELFSERVE_ISOLATED_WEB_IMAGE";
 const accepted = "SELFSERVE_VALIDATION_ACCEPTED_SHA";
@@ -18,11 +20,17 @@ export async function recordSelfserve(mode, env, { fetchImpl = fetch, health = s
   await trustedRun(env);
   requireProof(mode === "check" || mode === "record", "INVALID_MODE");
   requireProof(env.RECORD_TOKEN?.trim(), "TOKEN_MISSING");
-  requireProof(env.CREDENTIAL_SOURCE === "dedicated" && env.OPERATION === "release"
+  const reconcile = env.OPERATION === "reconcile" && env.AUTO_OPERATION === "reconcile"
+    && isReleaseOwner(env.GITHUB_ACTOR) && env.AUTO_CREDENTIAL_SOURCE === "dedicated" && env.AUTO_RECORD_ACCEPTANCE === "true";
+  requireProof(env.CREDENTIAL_SOURCE === "dedicated" && (env.OPERATION === "release" || reconcile)
     && env.RECORD_ACCEPTANCE === "true", "NOT_REQUESTED");
-  const { BASELINE, BASELINE_DIGEST, GITHUB_SHA, WEB_DIGEST } = env;
+  // The verifier is newer than the serving source during a retained release.
+  // Never use a dispatch input to choose the SHA or digest to write.
+  const servingSha = reconcile ? retained.sha : env.GITHUB_SHA;
+  const { BASELINE, BASELINE_DIGEST, WEB_DIGEST } = reconcile
+    ? { BASELINE: retained.baseline, BASELINE_DIGEST: retained.baselineWeb, WEB_DIGEST: retained.web } : env;
   requireProof(sha.test(BASELINE) && digest.test(BASELINE_DIGEST) && digest.test(WEB_DIGEST), "INVALID_PAIR");
-  requireProof(BASELINE !== GITHUB_SHA || BASELINE_DIGEST === WEB_DIGEST, "INCONSISTENT_PAIR");
+  requireProof(BASELINE !== servingSha || BASELINE_DIGEST === WEB_DIGEST, "INCONSISTENT_PAIR");
   const request = async (name, value) => {
     const read = value === undefined;
     const response = await fetchImpl(base + name, {
@@ -46,17 +54,17 @@ export async function recordSelfserve(mode, env, { fetchImpl = fetch, health = s
     return;
   }
   requireProof(env.EXECUTE === "success" && env.VALIDATION === "success" && env.APPROVAL === "success"
-    && env.SMOKE === "true" && env.FOCUS === "true" && env.OBSERVED === "true" && env.VERIFIED_SHA === GITHUB_SHA
+    && env.SMOKE === "true" && env.FOCUS === "true" && env.OBSERVED === "true" && env.VERIFIED_SHA === servingSha
     && /^[a-f0-9]{64}$/.test(env.APPROVED_PLAN) && env.EXECUTED_PLAN === env.APPROVED_PLAN, "UNVERIFIED");
-  requireProof((await health({ acceptedSha: GITHUB_SHA })).ok, "HEALTH_DRIFT");
+  requireProof((await health({ acceptedSha: servingSha })).ok, "HEALTH_DRIFT");
   await checkPair(BASELINE, BASELINE_DIGEST);
-  if (GITHUB_SHA === BASELINE) return;
+  if (servingSha === BASELINE) return;
   // GitHub has no multi-variable transaction. Write and verify the image first,
   // keeping the old accepted SHA as a stop if the second operation fails.
   await request(web, prefix + WEB_DIGEST);
   await checkPair(BASELINE, WEB_DIGEST);
-  await request(accepted, GITHUB_SHA);
-  await checkPair(GITHUB_SHA, WEB_DIGEST);
+  await request(accepted, servingSha);
+  await checkPair(servingSha, WEB_DIGEST);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

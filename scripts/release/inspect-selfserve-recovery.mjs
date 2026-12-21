@@ -15,7 +15,7 @@ const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4})
 const tag = value => typeof value === "string" && /^sha-[a-f0-9]{40}$/.test(value);
 const validLease = lease => uuid(lease?.leaseId) && Number.isSafeInteger(lease.fence) && lease.fence > 0;
 
-function forwardRelease(status) {
+export function forwardRelease(status) {
   const next = status?.release?.target;
   if (status?.deploymentId !== SELFSERVE_RELEASE_HOST_ID || status.origin !== SELFSERVE_RELEASE_ORIGIN
     || status.protectedReleaseProfile !== SELFSERVE_RELEASE_PROFILE || ![2, 3].includes(status.writeIntentProtocolVersion)
@@ -29,7 +29,7 @@ function forwardRelease(status) {
   return { gitSha: next.imageTag.slice(4), imageTag: next.imageTag, version: next.version };
 }
 
-async function webHealth(release, fetchImpl) {
+export async function webHealth(release, fetchImpl) {
   const response = await fetchImpl(SELFSERVE_RELEASE_ORIGIN + "/api/health", {
     method: "GET", redirect: "error", headers: { "Cache-Control": "no-cache" }, signal: AbortSignal.timeout(15_000),
   });
@@ -40,15 +40,14 @@ async function webHealth(release, fetchImpl) {
     && !healthReleaseValidationMismatch(body, release.gitSha, { requireConfiguredMatch: true });
 }
 
-async function originalReceipt(ops, operationId, sha) {
-  const result = await ops.receipt(operationId, sha);
+export function matchesOriginalReceipt(result, operationId, sha) {
   return result?.accepted === true && result.status === "COMPLETED" && result.operationId === operationId
     && result.expectedGitSha === sha && result.webGitSha === sha && result.receipt?.workerGitSha === sha
     && ["workspaceId", "nonce", "jobId"].every(key => uuid(result[key]))
     && ["operationId", "expectedGitSha", "webGitSha", "workspaceId", "nonce", "jobId"].every(key => result[key] === result.receipt[key]);
 }
 
-async function registryDigest(role, imageTag) {
+export async function registryDigest(role, imageTag) {
   const { stdout } = await promisify(execFile)("az", ["acr", "manifest", "show-metadata",
     "--subscription", target.subscriptionId, "--registry", target.acrName, "--name", `corgtex/${role}:${imageTag}`,
     "--only-show-errors", "--query", "digest", "--output", "tsv"], { timeout: 30_000, maxBuffer: 16_384 });
@@ -65,7 +64,7 @@ function azureReaders(fetchImpl) {
   return { readApp, readRevisionState, registryDigest };
 }
 
-async function inspectRole(role, release, { leaseId, fence }, azure) {
+export async function inspectRole(role, release, { leaseId, fence }, azure, expectedDigest) {
   const app = await azure.readApp({ target, role, release });
   if (app.revisionSuffix !== managedAzureRevisionSuffix({ leaseId, fence, role, phase: "forward" })) {
     return { message: "revision does not belong to the original release" };
@@ -73,7 +72,7 @@ async function inspectRole(role, release, { leaseId, fence }, azure) {
   const revision = await azure.readRevisionState({ target, role, revisionName: app.revisionName, expectedTemplate: app.template });
   if (revision?.kind !== "READY") return { message: "active revision and running replicas unverified" };
   const digest = await azure.registryDigest(role, release.imageTag).catch(() => null);
-  if (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(digest) || digest !== app.imageDigest) {
+  if (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(digest) || digest !== app.imageDigest || (expectedDigest && digest !== expectedDigest)) {
     return { message: "original revision ready, registry digest unverified" };
   }
   return { ok: true, message: "original revision ready, registry matches " + digest };
@@ -92,7 +91,8 @@ export async function inspectSelfserveRecovery(env, fetchImpl = fetch, azure = a
   if (!release) return stop("No expired forward recovery record verified for the protected Selfserve host. Check Ops.");
   const { originatingLease } = status;
   const health = await webHealth(release, fetchImpl).catch(() => false);
-  const receipt = await originalReceipt(ops, originatingLease.leaseId, release.gitSha).catch(() => null);
+  const receipt = await ops.receipt(originatingLease.leaseId, release.gitSha)
+    .then(result => matchesOriginalReceipt(result, originatingLease.leaseId, release.gitSha)).catch(() => null);
   const roles = [];
   for (const role of ["web", "worker"]) {
     const result = await inspectRole(role, release, originatingLease, azure).catch(error => ({

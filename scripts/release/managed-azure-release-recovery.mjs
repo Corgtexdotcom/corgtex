@@ -185,7 +185,7 @@ export function reconstructBaselineTemplate(role, state, status, rollback, basel
   fail(`MANAGED_RELEASE_RECOVERY_${role.toUpperCase()}_DRIFT`);
 }
 
-function verifyForwardRole(role, state, status, rollback, baseline, incoming, expectedRevisionSuffix) {
+export function verifyForwardRole(role, state, status, rollback, baseline, incoming, expectedRevisionSuffix) {
   const key = role === "web" ? "webDigest" : "workerDigest";
   const digest = rollback.incoming?.[key];
   const revisionSuffix = expectedRevisionSuffix;
@@ -783,7 +783,7 @@ export function createManagedAzureRecoveryArmDependencies(dependencies = {}) {
     abortError: () => new ManagedAzureRecoveryError("MANAGED_RELEASE_RECOVERY_ARM_ABORTED") });
 }
 
-export function runtimeDependencies(env = process.env) {
+export function runtimeDependencies(env = process.env, { requireForwardAdmission = false } = {}) {
   const { callControlPlane, authPreflight, acceptanceProbe } = createManagedAzureReleaseControlPlane({ env, fail, recovery: true });
   const spawn = createSpawn();
   let recoveryHandle, recoveryReason;
@@ -797,7 +797,8 @@ export function runtimeDependencies(env = process.env) {
   };
   const apps = createManagedAzureRecoveryArmDependencies({
     onProgress: async () => {
-      if (recoveryHandle) await lease("heartbeat_recovery", leaseArgs(recoveryHandle, { reason: recoveryReason }));
+      if (recoveryHandle) await lease(requireForwardAdmission ? "heartbeat" : "heartbeat_recovery",
+        leaseArgs(recoveryHandle, { reason: recoveryReason }));
     },
     getAccessToken: async () => commandText(spawn, "az", ["account", "get-access-token", "--resource", "https://management.azure.com", "--query", "accessToken", "--output", "tsv"], 8_192),
   });
