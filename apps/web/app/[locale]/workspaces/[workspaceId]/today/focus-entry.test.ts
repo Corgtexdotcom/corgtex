@@ -1,0 +1,94 @@
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppError } from "@corgtex/domain";
+import { MemberDayPage, type DayProps } from "./MemberDayPage";
+import { DayPanel } from "./DayPanel";
+import { ProfileName } from "./ProfileName";
+import { StartWork } from "./StartWork";
+import { TaskFocus } from "./TaskFocus";
+
+const mocks = vi.hoisted(() => ({
+  actor: vi.fn(), world: vi.fn(), focus: vi.fn(), brief: vi.fn(), actions: vi.fn(),
+}));
+vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));
+vi.mock("next-intl/server", () => ({ getLocale: async () => "en" }));
+vi.mock("@/lib/auth", () => ({ requirePageActor: mocks.actor }));
+vi.mock("@corgtex/domain", () => ({
+  AppError: class extends Error {
+    constructor(public status: number, public code: string, message: string) { super(message); }
+  },
+  canOpenWorld: mocks.world, requireFocusMember: mocks.focus,
+  requireWorkspaceMembership: async () => ({ id: "viewer", role: "CONTRIBUTOR" }),
+  resolveWorkspaceModuleAccess: async () => ({ actions: "read" }),
+  getMemberBrief: mocks.brief, listActions: mocks.actions,
+}));
+
+const actor = { kind: "user", user: { displayName: "Eli" } };
+function open(search: Awaited<DayProps["searchParams"]> = { focus: "1" }, view: "today" | "team" = "today") {
+  return MemberDayPage({
+    params: Promise.resolve({ workspaceId: "studio" }), searchParams: Promise.resolve(search),
+  }, view);
+}
+
+describe("Focus entry from Today", () => {
+  beforeEach(() => {
+    vi.stubGlobal("React", React);
+    vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+    vi.stubEnv("CORGTEX_WORLD", "1");
+    mocks.actor.mockResolvedValue(actor);
+    mocks.world.mockResolvedValue(true);
+    mocks.focus.mockResolvedValue({ id: "viewer" });
+    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true });
+    mocks.actions.mockResolvedValue({ items: [], total: 0 });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks(); });
+
+  it.each([true, false])("authorizes Focus without building a discarded dashboard (World available: %s)", async available => {
+    mocks.world.mockResolvedValue(available);
+    if (!available) vi.stubEnv("CORGTEX_WORLD", undefined);
+    const page = await open();
+    expect(page.type).toBe(TaskFocus);
+    expect(page.key).toBe("viewer");
+    expect(page.props).toEqual({ workspaceId: "studio", base: "/en/workspaces/studio" });
+    expect(mocks.brief).not.toHaveBeenCalled();
+    expect(mocks.actions).not.toHaveBeenCalled();
+    expect(mocks.focus).toHaveBeenCalledExactlyOnceWith(actor, "studio");
+  });
+
+  it("honors a selected task only when World is available", async () => {
+    const query = { focus: "1", action: "task-99" };
+    expect((await open(query)).props.initialAction).toBe("task-99");
+    mocks.world.mockResolvedValue(false);
+    const generic = await open(query);
+    expect(generic.type).toBe(TaskFocus);
+    expect(generic.props.initialAction).toBeUndefined();
+    expect(mocks.brief).not.toHaveBeenCalled();
+    expect(mocks.actions).not.toHaveBeenCalled();
+  });
+
+  it("rejects lost membership instead of falling back to another view", async () => {
+    mocks.focus.mockRejectedValue(new AppError(403, "NOT_A_MEMBER", "Membership required."));
+    await expect(open()).rejects.toThrow("not found");
+    expect(mocks.brief).not.toHaveBeenCalled();
+    expect(mocks.actions).not.toHaveBeenCalled();
+  });
+
+  it("keeps profile setup, support denial and the operator's ordinary Today view", async () => {
+    mocks.actor.mockResolvedValueOnce({ kind: "user", user: { displayName: null } });
+    expect((await open()).type).toBe(ProfileName);
+    mocks.actor.mockResolvedValueOnce({ kind: "user", user: { isSupportAccount: true, displayName: null } });
+    await expect(open()).rejects.toThrow("not found");
+    mocks.actor.mockResolvedValueOnce({ kind: "user", user: { globalRole: "OPERATOR", displayName: "Pat" } });
+    expect((await open()).type).toBe(DayPanel);
+    expect(mocks.focus).not.toHaveBeenCalled();
+  });
+
+  it("retains page validation, the Team dashboard and the Start work brief", async () => {
+    await expect(open({ focus: "1", work: "0" })).rejects.toThrow("not found");
+    expect((await open({ focus: "1" }, "team")).type).toBe(DayPanel);
+    const start = await open({ start: "1" });
+    expect(start.type).toBe(StartWork);
+    expect(start.props.hasPeer).toBe(true);
+    expect(mocks.focus).not.toHaveBeenCalled();
+  });
+});

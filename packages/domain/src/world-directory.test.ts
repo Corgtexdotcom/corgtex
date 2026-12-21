@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithMcpOrigin, runWithSupportOrigin, type HumanActor, type AppActor } from "@corgtex/shared";
-import { completeWorldAction, readWorldDirectory } from "./world-directory";
+import { canOpenWorld, completeWorldAction, readWorldDirectory, worldEnabledForWorkspace } from "./world-directory";
 
 const actor: HumanActor = { kind: "user", user: { id: "viewer", email: "owner@example.test", displayName: "Ari" } };
 const revision = { actionId: "work", expectedVersion: 1, expectedUpdatedAt: "2031-01-01T00:00:00.000Z" };
@@ -16,8 +16,12 @@ describe("world session boundary", () => {
   }
 
   it("fails closed when the world rollout is off", async () => {
-    vi.stubEnv("CORGTEX_WORLD", undefined);
-    await rejected(actor, 404);
+    for (const value of [undefined, "0", "workspace:", "workspace:team2", "workspace:*", "workspace:team,other"]) {
+      vi.stubEnv("CORGTEX_WORLD", value);
+      expect(await canOpenWorld(actor, workspaceId)).toBe(false);
+      await rejected(actor, 404);
+    }
+    expect(worldEnabledForWorkspace("")).toBe(false);
   });
 
   it("excludes support, operator and agent identities even if they know every object ID", async () => {

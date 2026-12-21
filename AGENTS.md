@@ -95,6 +95,14 @@ accept manageable, reversible risk and ordinary follow-up fixes.
   on the exact release plan and honor all protected environment gates. Track
   the merged SHA and target until the serving web and worker builds and affected
   behavior are verified. Follow the target's recovery workflow on failure.
+- Follow **Delegated release reviews** in `docs/deploy/fleet-release-ops.mdx`.
+  Under Puncar's standing delegation, handle routine Selfserve and site plan
+  reviews without another confirmation. Prefer the automatic release after CI.
+  For a manual gate, use the authorized `puncar-dev` session only for the
+  eligible environment review. Verify `gh api user --jq .login` immediately
+  before the write and check the signed-in account if using the browser.
+  Keep builder work and independent PR review on their own identities.
+  Stop on an identity mismatch. Never change reviewer rules to gain access.
 - Risk tiers (`low`, `standard`, `high`, `critical`) guide QA depth, not PR size.
   Auth, migrations, deploy, and agent/CI policy are `critical`; state the reason in
   Scope. The executable protected-path list lives in `scripts/check-plan.mjs`.

@@ -5,7 +5,7 @@ import { invariant } from "./errors";
 import { lockWorkspaceArchiveArtifact } from "./archive";
 import { prepareArtifactCommitPreflight, withArtifactCommitPreflight } from "./artifact-commit-preflight";
 import { assertDirectArtifactReadOutsideCapture, lineageContentFingerprint, sealArtifactInputActor, isArtifactInputProofReadable, type LineageRoot, withArtifactInputReadCapture, captureArtifactInputProof } from "./source-lineage";
-import { capturePermissionEpochs, isArtifactPermissionEpochProofCurrent, parsePermissionEpochProof, type PermissionEpochProof } from "./source-permission-epochs";
+import { capturePermissionEpochs, indexPermissionEpochs, isArtifactPermissionEpochProofCurrent, parsePermissionEpochProof, type PermissionEpochProof } from "./source-permission-epochs";
 
 type Kind = "CrmAccount" | "CrmContact" | "CrmDeal" | "CrmActivity";
 type Row = { id: string; workspaceId: string; [key: string]: any };
@@ -134,14 +134,18 @@ async function latestPage(tx: Prisma.TransactionClient, workspaceId: string, kin
     ORDER BY "artifactId", revision DESC`);
   return new Map(manifests.map(manifest => [manifest.artifactId, manifest]));
 }
+// Admission still processes 100 candidates at a time. Final delivery can cover
+// all 10,000 contributors under one transaction, so bound its round trips too.
+const DELIVERY_BATCH_SIZE = 500;
+
 /** Parent-free originals use precisely the same archive mutex identities and
  * scoped row locks as the ordinary closure, in kind/ID order. No payloads are
  * retained by this locking pass; all locks live until the delivery transaction ends. */
 async function lockParentFreeEntries(state: State, tx: Prisma.TransactionClient) {
   for (const kind of kinds) {
     const ids = [...new Set(state.entries.filter(entry => entry.kind === kind).map(entry => entry.id))].sort();
-    for (let offset = 0; offset < ids.length; offset += 100) {
-      const page = ids.slice(offset, offset + 100);
+    for (let offset = 0; offset < ids.length; offset += DELIVERY_BATCH_SIZE) {
+      const page = ids.slice(offset, offset + DELIVERY_BATCH_SIZE);
       await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(identity, 0))
         FROM (SELECT identity FROM unnest(ARRAY[${Prisma.join(page.map(id => `workspace_archive:${kind}:${id}`))}]::text[]) AS ids(identity) ORDER BY identity COLLATE "C") ordered`);
       const locked = await tx.$queryRaw<Array<{id: string}>>(Prisma.sql`SELECT id FROM ${Prisma.raw(`"${kind}"`)}
@@ -164,22 +168,22 @@ async function checkParentFreeEntries(state: State, tx: Prisma.TransactionClient
     }
   }
   const saved = [...epochs].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([,epoch]) => epoch);
-  for (let offset = 0; offset < saved.length; offset += 100) {
-    const proof = {...state.entries[0].epochs, entries: saved.slice(offset, offset + 100)};
+  for (let offset = 0; offset < saved.length; offset += DELIVERY_BATCH_SIZE) {
+    const proof = {...state.entries[0].epochs, entries: saved.slice(offset, offset + DELIVERY_BATCH_SIZE)};
     invariant(await isArtifactPermissionEpochProofCurrent(state.workspaceId, proof, tx), 409, "SOURCE_CHANGED", "Direct read authority changed.");
   }
   for (const kind of kinds) {
     const entries = state.entries.filter(entry => entry.kind === kind);
-    for (let offset = 0; offset < entries.length; offset += 100) {
-      const page = entries.slice(offset, offset + 100), ids = page.map(entry => entry.id);
+    for (let offset = 0; offset < entries.length; offset += DELIVERY_BATCH_SIZE) {
+      const page = entries.slice(offset, offset + DELIVERY_BATCH_SIZE), ids = page.map(entry => entry.id);
       const storedRows: Row[] = await (tx[models[kind]] as any).findMany({where: {workspaceId: state.workspaceId, id: {in: ids}}});
       const rows = new Map(storedRows.map(stored => [stored.id, stored]));
       const heads = await latestPage(tx, state.workspaceId, kind, ids);
       for (const entry of page) {
         const stored = rows.get(entry.id), head = heads.get(entry.id);
-        invariant(stored && parentFree(kind, stored) && original(head ?? null, kind, stored, state.workspaceId)
-          && head!.id === entry.manifestId && head!.revision === entry.revision
-          && lineageContentFingerprint(kind, stored) === entry.fingerprint,
+        invariant(stored && parentFree(kind, stored) && head && head.id === entry.manifestId
+          && head.revision === entry.revision && head.contentHash === entry.fingerprint
+          && original(head, kind, stored, state.workspaceId),
         409, "SOURCE_CHANGED", "The original CRM body changed before delivery.");
       }
     }
@@ -226,20 +230,19 @@ export async function admitCrmDirectOriginalRows<T extends { id: string }>(sessi
     else common.push({kind: "AgentCredential", id: state.actor.credentialId!});
     const origin = getMcpOrigin();
     if (origin?.kind === "oauth") common.push({kind: "McpOAuthGrantPolicy", id: origin.id});
-    const pageEpochs = fast ? await capturePermissionEpochs(tx, state.workspaceId, [...common, ...eligible.map(stored => ({kind: typedKind, id: stored.id}))]) : undefined;
+    const pageEpochs = fast ? indexPermissionEpochs(await capturePermissionEpochs(tx, state.workspaceId,
+      [...common, ...eligible.map(stored => ({kind: typedKind, id: stored.id}))])) : undefined;
     const result: T[] = [];
     for (const candidate of eligible) {
       const stored = closure.get(`${kind}:${candidate.id}`)!;
       const manifest = heads.get(stored.id);
-      if (!original(manifest ?? null, typedKind, stored, state.workspaceId)) continue;
+      if (!manifest || !original(manifest, typedKind, stored, state.workspaceId)) continue;
       const parents = actualParents(typedKind, stored, closure);
       const identities = [...common, {kind: typedKind, id: stored.id}, ...parents];
-      const keys = new Set(identities.map(value => JSON.stringify([value.kind, value.id])));
-      const epochs = pageEpochs ? {...pageEpochs, entries: pageEpochs.entries.filter(value => keys.has(JSON.stringify([value.kind, value.id])))}
-        : await capturePermissionEpochs(tx, state.workspaceId, identities);
+      const epochs = pageEpochs ? pageEpochs(identities) : await capturePermissionEpochs(tx, state.workspaceId, identities);
       const projected = project(typedKind, stored);
-      const entry: Entry = { projected, projectionHash: JSON.stringify(projected), kind: typedKind, id: stored.id, fingerprint: lineageContentFingerprint(typedKind, stored),
-        manifestId: manifest!.id, revision: manifest!.revision, parents, epochs };
+      const entry: Entry = { projected, projectionHash: JSON.stringify(projected), kind: typedKind, id: stored.id, fingerprint: manifest.contentHash,
+        manifestId: manifest.id, revision: manifest.revision, parents, epochs };
       pageState.entries.push(entry); result.push(projected as unknown as T);
     }
     await checkCurrent(pageState, tx, true, true);
@@ -280,8 +283,8 @@ async function checkCurrent(state: State, tx: Prisma.TransactionClient, directOn
     invariant(await isArtifactPermissionEpochProofCurrent(state.workspaceId, entry.epochs, tx), 409, "SOURCE_CHANGED", "Direct read authority changed.");
     const stored = await row(tx, state.workspaceId, entry.kind, entry.id);
     const manifest = await latest(tx, state.workspaceId, entry.kind, entry.id);
-    invariant(stored && original(manifest, entry.kind, stored, state.workspaceId) && manifest!.id === entry.manifestId
-      && manifest!.revision === entry.revision && lineageContentFingerprint(entry.kind, stored) === entry.fingerprint,
+    invariant(stored && manifest && manifest.id === entry.manifestId && manifest.revision === entry.revision
+      && manifest.contentHash === entry.fingerprint && original(manifest, entry.kind, stored, state.workspaceId),
     409, "SOURCE_CHANGED", "The original CRM body changed before delivery.");
     for (const parent of entry.parents) {
       const current = await row(tx, state.workspaceId, parent.kind, parent.id);

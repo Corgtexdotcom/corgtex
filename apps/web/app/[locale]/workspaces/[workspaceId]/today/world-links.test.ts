@@ -26,7 +26,6 @@ describe("World to Today", () => {
   beforeEach(() => {
     vi.stubGlobal("React", React);
     vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
-    vi.stubEnv("CORGTEX_WORLD", "1");
     mocks.world.mockResolvedValue(true);
     mocks.focus.mockResolvedValue({ id: "viewer" });
     mocks.readDay.mockResolvedValue({ revision: "same" });
@@ -48,8 +47,6 @@ describe("World to Today", () => {
 
   it("preserves the original Today route when World is unavailable", async () => {
     mocks.world.mockResolvedValue(false);
-    expect((await open("task-225")).props).toMatchObject({ world: false });
-    vi.stubEnv("CORGTEX_WORLD", undefined);
     expect((await open("task-225")).props).toMatchObject({ world: false });
     expect(mocks.focus).not.toHaveBeenCalled();
     expect(mocks.world).toHaveBeenCalledOnce();

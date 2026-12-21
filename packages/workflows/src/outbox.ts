@@ -550,6 +550,8 @@ async function claimPendingJobs(workerId: string, batchSize: number) {
   )`;
 
   return prisma.$transaction(async (tx) => {
+    // Promote at most one release check on multi-job ordinary turns. Repeat the
+    // order after UPDATE because RETURNING does not preserve candidate order.
     const claimed = await tx.$queryRaw<ClaimedJob[]>`
       WITH eligible AS (
         SELECT job.id, job.type, job."createdAt"
@@ -566,37 +568,46 @@ async function claimPendingJobs(workerId: string, batchSize: number) {
         SELECT job.id, job.type FROM "WorkflowJob" AS job JOIN eligible USING (id)
         WHERE ${claimable}
         ORDER BY job."createdAt", job.id LIMIT 1 FOR UPDATE OF job SKIP LOCKED
+      ), diagnostic AS (
+        SELECT job.id FROM "WorkflowJob" AS job JOIN eligible USING (id, type) CROSS JOIN head
+        WHERE ${batchSize > 1} AND head.type <> 'data-source.sync'
+          AND eligible.type = ${RELEASE_DIAGNOSTIC_JOB_TYPE} AND ${claimable}
+        ORDER BY job."createdAt", job.id LIMIT 1 FOR UPDATE OF job SKIP LOCKED
       ), candidates AS (
-        SELECT job.id FROM "WorkflowJob" AS job JOIN eligible USING (id) CROSS JOIN head
+        SELECT job.id, job."createdAt", job.id = (SELECT id FROM diagnostic) AS priority
+        FROM "WorkflowJob" AS job JOIN eligible USING (id) CROSS JOIN head
         WHERE ((head.type = 'data-source.sync' AND job.id = head.id)
            OR (head.type <> 'data-source.sync' AND job.type <> 'data-source.sync'))
           AND ${claimable}
-        ORDER BY job."createdAt", job.id LIMIT ${batchSize}
+        ORDER BY priority DESC, job."createdAt", job.id LIMIT ${batchSize}
         FOR UPDATE OF job SKIP LOCKED
+      ), claimed AS (
+        UPDATE "WorkflowJob" AS job
+        SET
+          status = 'RUNNING',
+          "startedAt" = NOW(),
+          "lockedAt" = CASE WHEN job.type IN ('agent.brain-maintenance', 'agent.brain-absorb', 'agent.meeting-summary', 'meeting.insights.extract', 'agent.action-extraction', 'meeting-audio.transcribe')
+            THEN (clock_timestamp() AT TIME ZONE 'UTC') ELSE NOW()::timestamp END,
+          "lockedBy" = ${workerId},
+          "attempts" = job."attempts" + 1,
+          "error" = NULL
+        FROM candidates
+        WHERE job.id = candidates.id AND ${claimable}
+        RETURNING
+          job.id,
+          job."supportOriginUserId",
+          job."mcpOrigin",
+          job."supportGrantVersion",
+          job."workspaceId" AS "workspaceId",
+          job.type,
+          job.payload,
+          job.attempts,
+          job."lockedBy",
+          job."lockedAt",
+          job."startedAt"
       )
-      UPDATE "WorkflowJob" AS job
-      SET
-        status = 'RUNNING',
-        "startedAt" = NOW(),
-        "lockedAt" = CASE WHEN job.type IN ('agent.brain-maintenance', 'agent.brain-absorb', 'agent.meeting-summary', 'meeting.insights.extract', 'agent.action-extraction', 'meeting-audio.transcribe')
-          THEN (clock_timestamp() AT TIME ZONE 'UTC') ELSE NOW()::timestamp END,
-        "lockedBy" = ${workerId},
-        "attempts" = job."attempts" + 1,
-        "error" = NULL
-      FROM candidates
-      WHERE job.id = candidates.id AND ${claimable}
-      RETURNING
-        job.id,
-        job."supportOriginUserId",
-        job."mcpOrigin",
-        job."supportGrantVersion",
-        job."workspaceId" AS "workspaceId",
-        job.type,
-        job.payload,
-        job.attempts,
-        job."lockedBy",
-        job."lockedAt",
-        job."startedAt"
+      SELECT claimed.* FROM claimed JOIN candidates USING (id)
+      ORDER BY candidates.priority DESC, candidates."createdAt", candidates.id
     `;
     for (const job of claimed) {
       if (isMeetingTranscriptWorkerJob(job.type)) job.meetingClaim = registerClaimedMeetingTranscriptWorkflow(job);

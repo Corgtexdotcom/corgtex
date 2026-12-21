@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
 import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
-import { entryKey, home, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
+import { watchVisiblePage } from "./revalidate";
+import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
@@ -12,7 +13,7 @@ type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean };
+type Notice = { text: string; error?: boolean; stale?: boolean };
 
 export function World({ initial, api, base, focusEnabled, actionId, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
@@ -20,6 +21,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const [path, setPath] = useState<Focus[]>(actionId ? [home, { kind: "task", id: actionId }] : [home]);
   const [flat, setFlat] = useState(false);
   const [term, setTerm] = useState("");
+  const [offer, setOffer] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(mapOnly);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -38,7 +40,6 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const search = useRef<HTMLInputElement>(null);
   const me = initial.viewer.id;
   const focus = path[path.length - 1];
-  const previous = path.at(-2);
   const index = useMemo(() => makeIndex(data, opening), [data, opening]);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
   const company = place.kind === "campus" && !place.id ? companyView(index.company, focus) : null;
@@ -47,7 +48,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const current = Math.min(total - 1, page ?? place.page);
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
-  const results = q ? index.search.filter(e => [e.name, e.detail, e.kind].some(field => field.toLowerCase().includes(q))) : [];
+  const results = useMemo(() => index.find(q), [index, q]);
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
   const refresh = useCallback(async (next: Pages, part?: Part) => {
@@ -61,12 +62,13 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       if (part) query.set("part", part);
       if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
+      if (control.signal.aborted) return false;
       if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
-      const fresh: Data | { memberId: string; workspaceId: string; changes: Partial<Data> } = await response.json();
+      const fresh: Data | { memberId: string; workspaceId: string; accessRevision: string; changes: Partial<Data> } = await response.json();
       if (control.signal.aborted) return false;
       const partial = "changes" in fresh;
-      if ((partial ? fresh.memberId : fresh.viewer.id) !== me ||
+      if (fresh.accessRevision !== initial.accessRevision || (partial ? fresh.memberId : fresh.viewer.id) !== me ||
         (partial ? fresh.workspaceId : fresh.workspace.id) !== initial.workspace.id) {
         setDenied(true);
         return false;
@@ -76,18 +78,19 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       if (!partial) {
         fullRead.current = Date.now();
         setOpening(false);
+        setNotice(previous => previous?.stale ? undefined : previous);
       }
       if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
       setData(previous => ({ ...previous, ...patch }));
       setPages(next);
       return true;
     } catch {
-      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, text: "Couldn’t refresh. Your view may be out of date." });
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, text: "Couldn’t refresh. Your view may be out of date." });
       return false;
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
     }
-  }, [api, me, initial.workspace.id]);
+  }, [api, me, initial.workspace.id, initial.accessRevision]);
 
   useEffect(() => {
     if (mapOnly) void refresh(first);
@@ -101,49 +104,63 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   }, [notice]);
 
   useEffect(() => {
-    if (opening || denied || pages.before) return;
-    let stopped = false;
+    if (denied) return;
     let last = Date.now();
-    let checking = false;
-    async function check() {
-      if (document.hidden || request.current || sending.current || checking) return;
-      checking = true;
+    return watchVisiblePage(async abort => {
+      if (request.current || sending.current) return;
       try {
-        const response = await fetch(api + "?signal=1", { cache: "no-store" });
-        if (response.status === 401 || response.status === 403) { setDenied(true); return; }
+        const response = await fetch(api + "?signal=1", { cache: "no-store", signal: abort });
+        if (abort.aborted) return;
+        if ([401, 403, 404].includes(response.status)) { setDenied(true); return; }
         if (!response.ok) return;
         const signal = await response.json();
-        if (stopped || sending.current || request.current) return;
-        if (signal.memberId !== me) { setDenied(true); return; }
+        if (abort.aborted || sending.current || request.current) return;
+        if (signal.memberId !== me || signal.workspaceId !== initial.workspace.id ||
+          signal.accessRevision !== initial.accessRevision) { setDenied(true); return; }
+        if (opening) return;
         const expired = Date.now() - fullRead.current > 180000;
         const updateRoutes = place.kind !== "room" && Date.now() - lastOperations.current > 20000;
         const updateAgent = watchAgent && Date.now() - last > 5500;
-        const incoming = signal.event !== seen.current;
+        // A new chat must not replace the page of history someone is reading.
+        const incoming = !pages.before && signal.event !== seen.current;
         if (expired || incoming || updateRoutes || updateAgent) {
           last = Date.now();
           const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
             : updateRoutes ? "operations" : "agents";
-          if (await refresh(pages, part) && incoming) seen.current = signal.event;
+          if (await refresh(pages, part) && incoming && !abort.aborted) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
-      finally { checking = false; }
-    }
-    const timer = setInterval(check, focus.kind === "person" || watchAgent ? 4000 : 12000);
-    document.addEventListener("visibilitychange", check);
-    return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
-  }, [api, me, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+    }, focus.kind === "person" || watchAgent ? 4000 : 12000);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
 
-  function navigate(nextPath: Focus[]) {
+  const invalidateTask = useCallback((reason: "access" | "task") => {
+    if (reason === "access") setDenied(true);
+    else if (!request.current && !sending.current) void refresh(pages);
+  }, [pages, refresh]);
+
+  function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
     setTerm("");
+    setOffer(handoff);
     setPath(nextPath);
     setPage(undefined);
+    // Only the task has a shareable route. Keep searches, private threads
+    // and unsubmitted handoff choices out of history.
+    if (base && (focus.kind === "task" || next.kind === "task")) {
+      const url = new URL(window.location.href);
+      if (next.kind === "task") url.searchParams.set("action", next.id);
+      else url.searchParams.delete("action");
+      window.history.replaceState(window.history.state, "", url);
+    }
     if (panel.current) {
       panel.current.scrollTop = 0;
       const content = panel.current.parentElement;
-      if (content && panel.current.offsetWidth === content.clientWidth && content.getBoundingClientRect().top < 0) {
+      if (q) panel.current.focus({ preventScroll: true });
+      if (q && content && panel.current.offsetWidth === content.clientWidth) {
+        panel.current.scrollIntoView({ block: "nearest" });
+      } else if (content && panel.current.offsetWidth === content.clientWidth && content.getBoundingClientRect().top < 0) {
         content.scrollIntoView({ block: "start" });
       }
     }
@@ -187,7 +204,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
-      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true });
+      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
       setNotice({ error: true, text: "Couldn’t verify the change. Refresh before trying again." });
@@ -212,9 +229,11 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
       <label className={s.search}>
         <Search size={17} />
-        <input aria-label="Search organization" placeholder="Search company…" ref={search}
+        <input aria-label="Search organization" placeholder="Find people, work or responsibilities…" ref={search}
           value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
-            if (e.key === "Enter" && results.length === 1) go(results[0].kind, results[0].id);
+            if (e.key !== "Enter" || e.nativeEvent.isComposing || opening) return;
+            const match = keyboardMatch(results, q);
+            if (match) go(match.kind, match.id);
           }} />
         {term && <button aria-label="Clear search" onClick={() => setTerm("")}><X size={16} /></button>}
       </label>
@@ -241,14 +260,17 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         </div>
         {isList ?
           <div className={s.flat} key={place.id + q}>
+            {q && <p className={s.resultCount} role="status">{opening ? "Searching the map…" :
+              results.length ? results.length + (results.length === 1 ? " match" : " matches") :
+                "No matches here. Try a team’s purpose, a responsibility or a task title."}</p>}
             <Rows entries={q ? results : place.entries} focus={selection} go={go} size={30}
-              empty={<p>{opening ? "Waiting for the directory…" : q ? "No matches on this page." : "This space is empty."}</p>} />
+              empty={q ? null : <p>{opening ? "Waiting for the directory…" : "This space is empty."}</p>} />
           </div>
           : <View scene={company?.scene ?? sceneAt(data, place, entries)} entries={entries} lots={lotsAt(data, place)} go={go} focus={selection}
             page={current} pages={total} setPage={setPage}
             fallback={() => { setFlat(true); setNotice({ text: "3D is unavailable here. You can keep working in List." }); }} />}
       </div>
-      <aside className={s.panel} ref={panel} aria-label="Work details" aria-busy={busy || reading}>
+      <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
         {opening ? <div className={s.stack}>
           <h2>{place.name}</h2>
@@ -258,9 +280,8 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
           </>}
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
-          <Inspector api={api} taskRefresh={taskRefresh} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
-            offer={previous?.kind === "task" && data.actions.some(a => a.id === previous.id && a.canComplete && a.assigneeId !== focus.id)
-              ? previous.id : undefined}
+          <Inspector api={api} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+            offer={offer} handOver={id => navigate([...path, { kind: "person", id }], focus.id)}
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
             older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
           <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {

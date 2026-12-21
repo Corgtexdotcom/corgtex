@@ -178,6 +178,35 @@ async function assertRetirementScope(tx: Prisma.TransactionClient, identity: Ide
   return job;
 }
 
+type GraphKind = "ContextGraphObject" | "ContextGraphRelationship" | "ContextGraphEvidenceRef" | "ContextGraphProposedDiff";
+const RETIREMENT_BATCH_SIZE = 250;
+
+// Lock the same workspace rows in a stable order. Read the latest manifest in
+// a separate statement *after* acquiring the locks so a concurrent publisher's
+// commit is visible. Missing, original and UNKNOWN heads cannot be retired.
+// Candidates still need the complete ancestry proof and final revision check.
+async function* lockedDerivedRows(tx: Prisma.TransactionClient, workspaceId: string, kind: GraphKind, rows: { id: string }[]) {
+  for (let offset = 0; offset < rows.length; offset += RETIREMENT_BATCH_SIZE) {
+    const ids = rows.slice(offset, offset + RETIREMENT_BATCH_SIZE).map(row => row.id);
+    const locked = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT id FROM ${Prisma.raw(`"${kind}"`)}
+      WHERE "workspaceId" = ${workspaceId} AND id IN (${Prisma.join(ids)})
+      ORDER BY id FOR UPDATE
+    `);
+    if (!locked.length) continue;
+    const candidates = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT id FROM (
+        SELECT DISTINCT ON ("artifactId") "artifactId" AS id, origin
+        FROM "ArtifactInputLineage"
+        WHERE "workspaceId" = ${workspaceId} AND "artifactType" = ${kind}
+          AND "artifactId" IN (${Prisma.join(locked.map(row => row.id))})
+        ORDER BY "artifactId", revision DESC
+      ) heads WHERE origin = 'DERIVED' ORDER BY id
+    `);
+    yield* candidates;
+  }
+}
+
 async function retireWithReceipt(receipt: RetirementReceipt): Promise<void> {
   await prisma.$transaction(async tx => {
     const scope = receipts.get(receipt);
@@ -188,19 +217,17 @@ async function retireWithReceipt(receipt: RetirementReceipt): Promise<void> {
       invariant(current && current.sourceKind === scope.sourceKind && current.sourceId === scope.sourceId
         && current.eventId === scope.eventId, 409, "GRAPH_RETIREMENT_SCOPE_CHANGED", "Graph source event changed.");
     }
+    const page = { where: { workspaceId: scope.workspaceId }, select: { id: true }, orderBy: { id: "asc" }, take: LIMIT + 1 } as const;
     const families = [
-      { kind: "ContextGraphObject" as const, table: "ContextGraphObject", list: () => tx.contextGraphObject.findMany({ where: { workspaceId: scope.workspaceId }, select: { id: true }, take: LIMIT + 1 }) },
-      { kind: "ContextGraphRelationship" as const, table: "ContextGraphRelationship", list: () => tx.contextGraphRelationship.findMany({ where: { workspaceId: scope.workspaceId }, select: { id: true }, take: LIMIT + 1 }) },
-      { kind: "ContextGraphEvidenceRef" as const, table: "ContextGraphEvidenceRef", list: () => tx.contextGraphEvidenceRef.findMany({ where: { workspaceId: scope.workspaceId }, select: { id: true }, take: LIMIT + 1 }) },
-      { kind: "ContextGraphProposedDiff" as const, table: "ContextGraphProposedDiff", list: () => tx.contextGraphProposedDiff.findMany({ where: { workspaceId: scope.workspaceId }, select: { id: true }, take: LIMIT + 1 }) },
-    ];
+      { kind: "ContextGraphObject", list: () => tx.contextGraphObject.findMany(page) },
+      { kind: "ContextGraphRelationship", list: () => tx.contextGraphRelationship.findMany(page) },
+      { kind: "ContextGraphEvidenceRef", list: () => tx.contextGraphEvidenceRef.findMany(page) },
+      { kind: "ContextGraphProposedDiff", list: () => tx.contextGraphProposedDiff.findMany(page) },
+    ] as const;
     for (const family of families) {
       const rows = await family.list();
       invariant(rows.length <= LIMIT, 409, "SOURCE_READ_SCAN_LIMIT", "Graph retirement requires a bounded reconciliation.");
-      for (const row of rows) {
-        // Table names are fixed in the family allowlist, never caller-controlled.
-        const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM ${Prisma.raw(`"${family.table}"`)} WHERE id = ${row.id} AND "workspaceId" = ${scope.workspaceId} FOR UPDATE`);
-        if (locked.length !== 1) continue;
+      for await (const row of lockedDerivedRows(tx, scope.workspaceId, family.kind, rows)) {
         const proof = await inspectStoredArtifactInputDependencyIdentities(tx, scope.workspaceId, { kind: family.kind, id: row.id });
         if (!proof.complete || !proof.manifestIdentity || !proof.dependencies.some(input => input.kind === scope.sourceKind && input.id === scope.sourceId)) continue;
         // No current body/status/approval is read or overwritten. UNKNOWN is a denial

@@ -1,15 +1,17 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentStatus, count, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentStatus, count, dueFirst, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
+import { watchVisiblePage } from "./revalidate";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
 
 type Props = PanelProps & {
   api: string; base?: string; focusEnabled?: boolean; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
-  offer?: string; taskRefresh: number;
+  offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
+  invalidateTask: (reason: "access" | "task") => void;
 };
 type Item = Data["inbox"]["items"][number];
 
@@ -146,7 +148,7 @@ function Person(props: Props) {
   const me = focus.id === data.viewer.id;
   const name = index.people.get(focus.id);
   const roles = index.roles.get(focus.id) ?? [];
-  const work = data.actions.filter(a => a.assigneeId === focus.id).map(a => index.byKey.get("task/" + a.id + "/")!);
+  const work = data.actions.filter(a => a.assigneeId === focus.id).map(a => index.byKey.get("task/" + a.id + "/")!).sort(dueFirst);
   if (!name) return <p>Member unavailable.</p>;
   return <>
     <div className={s.stack}>
@@ -161,27 +163,47 @@ function Person(props: Props) {
   </>;
 }
 
-function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh }: Props) {
+function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask, handOver }: Props) {
   const [offer, setOffer] = useState(false);
   const task = data.actions.find(a => a.id === focus.id);
-  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null }>();
+  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null; stale?: boolean }>();
   const revision = task?.updatedAt;
+  const version = task?.version;
   const memberId = data.viewer.id;
+  const workspaceId = data.workspace.id;
+  const access = data.accessRevision;
   useEffect(() => {
     if (!revision) return;
-    const controller = new AbortController();
-    fetch(api + "?task=" + encodeURIComponent(focus.id), { cache: "no-store", signal: controller.signal })
-      .then(async response => {
+    const url = api + "?task=" + encodeURIComponent(focus.id);
+    const stale = () => {
+      setResult({ refresh: taskRefresh, revision, detail: null, stale: true });
+      invalidateTask("task");
+    };
+    const read = async (signal: AbortSignal) => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal });
+        if (signal.aborted) return;
+        if (response.status === 401) return invalidateTask("access");
+        if ([403, 404, 409].includes(response.status)) return stale();
         if (!response.ok) throw Error();
         const record: WorldTask = await response.json();
-        if (record.memberId !== memberId || record.updatedAt !== revision || record.id !== focus.id) throw Error();
-        if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: record });
-      }).catch(() => { if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null }); });
-    return () => controller.abort();
-  }, [api, memberId, focus.id, revision, taskRefresh]);
-  const detail = result?.refresh === taskRefresh && result?.revision === revision ? result?.detail : undefined;
-  const current = detail?.memberId === memberId && detail?.id === focus.id ? detail : undefined;
+        if (signal.aborted) return;
+        if (record.memberId !== memberId || record.workspaceId !== workspaceId || record.accessRevision !== access) {
+          return invalidateTask("access");
+        }
+        if (record.id !== focus.id || record.version !== version || record.updatedAt !== revision) return stale();
+        setResult({ refresh: taskRefresh, revision, detail: record });
+      } catch {
+        if (!signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null });
+      }
+    };
+    return watchVisiblePage(read, 12000, true);
+  }, [api, memberId, workspaceId, access, focus.id, revision, version, taskRefresh, invalidateTask]);
+  const latest = result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
+  const detail = latest?.detail;
+  const current = detail?.memberId === memberId && detail?.id === focus.id && detail.version === version ? detail : undefined;
   if (!task) return <p>This task is no longer open or visible.</p>;
+  if (latest?.stale) return <p role="status">This task changed. Refresh to see its current details.</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
   return <>
@@ -198,7 +220,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     </div>}
     {task.due && <p>Due {new Date(task.due).toLocaleDateString("en", { dateStyle: "medium", timeZone: "UTC" })}</p>}
     <div className={s.row}>
-      {owner && <button onClick={() => go("person", task.assigneeId!)}>{owner}</button>}
+      {owner && <button onClick={() => go("person", task.assigneeId!)}>Assigned to {owner}</button>}
       {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
     </div>
     {task.canComplete && <>
@@ -207,7 +229,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       }}><Check size={17} />Mark complete</button>
       <button onClick={() => setOffer(!offer)}><ArrowRightLeft size={15} />{offer ? "Cancel" : "Hand over"}</button>
       {offer && <label>Choose a colleague
-        <select value="" onChange={e => { if (e.target.value) go("person", e.target.value); }}>
+        <select value="" onChange={e => { if (e.target.value) handOver(e.target.value); }}>
           <option value="">Choose a colleague</option>
           {data.people.filter(p => p.id !== data.viewer.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
@@ -277,6 +299,9 @@ export function Inspector(props: Props) {
       const children = index.circles.filter(e => data.circles.some(c => c.id === e.id && c.parentId === place.id));
       const parent = index.circles.find(e => e.id === circle?.parentId);
       const work = [...(index.byCircle.get(place.id)?.values() ?? [])];
+      const tasks = work.filter(e => e.kind === "task").sort(dueFirst);
+      const colleagues = work.filter(e => e.kind !== "task");
+      const roles = index.responsibilities.get(place.id) ?? [];
       const routes = data.flows.flatMap(f => f.stages.flatMap((stage, i) => stage.circleId === place.id ?
         [{ kind: "stage", id: f.id, stage: i, name: f.title, detail: stage.name }] : []));
       return <>
@@ -284,7 +309,13 @@ export function Inspector(props: Props) {
         <h2>{place.name}</h2>
         {circle?.purpose && <p>{circle.purpose}</p>}
         {parent && <button className={s.link} onClick={() => go("circle", parent.id)}>Part of {parent.name}</button>}
-        <Rows entries={work} go={go} empty={<small>No people or shared tasks here yet.</small>} />
+        {!!tasks.length && <div className={s.divider}><h3>Open tasks · {tasks.length}</h3>
+          <Rows entries={tasks} go={go} size={3} /></div>}
+        {!!roles.length && <div className={s.divider}><h3>Roles · {roles.length}</h3>
+          <Rows entries={roles} go={go} size={4} /></div>}
+        {!!colleagues.length && <div className={s.divider}><h3>People and agents</h3>
+          <Rows entries={colleagues} go={go} size={6} /></div>}
+        {!work.length && !roles.length && <small>No people or shared tasks here yet.</small>}
         {!!routes.length && <div className={s.divider}><h3>Responsible for</h3><Rows entries={routes} go={go} /></div>}
         {!!children.length && <div className={s.divider}><h3>Circles</h3><Rows entries={children} go={go} /></div>}
         {circle && <RecordLink base={base} path={"/circles/" + encodeURIComponent(circle.id)} name="Open circle" />}
@@ -295,9 +326,14 @@ export function Inspector(props: Props) {
       if (!role) return <p>Role unavailable.</p>;
       const place = index.circles.find(c => c.id === role.circleId);
       return <><small className={s.eyebrow}>Role</small><h2>{role.name}</h2>
-        {place && <Line entry={place} go={go} />}
-        <Rows entries={index.directory.filter(e => e.kind === "person" && role.memberIds.includes(e.id))} go={go}
+        {role.purpose && <p>{role.purpose}</p>}
+        {!!role.accountabilities.length && <div className={s.block}><h3>Responsible for</h3>
+          <ul className={s.remit}>{role.accountabilities.map((item, i) => <li key={i}>{item}</li>)}</ul>
+        </div>}
+        <h3>Current role holders</h3>
+        <Rows entries={index.directory.filter(e => e.kind === "person" && role.memberIds.includes(e.id))} go={go} size={4}
           empty={<small>No visible role holders.</small>} />
+        {place && <Line entry={place} go={go} />}
         <RecordLink base={base} path={"/roles/" + encodeURIComponent(role.id)} name="Open role" /></>;
     }
     default: return <Operations {...props} />;

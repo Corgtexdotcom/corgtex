@@ -105,6 +105,9 @@ describe("world directory and assignment-backed commands", () => {
     expect(actual.people).toHaveLength(5);
     expect(actual.circles).toContainEqual({ id: child.id, name: child.name, parentId: circle.id, purpose: child.purposeMd });
     expect(actual.roles).toHaveLength(2);
+    expect(actual.roles.find(item => item.circleId === circle.id)).toMatchObject({
+      purpose: "", accountabilities: [expect.stringContaining("reversible experiment")],
+    });
     expect(actual.roles.find(item => item.circleId === circle.id)?.memberIds).toContain(owner.memberId);
     expect(actual.roles.flatMap(item => item.memberIds)).not.toContain(partner.memberId);
     expect(actual.actions).toEqual([{ id: action.id, title: action.title, status: "OPEN", due: action.dueAt!.toISOString(),

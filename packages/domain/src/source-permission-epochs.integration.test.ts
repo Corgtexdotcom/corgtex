@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
-import { artifactPermissionEpochIdentities, capturePermissionEpochs, isArtifactPermissionEpochProofCurrent,
+import { artifactPermissionEpochIdentities, capturePermissionEpochs, indexPermissionEpochs, isArtifactPermissionEpochProofCurrent,
   type PermissionEpochIdentity, type PermissionEpochProof } from "./source-permission-epochs";
 import { captureArtifactInputProof, isArtifactInputProofReadable, lineageContentFingerprint, recordArtifactInputLineage } from "./source-lineage";
 
@@ -42,6 +42,30 @@ async function waitForDatabaseLock(pid: number) {
 }
 
 describe("real SourcePermissionEpoch transition triggers", () => {
+  it("isolates exact record proofs across a large page with shared parents and overlapping IDs", async () => {
+    const { workspace, foreign, source } = await fixture();
+    const parent = { kind: "BrainSource", id: source.id };
+    const records = Array.from({ length: 120 }, (_, i) => ({ kind: i % 2 ? "Action" : "Role", id: `key,"${i}\end` }));
+    // Cross-pairs exist, but must never be admitted by the batched predicate.
+    await capture(workspace.id, records.map(({ kind, id }) => ({ kind: kind === "Action" ? "Role" : "Action", id })));
+    const page = await capture(workspace.id, [parent, ...records]);
+    expect(page.entries).toHaveLength(121);
+    expect(await isArtifactPermissionEpochProofCurrent(workspace.id, page)).toBe(true);
+    expect(await isArtifactPermissionEpochProofCurrent(foreign.id, page)).toBe(false);
+
+    const select = indexPermissionEpochs(page);
+    const first = select([parent, records[0], parent]);
+    expect(first).toEqual(await capture(workspace.id, [records[0], parent]));
+    const other = select([records[1]]);
+    expect(other).toEqual(await capture(workspace.id, [records[1]]));
+    expect(() => select([{ kind: "Unknown", id: "absent" }])).toThrow();
+
+    await prisma.brainSource.update({ where: { id: source.id }, data: { accessDomain: "FINANCE" } });
+    expect(await isArtifactPermissionEpochProofCurrent(workspace.id, page)).toBe(false);
+    expect(await isArtifactPermissionEpochProofCurrent(workspace.id, first)).toBe(false);
+    expect(await isArtifactPermissionEpochProofCurrent(workspace.id, other)).toBe(true);
+  });
+
   it("never redeems an old proof after byte-identical source domain revoke/restore", async () => {
     const f = await fixture(); const identity = { kind: "BrainSource", id: f.source.id };
     const initial = await capture(f.workspace.id, [identity]);

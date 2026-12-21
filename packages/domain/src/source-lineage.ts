@@ -6,7 +6,7 @@ import { getBrainExportWorkerPurpose, isBrainExportWorkerCurrent } from "./brain
 import { canReadInformationCategory, categoryGovernorIdentities, CATEGORY_BOUND_SOURCE_KINDS } from "./information-category-policy";
 import { financeFactValue, financeValueHash, isFinanceFactRevisionIntact } from "./finance-fact-value";
 import { getTranscriptSourceImportPurpose, getRecorderTranscriptWorkerPurpose, nativeTranscriptPrincipalUserId } from "./native-transcript-principal";
-import { collectWorkItemPermissionSnapshot, artifactPermissionEpochIdentities, assertMcpOriginForPermissionCheck, capturePermissionEpochs, isArtifactPermissionEpochProofCurrent, mergePermissionEpochProofs, parsePermissionEpochProof, withSourceCommitPermissionReadPass, withExternalProviderPermissionReadPass, withArtifactPermissionBatchRead, type PermissionEpochProof } from "./source-permission-epochs";
+import { collectWorkItemPermissionSnapshot, artifactPermissionEpochIdentities, assertMcpOriginForPermissionCheck, capturePermissionEpochs, indexPermissionEpochs, isArtifactPermissionEpochProofCurrent, mergePermissionEpochProofs, parsePermissionEpochProof, withSourceCommitPermissionReadPass, withExternalProviderPermissionReadPass, withArtifactPermissionBatchRead, type PermissionEpochProof } from "./source-permission-epochs";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertArtifactInputWriteFence } from "./artifact-input-write-fence";
@@ -399,10 +399,9 @@ export async function captureReadableWorkItemInputs(actor: AppActor, workspaceId
       heads:new Map(originals.map(row => [row.id,loaded.heads.get(row.id)!]))};
     const ambient = await captureArtifactPermissionEpochs(actor,workspaceId,[],tx);
     const identities = new Map(originals.map(row => [row.id,artifactPermissionEpochIdentities(kind,selected.rows.get(row.id)!)]));
-    const targetEpochs = await capturePermissionEpochs(tx,workspaceId,[...identities.values()].flat());
+    const selectEpochs = indexPermissionEpochs(await capturePermissionEpochs(tx, workspaceId, [...identities.values()].flat()));
     const candidates = originals.map(row => {
-      const keys = new Set(identities.get(row.id)!.map(identity => JSON.stringify([identity.kind,identity.id])));
-      const own = {...targetEpochs,entries:targetEpochs.entries.filter(entry => keys.has(JSON.stringify([entry.kind,entry.id])))};
+      const own = selectEpochs(identities.get(row.id)!);
       return {kind,id:row.id,fingerprint:lineageContentFingerprint(kind,selected.rows.get(row.id)!),
         permissionEpochs:mergePermissionEpochProofs(ambient,own)!};
     });
@@ -629,10 +628,9 @@ async function captureLocalCrmOriginalInputs(actor: AppActor, workspaceId: strin
       }
       return [record.id,own] as const;
     }));
-    const target = await capturePermissionEpochs(tx,workspaceId,[...identities.values()].flat());
+    const selectEpochs = indexPermissionEpochs(await capturePermissionEpochs(tx, workspaceId, [...identities.values()].flat()));
     const candidates: LineageRoot[] = records.map(record => {
-      const keys = new Set(identities.get(record.id)!.map(identity => JSON.stringify([identity.kind,identity.id])));
-      const own = {...target,entries:target.entries.filter(entry => keys.has(JSON.stringify([entry.kind,entry.id])))};
+      const own = selectEpochs(identities.get(record.id)!);
       return {kind,id:record.id,fingerprint:lineageContentFingerprint(kind,directory ? loaded.rows.get(deliveryInputKey({kind,id:record.id}))! : record),permissionEpochs:mergePermissionEpochProofs(ambient,own)!};
     });
     const binding: ReadHeadBinding = directory && expectedReadHeads.getStore() || {heads:new Map(),sealed:false};

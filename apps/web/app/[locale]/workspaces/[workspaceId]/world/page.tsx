@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getLocale } from "next-intl/server";
-import { AppError, readWorldMap } from "@corgtex/domain";
+import { AppError, readWorldMap, worldEnabledForWorkspace } from "@corgtex/domain";
 import { World } from "@/components/world/World";
 import { requirePageActor } from "@/lib/auth";
 
@@ -10,8 +10,8 @@ export default async function WorldPage({ params, searchParams }: {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{ action?: string }>;
 }) {
-  if (process.env.CORGTEX_WORLD !== "1") notFound();
   const { workspaceId } = await params;
+  if (!worldEnabledForWorkspace(workspaceId)) notFound();
   const actor = await requirePageActor();
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   try {

@@ -13,7 +13,10 @@ export type PanelProps = {
   busy: boolean;
   send: (command: Record<string, unknown>, success: string) => Promise<{flowId?: string; batchId?: string | null} | null>;
 };
-export type Entry = Focus & { name: string; detail: string; question?: boolean; handoff?: boolean; working?: boolean };
+export type Entry = Focus & {
+  name: string; detail: string; question?: boolean; handoff?: boolean; working?: boolean;
+  due?: string | null;
+};
 export type Scene = CompanyScene | { type: "campus"; sites: Site[] } | { type: "room"; site: Site; seats: Seat[] }
   | { type: "factory"; stages: FactoryStage[] };
 export type Location = { kind: "campus" | "room" | "factory"; id: string; name: string; entries: Entry[]; page: number };
@@ -36,6 +39,48 @@ export function entryKey(entry: Focus) {
 
 export function count(n: number, unit: string) {
   return n + " " + unit + (n === 1 ? "" : "s");
+}
+
+export function dueFirst(a: Entry, b: Entry) {
+  if (!a.due || !b.due) return Number(!!b.due) - Number(!!a.due);
+  return a.due.localeCompare(b.due);
+}
+
+function normalize(value: string) {
+  return value.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/\s+/g, " ").trim();
+}
+
+export function keyboardMatch(results: Entry[], term: string) {
+  if (results.length === 1) return results[0];
+  // Exact names sort first. Never guess between two equally named records.
+  const q = normalize(term);
+  if (results.length > 1 && normalize(results[0].name) === q && normalize(results[1].name) !== q) return results[0];
+}
+
+// Each hit must be explainable by one visible record. A role's remit is
+// not a property of every colleague or task in the same room.
+function directorySearch(entries: Entry[], descriptions: Map<string, string[]>) {
+  const rows = entries.map(entry => {
+    const name = normalize(entry.name);
+    const summary = normalize([name, entry.detail, entry.kind].join(" "));
+    const context = (descriptions.get(entryKey(entry)) ?? []).filter(Boolean).map(text => ({ text, value: normalize(text) }));
+    return { entry, name, summary, context };
+  });
+  return (query: string): Entry[] => {
+    const q = normalize(query);
+    if (!q) return [];
+    const terms = q.split(" ");
+    const exact: Entry[] = [], direct: Entry[] = [], related: Entry[] = [];
+    for (const { entry, name, summary, context } of rows) {
+      if (name === q) exact.push(entry);
+      else if (terms.every(term => summary.includes(term))) direct.push(entry);
+      else {
+        const match = context.find(line => terms.every(term => summary.includes(term) || line.value.includes(term)));
+        if (match) related.push({ ...entry, detail: match.text });
+      }
+    }
+    return [...exact, ...direct, ...related];
+  };
 }
 
 export function makeIndex(data: Data, mapOnly = false) {
@@ -70,7 +115,7 @@ export function makeIndex(data: Data, mapOnly = false) {
       detail: assigned.map(r => r.name).join(" · ") || "Member" }, assigned.map(r => r.circleId));
   }
   const tasks = data.actions.map(a => {
-    const entry = { kind: "task", id: a.id, name: a.title, detail: people.get(a.assigneeId ?? "") ?? "Shared action" };
+    const entry = { kind: "task", id: a.id, name: a.title, due: a.due, detail: people.get(a.assigneeId ?? "") ?? "Shared action" };
     locate(entry, a.circleId ? [a.circleId] : []);
     return entry;
   });
@@ -92,14 +137,27 @@ export function makeIndex(data: Data, mapOnly = false) {
   const batches: Entry[] = data.batches.map(b => ({ kind: "batch", id: b.id, name: b.label,
     detail: b.supplier + " · " + (b.status === "shipped" && services.has(b.flowId) ? "completed" : b.status), question: !!b.question }));
   const traveling = new Set(company.journeys.map(j => j.batch.id));
+  const descriptions = new Map<string, string[]>();
+  for (const c of data.circles) descriptions.set(entryKey({ kind: "circle", id: c.id }), [c.purpose]);
+  const circleNames = new Map(data.circles.map(c => [c.id, c.name]));
+  const responsibilities = new Map<string, Entry[]>();
+  const roleEntries = data.roles.map(r => {
+    const holders = [...new Set(r.memberIds)].flatMap(id => people.get(id) ?? []);
+    const summary = holders.length ? holders.slice(0, 2).join(", ") + (holders.length > 2 ? " +" + (holders.length - 2) : "")
+      : "No visible role holders";
+    const entry = { id: r.id, name: r.name, kind: "role", detail: summary };
+    if (!responsibilities.has(r.circleId)) responsibilities.set(r.circleId, []);
+    responsibilities.get(r.circleId)!.push(entry);
+    descriptions.set(entryKey(entry), [r.purpose, ...r.accountabilities]);
+    return { ...entry, detail: [circleNames.get(r.circleId), summary].filter(Boolean).join(" · ") };
+  });
   const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.journeys.map(j => ({
     ...j.entry, detail: [j.entry.detail, j.batch.delivery?.carrier].filter(Boolean).join(" · "),
-  })), ...batches.filter(b => !traveling.has(b.id)), ...data.roles.map(r => ({
-    id: r.id, name: r.name, kind: "role", detail: count(r.memberIds.length, "member"),
-  }))];
+  })), ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
   const byKey = new Map(search.map(e => [entryKey(e), e]));
-  const mine = tasks.filter((_, i) => data.actions[i].canComplete);
-  return { company, byCircle, roles, directory, locations, places, people, batches, search, byKey, mine, circles };
+  const mine = tasks.filter((_, i) => data.actions[i].canComplete).sort(dueFirst);
+  return { company, byCircle, roles, responsibilities, directory, locations, places, people, batches, search,
+    find: directorySearch(search, descriptions), byKey, mine, circles };
 }
 export type WorldIndex = ReturnType<typeof makeIndex>;
 

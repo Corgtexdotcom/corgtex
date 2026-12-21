@@ -44,13 +44,18 @@ export async function runProposalDraftingAgent(params: {
     },
     plan: ["load-context", "search-knowledge", "draft-proposal", "structure-draft", "approval-checkpoint"],
     buildContext: async (helpers, runId) => {
-      const citations = await helpers.tool("knowledge.search", { prompt: prompt }, operation => searchIndexedKnowledge(operation.modelRequest({
-        actor,
-        workspaceId: params.workspaceId,
-        agentRunId: runId,
-        query: prompt,
-        limit: 4,
-      })), { receipt: helpers.plannedInputReceipt, auditedRead: true });
+      const citations = await helpers.tool("knowledge.search", { prompt }, async operation => {
+        const results = await searchIndexedKnowledge(operation.modelRequest({
+          actor, workspaceId: params.workspaceId, agentRunId: runId, query: prompt, limit: 4,
+        }));
+        // A verified empty search in a new workspace consumed only the
+        // authored query. Observe it inside the same audited read. A missing
+        // receipt or a changed ranking input must still reject the run.
+        if (!results.length && !(await getKnowledgeSearchInputRoots(actor, params.workspaceId, results)).length) {
+          await captureArtifactInputProof(actor, params.workspaceId, input.lineageRoots);
+        }
+        return results;
+      }, { receipt: helpers.plannedInputReceipt, auditedRead: true });
       const lineageRoots: LineageRoot[] = mergeArtifactInputProofs(input.lineageRoots, await getKnowledgeSearchInputRoots(actor, params.workspaceId, citations));
 
       let meeting: {

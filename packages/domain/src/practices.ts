@@ -223,10 +223,12 @@ export async function finalizeExpiredPractices(batchSize = 25, workspaceId?: str
   return prisma.$transaction(async tx => {
     const instant = await now(tx);
     const scope = env.DEPLOYMENT_WORKSPACE_SCOPE_SLUG || null;
+    // Prisma binds a Date as timestamptz. The stored deadline is UTC in a
+    // timestamp column, so compare in UTC regardless of the worker's session.
     const rows = await tx.$queryRaw<Head[]>`
       SELECT t."workspaceId", t."caseId", t.version, t.state, t.epochs, t."endsAt"
       FROM "PracticeTurn" t JOIN "Workspace" w ON w.id = t."workspaceId"
-      WHERE t."isCurrent" AND t."endsAt" <= ${new Date(instant)}
+      WHERE t."isCurrent" AND t."endsAt" <= (${new Date(instant)}::timestamptz AT TIME ZONE 'UTC')
         AND t.state->>'phase' IN ('OPEN', 'ACTIVE', 'REVIEW')
         AND (${workspaceId ?? null}::text IS NULL OR t."workspaceId" = ${workspaceId ?? null})
         AND (${scope}::text IS NULL OR w.slug = ${scope})
