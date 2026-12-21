@@ -222,7 +222,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
-      setNotice({ error: true, text: "Couldn’t verify the change. Refresh before trying again." });
+      setNotice({ error: true, stale: true, text: "Couldn’t verify the change. Refresh before trying again." });
       return null;
     } finally {
       sending.current = false;
