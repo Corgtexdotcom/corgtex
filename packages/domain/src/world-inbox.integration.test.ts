@@ -177,9 +177,11 @@ describe("direct conversations and consensual action handoffs", () => {
   it("pins older offers without jumping over history when a conversation grows", async () => {
     const { workspaceId, owner, partner, observer, offer } = await fixture();
     const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    // Anchor the later messages to the stored offer, independent of database and host clocks.
+    const { createdAt } = await prisma.worldInboxEvent.findUniqueOrThrow({ where: { id: sent.id } });
     await prisma.worldInboxEvent.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
       workspaceId, senderId: partner.memberId, recipientId: owner.memberId, senderEpoch: 0, recipientEpoch: 0,
-      kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(Date.now() + i * 1000),
+      kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(createdAt.getTime() + (i + 1) * 1000),
     })) });
     await commandWorldInbox(observer.actor, workspaceId, {
       kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Other thread",
