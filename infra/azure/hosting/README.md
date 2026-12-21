@@ -115,8 +115,10 @@ updates with digest/readiness/public-smoke proof and the previous image retained
 
 ## Guided public site release
 
-One authorized operator can prepare, follow and verify the release. The owner
-reviews the exact plan in GitHub before the first Azure write. This path shares
+One authorized operator can prepare, follow and verify the release. For a manual
+release, the owner or authorized delegate reviews the exact plan in GitHub before
+the first Azure write. Follow [Delegated release reviews](../../../docs/deploy/fleet-release-ops.mdx#delegated-release-reviews)
+and the site checks below. This path shares
 the `fleet-release` concurrency group and leaves the fleet, monitor and app
 deployment gates unchanged. Coordinate any external writers separately.
 

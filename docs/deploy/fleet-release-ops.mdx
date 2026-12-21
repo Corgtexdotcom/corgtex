@@ -128,9 +128,35 @@ set the repository variable `AUTO_RELEASE_PAUSED` to `true`. Let active writers
 finish. Clear the variable to resume with the next eligible push. Inspect a
 failed run and reconcile any partial update before starting another release.
 
+## Delegated release reviews
+
+Follow the automatic runs first. If one target needs a manual release, continue
+only that target. A delivery agent with standing release-owner authorization
+can review and approve a routine Selfserve or public site plan in GitHub.
+A waiting job alone is no reason to ask the owner to click.
+
+1. Match the repository, protected main commit, full CI, workflow, operator,
+   run and attempt to the intended release. Confirm there is no competing
+   writer. Inspect the target's evidence and match its unexpired plan hash
+   to the waiting job. For Selfserve, follow **Before approving** below.
+   For the site, follow **Guided public site release** in the hosting guide.
+2. Verify the authorized owner's identity and eligibility on the pending
+   deployment. Approve only the matching `selfserve-release-approval` or
+   `site-release-approval` environment. Identify the review as delegated in
+   the comment and include the plan hash.
+3. Read back the reviewer, environment and decision on that run. Follow the
+   rollout through live verification and record the run, plan and outcome.
+   Review any replacement plan from scratch.
+
+Keep independent code review and protected environment rules in force.
+Delegation does not grant access, register an Ops schema or authorize a
+recovery. For a separately authorized recovery, stay within the exact
+approved action. If a rule requires personal participation or authentication
+is unavailable, bring the owner directly to the pending step.
+
 ## Release Selfserve
 
-Use **Actions → Release Selfserve → Run workflow** on protected `main` for an
+Use **Actions → Release Selfserve → Run workflow** on protected `main` for a
 manual shared-host release. Enter a public-safe reason. The default
 `preview` may publish missing GHCR images and create private inventory evidence.
 It cannot change the serving apps. Choose `release` to prepare a fresh plan and
@@ -168,8 +194,8 @@ to prepare evidence without switching traffic. A preview can publish images.
 Use a public-safe reason. The site settings and recovery process are in
 `infra/azure/hosting/README.md` under **Guided public site release**.
 
-The combined release checks both configurations first. It waits for a human
-to approve the exact Selfserve plan in GitHub. The operator follows deployment,
+The combined release checks both configurations first. It waits for the exact
+Selfserve plan review in GitHub. The operator follows deployment,
 authenticated acceptance, observation and recording. Only after a successful
 app result will it publish the site images and wait for the site's own plan
 approval. Each target has its own review, evidence and recovery procedure.
@@ -223,7 +249,7 @@ existing policies.
 
 ### Before approving
 
-The owner starts a new dispatch. CI must cover the exact main commit. A missing
+The authorized operator starts a new dispatch. CI must cover the exact main commit. A missing
 full result starts the complete suite. The workflow reads Ops authority and
 proves both image pairs in isolation across the upgrade. If schema approval is
 missing, inspect the guided startup artifacts for that run. Ops must already
