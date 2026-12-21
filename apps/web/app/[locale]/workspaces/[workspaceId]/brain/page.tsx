@@ -19,11 +19,13 @@ import { listLinkableBrainSearchMeetingRefs } from "./search-meeting-refs";
 import {
   BRAIN_ARTICLE_TYPES,
   getBrainRangeCutoff,
+  brainSourceHref,
   buildBrainIndexHref,
   buildBrainIndexState,
   canManageBrainArticle,
   getUnresolvedBrainSearchArticleRefs,
   groupBrainSearchResults,
+  isAvailableBrainSource,
   normalizeBrainIndexSearch,
   resolveBrainSearchResults,
 } from "./view-model";
@@ -95,26 +97,27 @@ export default async function BrainPage({
     searchParams: resolvedSearch,
     typeCounts: articleTypeCounts.counts,
   });
-  const [resolvedSearchArticleRefs, resolvedSearchMeetingRefs, resolvedSearchDocumentRefs] = await Promise.all([
-    listSearchResultArticleRefs({
-      workspaceId,
-      actor,
-      membership,
-      results: searchResults,
-      visibleArticleRefs: articles,
-    }),
-    listLinkableBrainSearchMeetingRefs({ actor, workspaceId, results: searchResults }),
-    listLinkableBrainSearchDocumentRefs({ actor, workspaceId, results: searchResults }),
+  // Resolve search hits and citations together. An answer can be requested without a search.
+  const sources = [...searchResults, ...(answer?.citations ?? [])];
+  const [additionalArticles, meetingRefs, documentRefs] = await Promise.all([
+    listSearchResultArticleRefs({ workspaceId, actor, membership, results: sources, visibleArticleRefs: articles }),
+    listLinkableBrainSearchMeetingRefs({ actor, workspaceId, results: sources }),
+    listLinkableBrainSearchDocumentRefs({ actor, workspaceId, results: sources }),
   ]);
-  const resolvedSearchResults = resolveBrainSearchResults(
-    searchResults,
-    [...articles, ...resolvedSearchArticleRefs],
-    resolvedSearchMeetingRefs,
-  );
+  const articleRefs = [...articles, ...additionalArticles];
+  const documentIds = new Set(documentRefs.map(document => document.id));
   const groupedSearchResults = groupBrainSearchResults(
-    resolvedSearchResults,
-    new Set(resolvedSearchDocumentRefs.map((document) => document.id)),
+    resolveBrainSearchResults(searchResults, articleRefs, meetingRefs),
+    documentIds,
   );
+  // Keep passage numbers intact, including multiple citations of one source.
+  const citations = resolveBrainSearchResults(answer?.citations ?? [], articleRefs, meetingRefs);
+  const sourcesAvailable = citations.every(citation => isAvailableBrainSource(citation, documentIds));
+  const sourceLabels = {
+    MEETING: t("searchSourceMeeting"),
+    BRAIN_ARTICLE: t("searchSourceArticle"),
+    DOCUMENT: t("searchSourceDocument"),
+  };
 
   const totalArticleLabel = boundedCountLabel({count:articleTypeCounts.counts.reduce((sum,row)=>sum+row.count,0),complete:articleTypeCounts.complete});
   const filterHref = (type: string | null) => buildBrainIndexHref({ query, question, range, type });
@@ -174,6 +177,7 @@ export default async function BrainPage({
             {range !== "30d" && <input type="hidden" name="range" value={range} />}
             <input
               name="q"
+              aria-label={t("searchBrain")}
               defaultValue={query}
               placeholder={t("searchPlaceholder")}
             />
@@ -192,11 +196,7 @@ export default async function BrainPage({
                 someSourcesUnavailable: t("searchSomeSourcesUnavailable"),
                 coverageNote: t("searchCoverageNote"),
                 unavailableSource: t("unlinkedSearchResult"),
-                sourceType: {
-                  MEETING: t("searchSourceMeeting"),
-                  BRAIN_ARTICLE: t("searchSourceArticle"),
-                  DOCUMENT: t("searchSourceDocument"),
-                },
+                sourceType: sourceLabels,
                 passagesShown: (count) => t("searchPassagesShown", { count }),
                 morePassages: (count) => t("searchMorePassages", { count }),
               }}
@@ -212,6 +212,7 @@ export default async function BrainPage({
             {range !== "30d" && <input type="hidden" name="range" value={range} />}
             <textarea
               name="question"
+              aria-label={t("askAgent")}
               defaultValue={question}
               placeholder={t("askPlaceholder")}
               rows={3}
@@ -222,17 +223,23 @@ export default async function BrainPage({
           {answer && (
             <div className="brain-answer">
               <div className="brain-answer-title">{t("agentSynthesis")}</div>
-              <p>{answer.answer}</p>
+              <p>{sourcesAvailable ? answer.answer : t("answerSourceUnavailable")}</p>
 
-              {answer.citations.length > 0 && (
+              {sourcesAvailable && citations.length > 0 && (
                 <div className="brain-answer-citations">
                   <div className="brain-citation-label">{t("sourcesUsed")}</div>
-                  {answer.citations.map((citation) => (
-                    <div key={citation.chunkId} className="brain-citation">
-                      <strong>{citation.title ?? citation.sourceId}</strong>
-                      <span>{citation.snippet.slice(0, 80)}...</span>
-                    </div>
-                  ))}
+                  {citations.map((citation, index) => {
+                    const href = brainSourceHref(workspaceId, citation);
+                    const title = citation.title?.trim() || sourceLabels[citation.sourceType];
+                    return (
+                      <div key={citation.chunkId} className="brain-citation">
+                        <strong>
+                          [{index + 1}] {href ? <a href={href}>{title}</a> : title}
+                        </strong>
+                        <span>{citation.snippet}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -1,5 +1,5 @@
 import React from "react";
-import type { BrainSearchSourceGroup as BrainSearchSourceGroupValue } from "./view-model";
+import { brainSourceHref, type BrainSearchSourceGroup as BrainSearchSourceGroupValue } from "./view-model";
 
 function excerpt(snippet: string) {
   const text = snippet.trim();
@@ -14,11 +14,7 @@ export function BrainSearchSourceGroup({ group, workspaceId, sourceTypeLabel, pa
   morePassagesLabel: string;
   unavailableLabel: string;
 }) {
-  const href = group.meetingId
-    ? `/workspaces/${workspaceId}/meetings/${group.meetingId}`
-    : group.articleSlug
-      ? `/workspaces/${workspaceId}/brain/${group.articleSlug}`
-      : null;
+  const href = brainSourceHref(workspaceId, group);
   const title = group.title || group.sourceId;
   const [lead, ...additional] = group.passages;
 

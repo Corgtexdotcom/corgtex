@@ -941,6 +941,7 @@
     "searchSourceDocument": "Document",
     "searchPassagesShown": "{count, plural, one {# passage shown} other {# passages shown}}",
     "searchMorePassages": "{count, plural, one {# additional passage} other {# additional passages}}",
+    "answerSourceUnavailable": "A source is no longer available. Ask again to check the latest information.",
     "sourcesUsed": "Sources used",
     "stats": "{articles} Articles · {meetings} Meetings",
     "synthesizeAnswer": "Synthesize Answer",

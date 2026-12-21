@@ -769,7 +769,7 @@ a.notification-title:hover,
 .brain-search-result-title, .brain-answer-title, .brain-citation strong, .brain-article-title, .brain-type-summary-head strong, .brain-raw-item strong, .brain-create-panel h2 { color: var(--text); }
 .brain-search-result-title, .brain-answer-title, .brain-article-title { font-weight: 700; }
 .brain-search-result-title { margin: 0; line-height: 1.35; overflow-wrap: anywhere; }
-.brain-search-result-title a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.brain-search-result-title a, .brain-citation a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .brain-search-source { min-width: 0; }
 .brain-search-source-head { display: grid; gap: 4px; }
 .brain-search-source .nr-excerpt { margin: 8px 0; font-size: 0.85rem; overflow-wrap: anywhere; }
@@ -778,10 +778,10 @@ a.notification-title:hover,
 .brain-search-passages li { margin-top: 8px; color: var(--text); font-size: 0.85rem; line-height: 1.45; overflow-wrap: anywhere; }
 .brain-search-empty { margin: 0; color: var(--muted); font-size: 0.9rem; }
 .brain-coverage-note { margin: 0; font-size: 0.8rem; line-height: 1.45; }
-.brain-answer { gap: 12px; border-color: var(--line); background: var(--accent-soft); padding: 16px; }
+.brain-answer { overflow-wrap: anywhere; gap: 12px; border-color: var(--line); background: var(--accent-soft); padding: 16px; }
 .brain-answer p { margin: 0; color: var(--text); font-size: 0.95rem; line-height: 1.55; }
 .brain-answer-citations { gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
-.brain-citation { display: flex; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
+.brain-citation { display: grid; gap: 4px; font-size: 0.875rem; line-height: 1.5; color: var(--text); }
 .brain-citation-label { color: var(--muted); font-size: 0.78rem; }
 .brain-directory-header { align-items: flex-end; justify-content: space-between; margin-bottom: 14px; }
 .brain-directory-header .nr-section-header { margin-bottom: 6px; }
