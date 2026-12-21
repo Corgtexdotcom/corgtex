@@ -26,12 +26,14 @@ export async function rateLimitAuth(request: NextRequest): Promise<NextResponse 
   const result = await checkRateLimit(key, RATE_LIMITS.AUTH_PER_IP);
 
   if (!result.allowed) {
+    // An unavailable shared limiter still blocks sign-in. Distinguish an
+    // infrastructure failure from genuine quota exhaustion for monitoring.
     return NextResponse.json(
-      { error: "Too many authentication attempts" },
+      { error: result.backendUnavailable ? "Authentication is temporarily unavailable" : "Too many authentication attempts" },
       {
-        status: 429,
+        status: result.backendUnavailable ? 503 : 429,
         headers: {
-          "Retry-After": String(Math.ceil((result.resetAtMs - Date.now()) / 1000)),
+          "Retry-After": String(Math.max(1, Math.ceil((result.resetAtMs - Date.now()) / 1000))),
         },
       },
     );

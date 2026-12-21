@@ -44,6 +44,7 @@ describe("redis rate limiter", () => {
 
     expect(result.allowed).toBe(false);
     expect(result.remaining).toBe(0);
+    expect(result.backendUnavailable).toBe(true);
   });
 
   it("clears Redis-backed rate limit buckets", async () => {
