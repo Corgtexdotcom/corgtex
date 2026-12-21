@@ -97,14 +97,20 @@ describe("workspace world transport", () => {
     const snapshot = await readWorld(owner.actor, workspaceId);
     const map = await readWorldMap(owner.actor, workspaceId);
     expect(map).toMatchObject({ circles: snapshot.circles, flows: snapshot.flows, batches: snapshot.batches, actions: [] });
+    const viewer = { memberId: owner.memberId, workspaceId, accessRevision: snapshot.accessRevision };
+    expect(map.accessRevision).toBe(snapshot.accessRevision);
+    expect(await worldInboxSignal(owner.actor, workspaceId)).toMatchObject(viewer);
+    expect((await worldInboxSignal(partner.actor, workspaceId)).accessRevision).not.toBe(snapshot.accessRevision);
     for (const part of ["agents", "operations"]) {
       const update = await readWorldUpdate(owner.actor, workspaceId, { part });
+      expect(update).toMatchObject(viewer);
       expect(snapshot).toMatchObject(update.changes);
       expect(update.changes).not.toHaveProperty("actions");
     }
     expect(JSON.stringify(snapshot)).not.toMatch(/Private draft|carrier reference|Inspect crate/);
     await expect(readWorldTask(owner.actor, workspaceId, personal.id)).rejects.toMatchObject({ status: 404 });
     const detail = await readWorldTask(owner.actor, workspaceId, action.id);
+    expect(detail).toMatchObject(viewer);
     expect(detail).toMatchObject({ total: 1, done: 0, next: { title: "Inspect crate" }, body: input.bodyMd });
     const step = { kind: "STEP", checklistItemId: detail.next!.id, actionId: action.id,
       expectedUpdatedAt: detail.updatedAt, expectedVersion: detail.version };

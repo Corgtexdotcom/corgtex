@@ -27,7 +27,10 @@ export function installSourcePermissionEpochFixture(db: any) {
       return [...latest.values()];
     }
     if (!sql(args).includes('FROM "SourcePermissionEpoch"')) return previousQuery?.(...args) ?? [];
-    const [workspaceId, ...bound] = values(args);
+    const [workspaceId, ...parameters] = values(args);
+    const bound = sql(args).includes("unnest(")
+      ? parameters[0].flatMap((kind: string, index: number) => [kind, parameters[1][index]])
+      : parameters;
     const rows = [];
     for (let i = 0; i < bound.length; i += 2) {
       const epoch = epochs.get(key(workspaceId, bound[i], bound[i + 1]));

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
@@ -19,6 +20,12 @@ export const worldRequest = z.strictObject({ memberId: id, command: z.looseObjec
 const completion = z.strictObject({
   kind: z.literal("COMPLETE"), actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
 });
+
+// Clients compare this value only to discard stale views. The server always
+// authorizes each read and command independently.
+function accessRevision(workspaceId: string, access: Awaited<ReturnType<typeof requireWorldAccess>>) {
+  return createHash("sha256").update(JSON.stringify([workspaceId, access])).digest("hex");
+}
 
 // The server is the only source of visible IDs. A URL may select a page or
 // narrow a thread, but cannot add a member, role or circle to this projection.
@@ -44,7 +51,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
     nextBefore: messages?.nextBefore ?? null,
     peerId: peerId ?? null,
   };
-  return { ...directory, ...agents, ...operations, inbox };
+  return { ...directory, ...agents, ...operations, inbox, accessRevision: accessRevision(workspaceId, access) };
 }
 
 export type WorldSnapshot = Awaited<ReturnType<typeof readWorld>>;
@@ -59,7 +66,7 @@ export async function readWorldMap(actor: AppActor, workspaceId: string): Promis
   invariant(directory.viewer.id === access.memberId && isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Membership changed.");
   return {
-    ...directory, ...operations, agents: [], canManageAgents: false,
+    ...directory, ...operations, agents: [], canManageAgents: false, accessRevision: accessRevision(workspaceId, access),
     inbox: { items: [], nextBefore: null, peerId: null },
   };
 }
@@ -93,7 +100,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
   const changes = await update();
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");
-  return { memberId: access.memberId, workspaceId, changes };
+  return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes };
 }
 
 export async function commandWorld(actor: AppActor, workspaceId: string, body: unknown) {
@@ -135,13 +142,14 @@ export async function commandWorld(actor: AppActor, workspaceId: string, body: u
 // Inactive tabs should not rebuild an entire organization's directory to find
 // out if a colleague has replied. No titles, message content or peer IDs here.
 export async function worldInboxSignal(actor: AppActor, workspaceId: string) {
-  const { memberId, access } = await requireWorldAccess(prisma, actor, workspaceId);
+  const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+  const { memberId, access } = viewer;
   invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const latest = access.members === "none" ? null : await prisma.worldInboxEvent.findFirst({
     where: { workspaceId, OR: [{ recipientId: memberId }, { senderId: memberId }] },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, kind: true },
   });
-  return { memberId, event: latest?.id ?? null, chat: latest?.kind === "CHAT" };
+  return { memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer), event: latest?.id ?? null, chat: latest?.kind === "CHAT" };
 }
 
 // Details stay out of the organization-wide snapshot. Recheck the action
@@ -161,11 +169,12 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   const current = await active();
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(current.version === before.version && current.updatedAt.getTime() === before.updatedAt.getTime() &&
-    access.memberId === viewer.memberId && access.practiceEpoch === viewer.practiceEpoch && access.access.actions !== "none",
+    isDeepStrictEqual(viewer, access),
   409, "SOURCE_CHANGED", "Refresh this task.");
   const pending = items.find(item => !item.completedAt);
   return {
-    memberId: viewer.memberId, id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
+    memberId: viewer.memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer),
+    id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
     body: current.bodyMd, total: items.length, done: items.filter(i => i.completedAt).length,
     next: pending ? { id: pending.id, title: pending.title } : null,
     stepsEnabled: process.env.CORGTEX_MEMBER_HOME === "1" && current.assigneeMemberId === viewer.memberId,

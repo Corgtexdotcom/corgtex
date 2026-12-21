@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
 import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
+import { watchVisiblePage } from "./revalidate";
 import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
@@ -61,12 +62,13 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       if (part) query.set("part", part);
       if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
+      if (control.signal.aborted) return false;
       if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
-      const fresh: Data | { memberId: string; workspaceId: string; changes: Partial<Data> } = await response.json();
+      const fresh: Data | { memberId: string; workspaceId: string; accessRevision: string; changes: Partial<Data> } = await response.json();
       if (control.signal.aborted) return false;
       const partial = "changes" in fresh;
-      if ((partial ? fresh.memberId : fresh.viewer.id) !== me ||
+      if (fresh.accessRevision !== initial.accessRevision || (partial ? fresh.memberId : fresh.viewer.id) !== me ||
         (partial ? fresh.workspaceId : fresh.workspace.id) !== initial.workspace.id) {
         setDenied(true);
         return false;
@@ -88,7 +90,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
     }
-  }, [api, me, initial.workspace.id]);
+  }, [api, me, initial.workspace.id, initial.accessRevision]);
 
   useEffect(() => {
     if (mapOnly) void refresh(first);
@@ -102,37 +104,39 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   }, [notice]);
 
   useEffect(() => {
-    if (opening || denied || pages.before) return;
-    let stopped = false;
+    if (denied) return;
     let last = Date.now();
-    let checking = false;
-    async function check() {
-      if (document.hidden || request.current || sending.current || checking) return;
-      checking = true;
+    return watchVisiblePage(async abort => {
+      if (request.current || sending.current) return;
       try {
-        const response = await fetch(api + "?signal=1", { cache: "no-store" });
-        if (response.status === 401 || response.status === 403) { setDenied(true); return; }
+        const response = await fetch(api + "?signal=1", { cache: "no-store", signal: abort });
+        if (abort.aborted) return;
+        if ([401, 403, 404].includes(response.status)) { setDenied(true); return; }
         if (!response.ok) return;
         const signal = await response.json();
-        if (stopped || sending.current || request.current) return;
-        if (signal.memberId !== me) { setDenied(true); return; }
+        if (abort.aborted || sending.current || request.current) return;
+        if (signal.memberId !== me || signal.workspaceId !== initial.workspace.id ||
+          signal.accessRevision !== initial.accessRevision) { setDenied(true); return; }
+        if (opening) return;
         const expired = Date.now() - fullRead.current > 180000;
         const updateRoutes = place.kind !== "room" && Date.now() - lastOperations.current > 20000;
         const updateAgent = watchAgent && Date.now() - last > 5500;
-        const incoming = signal.event !== seen.current;
+        // A new chat must not replace the page of history someone is reading.
+        const incoming = !pages.before && signal.event !== seen.current;
         if (expired || incoming || updateRoutes || updateAgent) {
           last = Date.now();
           const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
             : updateRoutes ? "operations" : "agents";
-          if (await refresh(pages, part) && incoming) seen.current = signal.event;
+          if (await refresh(pages, part) && incoming && !abort.aborted) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
-      finally { checking = false; }
-    }
-    const timer = setInterval(check, focus.kind === "person" || watchAgent ? 4000 : 12000);
-    document.addEventListener("visibilitychange", check);
-    return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
-  }, [api, me, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+    }, focus.kind === "person" || watchAgent ? 4000 : 12000);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+
+  const invalidateTask = useCallback((reason: "access" | "task") => {
+    if (reason === "access") setDenied(true);
+    else if (!request.current && !sending.current) void refresh(pages);
+  }, [pages, refresh]);
 
   function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
@@ -276,7 +280,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
           </>}
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
-          <Inspector api={api} taskRefresh={taskRefresh} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+          <Inspector api={api} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
             offer={offer} handOver={id => navigate([...path, { kind: "person", id }], focus.id)}
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
             older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />

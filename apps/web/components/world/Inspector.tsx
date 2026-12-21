@@ -4,12 +4,14 @@ import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, Cir
 import { agentStatus, count, dueFirst, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
+import { watchVisiblePage } from "./revalidate";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
 
 type Props = PanelProps & {
   api: string; base?: string; focusEnabled?: boolean; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
+  invalidateTask: (reason: "access" | "task") => void;
 };
 type Item = Data["inbox"]["items"][number];
 
@@ -161,27 +163,47 @@ function Person(props: Props) {
   </>;
 }
 
-function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, handOver }: Props) {
+function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask, handOver }: Props) {
   const [offer, setOffer] = useState(false);
   const task = data.actions.find(a => a.id === focus.id);
-  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null }>();
+  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null; stale?: boolean }>();
   const revision = task?.updatedAt;
+  const version = task?.version;
   const memberId = data.viewer.id;
+  const workspaceId = data.workspace.id;
+  const access = data.accessRevision;
   useEffect(() => {
     if (!revision) return;
-    const controller = new AbortController();
-    fetch(api + "?task=" + encodeURIComponent(focus.id), { cache: "no-store", signal: controller.signal })
-      .then(async response => {
+    const url = api + "?task=" + encodeURIComponent(focus.id);
+    const stale = () => {
+      setResult({ refresh: taskRefresh, revision, detail: null, stale: true });
+      invalidateTask("task");
+    };
+    const read = async (signal: AbortSignal) => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal });
+        if (signal.aborted) return;
+        if (response.status === 401) return invalidateTask("access");
+        if ([403, 404, 409].includes(response.status)) return stale();
         if (!response.ok) throw Error();
         const record: WorldTask = await response.json();
-        if (record.memberId !== memberId || record.updatedAt !== revision || record.id !== focus.id) throw Error();
-        if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: record });
-      }).catch(() => { if (!controller.signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null }); });
-    return () => controller.abort();
-  }, [api, memberId, focus.id, revision, taskRefresh]);
-  const detail = result?.refresh === taskRefresh && result?.revision === revision ? result?.detail : undefined;
-  const current = detail?.memberId === memberId && detail?.id === focus.id ? detail : undefined;
+        if (signal.aborted) return;
+        if (record.memberId !== memberId || record.workspaceId !== workspaceId || record.accessRevision !== access) {
+          return invalidateTask("access");
+        }
+        if (record.id !== focus.id || record.version !== version || record.updatedAt !== revision) return stale();
+        setResult({ refresh: taskRefresh, revision, detail: record });
+      } catch {
+        if (!signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null });
+      }
+    };
+    return watchVisiblePage(read, 12000, true);
+  }, [api, memberId, workspaceId, access, focus.id, revision, version, taskRefresh, invalidateTask]);
+  const latest = result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
+  const detail = latest?.detail;
+  const current = detail?.memberId === memberId && detail?.id === focus.id && detail.version === version ? detail : undefined;
   if (!task) return <p>This task is no longer open or visible.</p>;
+  if (latest?.stale) return <p role="status">This task changed. Refresh to see its current details.</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
   return <>

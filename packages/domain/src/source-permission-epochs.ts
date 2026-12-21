@@ -291,6 +291,29 @@ export function artifactPermissionEpochIdentities(kind: string, row: Record<stri
   return identities;
 }
 
+// Small lookups favor VALUES. For a full page, bind two parallel arrays so
+// SQL size and parameter count stay constant. unnest preserves exact pairs.
+function epochPairs(identities: readonly PermissionEpochIdentity[]) {
+  if (identities.length < 100) {
+    return Prisma.sql`VALUES ${Prisma.join(identities.map(({ kind, id }) => Prisma.sql`(${kind}, ${id})`))}`;
+  }
+  return Prisma.sql`SELECT * FROM unnest(${identities.map(row => row.kind)}::text[], ${identities.map(row => row.id)}::text[])`;
+}
+
+// Build one index for this page only. A record receives its own canonical,
+// deduplicated subset, including shared parents, never the entire page proof.
+export function indexPermissionEpochs(proof: PermissionEpochProof) {
+  const entries = new Map(proof.entries.map(entry => [epochKey(entry), entry]));
+  return (identities: readonly PermissionEpochIdentity[]): PermissionEpochProof => {
+    const keys = [...new Set(identities.map(epochKey))].sort();
+    return { ...proof, entries: keys.map(key => {
+      const entry = entries.get(key);
+      invariant(entry, 409, "PERMISSION_CHANGED", "A source permission epoch is unavailable.");
+      return entry;
+    }) };
+  };
+}
+
 export async function capturePermissionEpochs(tx: Prisma.TransactionClient, workspaceId: string,
   identities: readonly PermissionEpochIdentity[]): Promise<PermissionEpochProof> {
   assertSourceCommitTransactionCompatible(tx);
@@ -305,11 +328,10 @@ export async function capturePermissionEpochs(tx: Prisma.TransactionClient, work
   if (!snapshot && insert.length) await tx.$executeRaw(Prisma.sql`INSERT INTO "SourcePermissionEpoch" ("id", "workspaceId", "sourceKind", "sourceId", "epoch")
     VALUES ${Prisma.join(insert.map((identity) => Prisma.sql`(${randomUUID()}, ${workspaceId}, ${identity.kind}, ${identity.id}, 0)`))}
     ON CONFLICT ("workspaceId", "sourceKind", "sourceId") DO NOTHING`);
-  // VALUES keeps large exact-pair lookups as a relation rather than an OR
-  // per identity. Preserve the canonical row lock order for every writer.
+  // Both query forms lock the same exact pairs in canonical order.
   const rows = await tx.$queryRaw<Array<{ sourceKind: string; sourceId: string; epoch: bigint }>>(Prisma.sql`
     SELECT "sourceKind", "sourceId", "epoch" FROM "SourcePermissionEpoch" WHERE "workspaceId" = ${workspaceId}
-    AND ("sourceKind", "sourceId") IN (VALUES ${Prisma.join(sorted.map((identity) => Prisma.sql`(${identity.kind}, ${identity.id})`))})
+    AND ("sourceKind", "sourceId") IN (${epochPairs(sorted)})
     ORDER BY "sourceKind" COLLATE "C", "sourceId" COLLATE "C" ${planned || snapshot ? Prisma.empty : Prisma.raw("FOR SHARE")}`);
   const epochs = new Map(rows.map((row) => [JSON.stringify([row.sourceKind, row.sourceId]), row.epoch.toString()]));
   if (snapshot && rows.length !== sorted.length) throw new MissingCollectionEpochs(workspaceId,sorted.filter(identity => !epochs.has(epochKey(identity))));
@@ -372,7 +394,7 @@ export async function isArtifactPermissionEpochProofCurrent(workspaceId: string,
   const nativePass = nativePermissionReadPass.getStore();
   if (nativePass) return readNativePermissionProof(nativePass, db, workspaceId, proof);
   const query = Prisma.sql`SELECT "sourceKind", "sourceId", "epoch" FROM "SourcePermissionEpoch" WHERE "workspaceId" = ${workspaceId}
-    AND ("sourceKind", "sourceId") IN (VALUES ${Prisma.join(proof.entries.map((entry) => Prisma.sql`(${entry.kind}, ${entry.id})`))})
+    AND ("sourceKind", "sourceId") IN (${epochPairs(proof.entries)})
     ORDER BY "sourceKind" COLLATE "C", "sourceId" COLLATE "C"`;
   const rows = await db.$queryRaw<Array<{ sourceKind: string; sourceId: string; epoch: bigint }>>(
     db === prisma || planned || isWorkItemPermissionSnapshot(db,workspaceId) ? query : Prisma.sql`${query} FOR SHARE`);

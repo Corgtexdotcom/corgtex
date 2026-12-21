@@ -9,7 +9,7 @@ function organization(): Data {
     id: "c" + i, name: "Group " + i, parentId: i ? "c0" : null, purpose: "",
   }));
   return {
-    workspace: { id: "w", name: "Team" }, viewer: { ...people[0], admin: true }, people, circles,
+    accessRevision: "test", workspace: { id: "w", name: "Team" }, viewer: { ...people[0], admin: true }, people, circles,
     roles: circles.map((c, i) => ({ id: "r" + i, circleId: c.id, name: "Role " + i, purpose: "", accountabilities: [],
       memberIds: people.slice(i * 50, (i + 1) * 50).map(p => p.id) })),
     actions: people.map((p, i) => ({ id: "a" + i, title: "Task " + i, circleId: "c" + Math.floor(i / 50),
