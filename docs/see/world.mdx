@@ -1,0 +1,81 @@
+---
+title: "World"
+description: "Explore your organization as a 3D company map or a list: find responsibilities, hand over tasks, review agent drafts and track production flows."
+---
+
+World shows the records of one workspace as a navigable company map. Circles appear as office buildings, production flows as factories, and deliveries as trucks on the roads between them. The same records are available in a keyboard-friendly list.
+
+<Info>
+  World is opt-in. It stays hidden until an operator turns it on for the deployment or for a single workspace.
+</Info>
+
+## Turn on World
+
+Set the `CORGTEX_WORLD` environment variable on the web runtime:
+
+| Value | Effect |
+| --- | --- |
+| `1` | Turns on World for every workspace in the deployment. |
+| `workspace:<workspaceId>` | Turns on World for one workspace only, for example a pilot. |
+
+Any other value, or no value, keeps World off. When it is off, the `/world` page returns a 404.
+
+## Who can open World
+
+When World is on, members see **World** in the workspace navigation. You need all of the following:
+
+- An active, direct member session. Support accounts, global operators and MCP connections cannot open World.
+- Access to the Actions module.
+
+World only shows records you can already read. Members, circles and roles each follow your existing module access, and nothing is shown for a record you cannot see.
+
+## Move around the map
+
+Use the **3D** and **List** switch to change views. Both views open the same records. If the 3D view cannot load, World falls back to the list.
+
+In the 3D view, drag to turn, scroll or pinch to zoom, and shift-drag to pan. The camera buttons rotate, zoom and **Fit view**.
+
+- Open a building to see the people, agents and tasks in that circle. Desks show role assignments. Office seats do not show attendance.
+- A question mark marks a decision that needs review. A handoff icon marks a task that is being handed over.
+- **My work** lists the open shared tasks assigned to you.
+
+## Find responsibilities
+
+Use the search box (**Find people, work or responsibilities…**) to search the map. You can search by a team's purpose, a responsibility or a task title.
+
+Open a role to see its purpose, its accountabilities under **Responsible for**, and its **Current role holders**. Open a colleague to see their roles and open tasks.
+
+From a task you can **Finish step**, **Mark complete** or **Open full task**. When the member home is enabled, **Work through in Focus** opens the task in Focus.
+
+## Hand over a task
+
+Handoffs move a task you own to a colleague through a private conversation.
+
+1. Open the task and select **Hand over**.
+2. Choose a colleague and add a handoff note.
+3. Select **Offer task**.
+
+You stay responsible until they accept. The colleague can **Accept task** or **Decline**. You can **Withdraw offer** while it is open. You can only have one open offer for a task with the same colleague.
+
+If the task changes after you offer it, the offer no longer applies and you need to send a new one. When either participant leaves the workspace or rejoins it, their open conversations and handoffs disappear from World. An open conversation then shows **This conversation is no longer available.**
+
+Use **Messages** to see your conversations and start a new one with a colleague.
+
+## Review agent work
+
+When [agent governance](/see/agents) is enabled and you have access to it, agents appear in the buildings of the circles they work for.
+
+- Agents with a question for you appear under **Needs your attention**. Select **Review draft**, read the draft and its context, then **Send feedback**.
+- **Request a proposal draft** queues an agent run for review. Nothing is approved or published.
+
+Reviewing agent drafts requires access to proposals and the Admin or Facilitator role.
+
+## Production flows and deliveries
+
+Factories on the company map represent production flows. Each flow is a route of stages, and batches move through it.
+
+- Workspace admins create flows with **New flow** and assign each stage to a circle or role. Unassigned stages are run by workspace admins.
+- Only the current stage owner can act on a batch at that stage, for example to move, hold, reject or complete it.
+- Batches arrive as incoming deliveries from a supplier or source, or are received directly at the first stage. Outbound deliveries go to a customer or site.
+
+Trucks on the map show deliveries in transit. Their positions are estimates based on departure time and ETA. Select a delivery to trace its route, change its ETA, or confirm receipt or delivery when it arrives. The map shows up to five trucks at a time, including the selected delivery.
