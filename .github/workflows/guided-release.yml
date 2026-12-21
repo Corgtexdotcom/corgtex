@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Preview publishes and proves images but never updates the serving apps
+        description: Preview publishes images. Reconcile only verifies the retained release from run 50693739502.
         required: true
         type: choice
-        options: [preview, release]
+        options: [preview, release, reconcile]
         default: preview
       credential_source:
         description: Build and validation credentials. Fleet requires separate reviewer approval.
@@ -53,7 +53,7 @@ env:
 
 jobs:
   source:
-    if: github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main'
+    if: inputs.operation != 'reconcile' && github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main'
     name: Check release owner, main history and exact CI evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -280,7 +280,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: *evidence
     timeout-minutes: 5
-    steps:
+    steps: &approval-steps
       - uses: actions/checkout@v5
         with: *checkout
       - uses: actions/setup-node@v5
@@ -358,13 +358,13 @@ jobs:
     needs: [execute, images]
     if: "!cancelled() && needs.execute.result == 'success' && needs.images.result == 'success'"
     uses: ./.github/workflows/production-validation.yml
-    permissions:
+    permissions: &validation-permissions
       contents: read
       actions: read
       packages: read
       pull-requests: read
       id-token: write
-    secrets:
+    secrets: &validation-secrets
       SELFSERVE_VALIDATION_EMAIL: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
       SELFSERVE_VALIDATION_PASSWORD: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
       SELFSERVE_SCHEMA_AUDITOR_URL: ${{ secrets.SELFSERVE_SCHEMA_AUDITOR_URL }}
@@ -418,7 +418,7 @@ jobs:
   result:
     name: Confirm the release outcome
     needs: [preview, execute, validation, record]
-    if: "!cancelled()"
+    if: "!cancelled() && inputs.operation != 'reconcile'"
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -455,3 +455,156 @@ jobs:
             echo "Release unverified. Inspect both roles and the retained lease before retrying. Keep the incident open." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+  # A separate, closed path for the retained diagnostic timeout. Never publish
+  # an image or hold a five-minute Ops claim across validation or human review.
+  reconcile-plan:
+    name: Verify the original Selfserve attempt and late worker receipt
+    if: >-
+      inputs.operation == 'reconcile' && inputs.credential_source == 'dedicated' && inputs.record_acceptance &&
+      github.repository == 'Corgtexdotcom/corgtex' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+    environment: managed-azure-release-production
+    permissions: *managed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.verify.outputs.plan }}
+      serving_sha: ${{ steps.verify.outputs.serving_sha }}
+      web_digest: ${{ steps.verify.outputs.web_digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - *azure
+      - id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+        run: node scripts/release/reconcile-selfserve.mjs plan
+
+  reconcile-check:
+    name: Verify the retained acceptance baseline
+    needs: reconcile-plan
+    environment: selfserve-release-record
+    permissions: *evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - env:
+          OPERATION: ${{ inputs.operation }}
+          CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
+        run: node scripts/release/accepted-selfserve.mjs check
+
+  reconcile-validation:
+    needs: [reconcile-plan, reconcile-check]
+    uses: ./.github/workflows/production-validation.yml
+    permissions: *validation-permissions
+    secrets: *validation-secrets
+    with:
+      use_fleet_credentials: false
+      validation_target: selfserve-validation
+      expected_git_sha: ${{ needs.reconcile-plan.outputs.serving_sha }}
+      web_digest: ${{ needs.reconcile-plan.outputs.web_digest }}
+      client_readiness_routes: leads
+
+  reconcile-approve:
+    name: Approve retaining Selfserve ${{ needs.reconcile-plan.outputs.serving_sha }} under plan ${{ needs.reconcile-plan.outputs.plan }}
+    needs: [reconcile-plan, reconcile-validation]
+    if: >-
+      needs.reconcile-plan.outputs.plan != '' && needs.reconcile-validation.result == 'success' &&
+      needs.reconcile-validation.outputs.expected_git_sha == needs.reconcile-plan.outputs.serving_sha &&
+      needs.reconcile-validation.outputs.smoke_proof == 'true' && needs.reconcile-validation.outputs.focus_passed == 'true' &&
+      needs.reconcile-validation.outputs.observed == 'true'
+    environment: selfserve-release-approval
+    permissions: *evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps: *approval-steps
+
+  reconcile:
+    name: Recheck forward authority, observe both roles and finalize the retained attempt
+    needs: [reconcile-plan, reconcile-validation, reconcile-approve]
+    environment: managed-azure-release-production
+    permissions: *managed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      plan: ${{ steps.verify.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - *azure
+      - id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CONTROL_PLANE_URL: ${{ vars.CONTROL_PLANE_URL }}
+          CONTROL_PLANE_AGENT_API_KEY: ${{ secrets.CONTROL_PLANE_AGENT_API_KEY }}
+          APPROVED_PLAN: ${{ needs.reconcile-plan.outputs.plan }}
+          VALIDATION: ${{ needs.reconcile-validation.result }}
+          VERIFIED_SHA: ${{ needs.reconcile-validation.outputs.expected_git_sha }}
+          SMOKE: ${{ needs.reconcile-validation.outputs.smoke_proof }}
+          FOCUS: ${{ needs.reconcile-validation.outputs.focus_passed }}
+          OBSERVED: ${{ needs.reconcile-validation.outputs.observed }}
+        run: node scripts/release/reconcile-selfserve.mjs execute
+
+  reconcile-record:
+    name: Record the verified serving build after Ops confirms success
+    needs: [reconcile-plan, reconcile-approve, reconcile-validation, reconcile]
+    environment: selfserve-release-record
+    permissions: *evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: *checkout
+      - uses: actions/setup-node@v5
+        with: *node
+      - env:
+          OPERATION: ${{ inputs.operation }}
+          CREDENTIAL_SOURCE: ${{ inputs.credential_source }}
+          RECORD_ACCEPTANCE: ${{ inputs.record_acceptance }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RECORD_TOKEN: ${{ secrets.SELFSERVE_RECORD_TOKEN }}
+          APPROVAL: ${{ needs.reconcile-approve.result }}
+          APPROVED_PLAN: ${{ needs.reconcile-plan.outputs.plan }}
+          EXECUTED_PLAN: ${{ needs.reconcile.outputs.plan }}
+          EXECUTE: ${{ needs.reconcile.result }}
+          VALIDATION: ${{ needs.reconcile-validation.result }}
+          VERIFIED_SHA: ${{ needs.reconcile-validation.outputs.expected_git_sha }}
+          SMOKE: ${{ needs.reconcile-validation.outputs.smoke_proof }}
+          FOCUS: ${{ needs.reconcile-validation.outputs.focus_passed }}
+          OBSERVED: ${{ needs.reconcile-validation.outputs.observed }}
+        run: node scripts/release/accepted-selfserve.mjs record
+
+  reconcile-result:
+    name: Confirm the protected recovery outcome
+    if: "!cancelled() && inputs.operation == 'reconcile'"
+    needs: [reconcile, reconcile-record]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          EXECUTE: ${{ needs.reconcile.result }}
+          RECORDED: ${{ needs.reconcile-record.result }}
+        run: |
+          if [[ "$EXECUTE" != success ]]; then
+            echo "Unconfirmed recovery. Inspect the retained attempt and Ops before any further action. Do not replay." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          elif [[ "$RECORDED" != success ]]; then
+            echo "Ops finalized successfully. Verify both acceptance variables independently. Do not reclaim the lease." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Original Selfserve release reconciled. Both acceptance variables verified." >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { describe, expect, it, vi } from "vitest";
+import { retained } from "./retained-selfserve.mjs";
 import { recordSelfserve } from "./accepted-selfserve.mjs";
 import { SELFSERVE_RELEASE_HOST_ID } from "./managed-azure-selfserve-profile.mjs";
 
@@ -24,8 +25,8 @@ const env = {
 const baseline = { [accepted]: env.BASELINE, [web]: prefix + env.BASELINE_DIGEST };
 const updated = { [accepted]: candidate, [web]: prefix + env.WEB_DIGEST };
 
-function fixture(intercept = () => null) {
-  const variables = { ...baseline };
+function fixture(intercept = () => null, initial = baseline, expected = updated) {
+  const variables = { ...initial };
   const health = vi.fn(async () => ({ ok: true }));
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -39,8 +40,8 @@ function fixture(intercept = () => null) {
     if (response) return response;
     if (options.method === "GET") return Response.json({ name, value: variables[name] });
     expect(options.method).toBe("PATCH");
-    expect(JSON.parse(options.body)).toEqual({ name, value: updated[name] });
-    variables[name] = updated[name];
+    expect(JSON.parse(options.body)).toEqual({ name, value: expected[name] });
+    variables[name] = expected[name];
     return new Response(null, { status: 204 });
   };
   const run = (mode, changes) => recordSelfserve(mode, { ...env, ...changes }, { fetchImpl, health });
@@ -49,6 +50,25 @@ function fixture(intercept = () => null) {
 
 describe("Selfserve acceptance pair", () => {
   const readPair = [["GET", accepted], ["GET", web]];
+
+  it("records the reviewed running build independently of the newer verifier and refuses missing approval or a substituted SHA", async () => {
+    const before = { [accepted]: retained.baseline, [web]: prefix + retained.baselineWeb };
+    const after = { [accepted]: retained.sha, [web]: prefix + retained.web };
+    const { run, health, variables, calls } = fixture(undefined, before, after);
+    const settings = { OPERATION: "reconcile", AUTO_OPERATION: "reconcile", AUTO_RECORD_ACCEPTANCE: "true",
+      AUTO_CREDENTIAL_SOURCE: "dedicated", VERIFIED_SHA: retained.sha };
+    for (const invalid of [{ VERIFIED_SHA: candidate }, { APPROVAL: "skipped" }, { AUTO_OPERATION: "release" },
+      { FOCUS: "false" }, { EXECUTED_PLAN: "" }]) {
+      await expect(run("record", { ...settings, ...invalid })).rejects.toThrow(/ACCEPTANCE_RECORD/);
+    }
+    expect(calls).toEqual([]);
+    await run("check", settings);
+    expect(calls).toEqual(readPair);
+    await run("record", settings);
+    expect(health).toHaveBeenCalledExactlyOnceWith({ acceptedSha: retained.sha });
+    expect(variables).toEqual(after);
+    expect(calls).toEqual([...readPair, ...readPair, ["PATCH", web], ...readPair, ["PATCH", accepted], ...readPair]);
+  });
 
   it("checks both existing pins before approval without health calls or writes", async () => {
     const { run, health, calls } = fixture();
@@ -147,12 +167,18 @@ describe("guided acceptance workflow", () => {
   const { jobs } = workflow;
   const check = jobs["record-check"];
 
-  it("opts in explicitly and isolates the token to the two record steps", () => {
+  it("opts in explicitly and isolates the token to baseline and acceptance steps in each path", () => {
     expect(workflow.on.workflow_dispatch.inputs.record_acceptance).toMatchObject({ type: "boolean", default: false });
     expect(check.if).toContain("inputs.record_acceptance");
     expect(jobs.preview.needs).toContain("record-check");
     expect(jobs.preview.if).toContain("!inputs.record_acceptance || needs.record-check.result == 'success'");
-    expect(JSON.stringify(workflow).match(/secrets\.SELFSERVE_RECORD_TOKEN/g)).toHaveLength(2);
+    expect(JSON.stringify(workflow).match(/secrets\.SELFSERVE_RECORD_TOKEN/g)).toHaveLength(4);
+    for (const mode of ["check", "record"]) {
+      const job = jobs["reconcile-" + mode];
+      expect(job.environment).toBe("selfserve-release-record");
+      expect(job.steps.at(-1)).toMatchObject({ run: "node scripts/release/accepted-selfserve.mjs " + mode,
+        env: { RECORD_TOKEN: "${{ secrets.SELFSERVE_RECORD_TOKEN }}", OPERATION: "${{ inputs.operation }}" } });
+    }
     for (const [job, mode] of [[check, "check"], [jobs.record, "record"]]) {
       expect(job.environment).toBe("selfserve-release-record");
       expect(job.steps.at(-1)).toMatchObject({
