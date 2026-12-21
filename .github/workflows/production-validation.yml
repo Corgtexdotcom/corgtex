@@ -25,6 +25,10 @@ on:
         description: Exact GHCR web digest proven for this release
         type: string
         required: true
+      reconcile_plan:
+        description: Reviewed retained attempt plan from the protected guided workflow
+        type: string
+        required: false
       client_readiness_routes:
         type: string
         required: false
@@ -253,6 +257,8 @@ jobs:
         id: focus
         if: github.workflow_ref == 'Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main' && !inputs.use_fleet_credentials
         env:
+          SELFSERVE_RECONCILE_PLAN: ${{ inputs.reconcile_plan }}
+          SELFSERVE_RECONCILE_WEB_DIGEST: ${{ inputs.web_digest }}
           SELFSERVE_VALIDATION_EXPECTED_SHA: ${{ needs.validation-context.outputs.expected_git_sha }}
           SELFSERVE_VALIDATION_EMAIL: ${{ secrets.SELFSERVE_VALIDATION_EMAIL }}
           SELFSERVE_VALIDATION_PASSWORD: ${{ secrets.SELFSERVE_VALIDATION_PASSWORD }}
