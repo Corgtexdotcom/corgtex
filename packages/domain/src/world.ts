@@ -6,7 +6,7 @@ import { completeFocusStep } from "./action-focus";
 import { getAction, listActionChecklistItems } from "./actions";
 import { invariant } from "./errors";
 import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
-import { commandWorldInbox, readWorldInbox } from "./world-inbox";
+import { commandWorldInbox, readInboxSignal, readWorldInbox } from "./world-inbox";
 import { worldBatchId } from "./world-flow";
 import { commandWorldOperations, readWorldOperations } from "./world-operations";
 import { commandWorldAgent, readWorldAgents, worldAgentCommand } from "./world-agents";
@@ -141,15 +141,13 @@ export async function commandWorld(actor: AppActor, workspaceId: string, body: u
 
 // Inactive tabs should not rebuild an entire organization's directory to find
 // out if a colleague has replied. No titles, message content or peer IDs here.
-export async function worldInboxSignal(actor: AppActor, workspaceId: string) {
+export async function worldInboxSignal(actor: AppActor, workspaceId: string, watch?: string) {
   const viewer = await requireWorldAccess(prisma, actor, workspaceId);
   const { memberId, access } = viewer;
   invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
-  const latest = access.members === "none" ? null : await prisma.worldInboxEvent.findFirst({
-    where: { workspaceId, OR: [{ recipientId: memberId }, { senderId: memberId }] },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, kind: true },
-  });
-  return { memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer), event: latest?.id ?? null, chat: latest?.kind === "CHAT" };
+  const signal = access.members === "none" ? { event: null, chat: false, watchExpired: false }
+    : await readInboxSignal(workspaceId, memberId, watch);
+  return { memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer), ...signal };
 }
 
 // Details stay out of the organization-wide snapshot. Recheck the action

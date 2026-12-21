@@ -176,14 +176,33 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
 const pageSize = 100;
 type Row = WorldInboxEvent & { closing: string | null };
 
+// Signal and timeline must agree when either participant leaves or rejoins.
+const currentParticipants = Prisma.sql`
+  FROM "WorldInboxEvent" e
+  JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
+  JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
+
+// A newer message in another thread can mask the disappearance of the open
+// conversation. Check one already-displayed event by primary key in the same
+// snapshot, without reading message bodies or scanning the member directory.
+export async function readInboxSignal(workspaceId: string, viewerId: string, watch?: string) {
+  invariant(watch === undefined || uuid.safeParse(watch).success, 400, "INVALID_INPUT", "Invalid conversation event.");
+  const [latest] = await prisma.$queryRaw<{ id: string; kind: string; watchActive: boolean }[]>`
+    WITH visible AS NOT MATERIALIZED (
+      SELECT e.id, e.kind, e."createdAt" ${currentParticipants}
+      WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${viewerId} OR e."recipientId" = ${viewerId})
+    )
+    SELECT id, kind, ${watch ? Prisma.sql`EXISTS (SELECT 1 FROM visible WHERE id = ${watch})` : Prisma.sql`false`} AS "watchActive"
+    FROM visible ORDER BY "createdAt" DESC, id DESC LIMIT 1`;
+  return { event: latest?.id ?? null, chat: latest?.kind === "CHAT", watchExpired: !!watch && !latest?.watchActive };
+}
+
 // Keep unresolved handoffs discoverable even in a busy conversation. The history
 // cursor refers only to the regular page, so pinned offers cannot skip messages.
 async function timeline(db: Tx, workspaceId: string, viewerId: string, options: z.infer<typeof optionsSchema>, pinned: boolean) {
   const { peerId, before } = options;
   return db.$queryRaw<Row[]>`
-    SELECT e.*, c.kind AS closing FROM "WorldInboxEvent" e
-    JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
-    JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"
+    SELECT e.*, c.kind AS closing ${currentParticipants}
     LEFT JOIN "WorldInboxEvent" c ON c."workspaceId" = e."workspaceId" AND c."offerId" = e.id
     ${pinned ? Prisma.sql`JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId"
       AND a.version = e."actionVersion" AND a."updatedAt" = e."actionUpdatedAt" AND a."assigneeMemberId" = e."senderId"
