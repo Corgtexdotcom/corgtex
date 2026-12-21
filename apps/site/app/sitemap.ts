@@ -22,7 +22,7 @@ const routes: { path: string; changeFrequency: MetadataRoute.Sitemap[number]["ch
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  return routes.flatMap((route) => {
+  const localizedRoutes = routes.flatMap((route) => {
     const alternates = pathAlternates(route.path);
     const languages = {
       en: absoluteSiteUrl(alternates.en),
@@ -47,4 +47,14 @@ export default function sitemap(): MetadataRoute.Sitemap {
       },
     ];
   });
+
+  return [
+    ...localizedRoutes,
+    {
+      url: absoluteSiteUrl("/game"),
+      lastModified: new Date(),
+      changeFrequency: "monthly",
+      priority: 0.8,
+    },
+  ];
 }

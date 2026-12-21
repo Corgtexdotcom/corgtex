@@ -15,7 +15,8 @@
     "startTrial": "Empezar prueba",
     "briefing": "Agendar una sesión",
     "toggle": "Abrir menú",
-    "language": "Idioma"
+    "language": "Idioma",
+    "playGame": "Jugar"
   },
   "footer": {
     "tagline": "Tu fuerza laboral de IA gobernada. Ve cada agente, aplica tus reglas y conoce el costo.",
@@ -35,7 +36,8 @@
     "privacy": "Privacidad",
     "terms": "Términos",
     "rights": "Todos los derechos reservados.",
-    "bottom": "La plataforma de fuerza laboral de IA gobernada."
+    "bottom": "La plataforma de fuerza laboral de IA gobernada.",
+    "playGame": "Jugar"
   },
   "demoGate": {
     "emailPlaceholder": "Correo de trabajo",

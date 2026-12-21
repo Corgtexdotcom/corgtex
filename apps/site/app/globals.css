@@ -979,3 +979,49 @@ p { color: var(--text-secondary); line-height: 1.75; font-size: 1.05rem; }
 .pricing-feature-item span { color: var(--text-secondary); font-size: 0.95rem; display: block; }
 .pricing-cta { margin-top: 48px; text-align: center; }
 .pricing-cta .btn { padding: 16px 32px; font-size: 1.05rem; }
+
+/* ── Market Day invitation ── */
+.navbar-inner { gap: 16px; }
+.navbar-links { gap: 16px; }
+.navbar-cta .btn { padding-inline: 12px; }
+.navbar-login { padding-inline: 8px; margin-right: 0; }
+.navbar-game {
+  flex: 0 0 auto;
+  color: var(--accent-blue);
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 2px solid var(--accent-blue);
+}
+.mobile-menu .mobile-game-link { color: var(--accent-blue); font-weight: 700; }
+.game-invitation {
+  border-top: 3px double var(--line);
+  padding-top: 24px;
+}
+.game-invitation-name {
+  display: block;
+  color: var(--accent-blue);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.game-invitation h2 { font-size: clamp(1.45rem, 2.5vw, 1.9rem); }
+.game-invitation p { font-size: 0.92rem; line-height: 1.65; margin-top: 12px; }
+.game-invitation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.game-invitation-actions .btn { padding: 8px 18px; font-size: 0.85rem; }
+.game-invitation-actions > span { font-size: 0.75rem; color: var(--text-secondary); }
+
+@media (max-width: 1200px) {
+  .navbar-links, .navbar-cta { display: none; }
+  .navbar-toggle { display: flex; }
+  .navbar-game { margin-left: auto; }
+}
+@media (max-width: 768px) {
+  .game-invitation { text-align: center; }
+  .game-invitation-actions { justify-content: center; }
+}
