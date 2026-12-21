@@ -62,6 +62,9 @@ it("returns exact permission-aware totals and a deep page across5001 persisted r
   const direct=await listCrmAccounts(f.actor,f.workspaceId,{take:1,skip:5000,archiveFilter:"all"});
   expect(direct.total).toBe(5001);expect(JSON.parse(await serializeCrmDirectReadResult(f.actor,direct)).total).toBe(5001);
   expect((await listCrmAccounts(f.actor,f.workspaceId,{take:0,archiveFilter:"all"})).items).toEqual([]);
+  // A late, off-page contributor still invalidates the entire delivery receipt.
+  await prisma.crmAccount.update({where:{id:"account-004999"},data:{name:"Changed after paging"}});
+  await expect(serializeCrmDirectReadResult(f.actor,direct)).rejects.toMatchObject({code:"SOURCE_CHANGED"});
   for(let offset=0;offset<5001;offset+=100) {
     const ids=Array.from({length:Math.min(100,5001-offset)},(_,index)=>`contact-${String(offset+index).padStart(6,"0")}`);
     await prisma.crmContact.createMany({data:ids.map(id=>({id,workspaceId:f.workspaceId,accountId:"account-000000",email:`${id}@example.test`}))});
