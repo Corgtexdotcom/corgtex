@@ -3,6 +3,7 @@ import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, updateAction } from "./actions";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
+import { worldInboxSignal } from "./world";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -128,6 +129,25 @@ describe("direct conversations and consensual action handoffs", () => {
       .rejects.toMatchObject({ status: 404 });
   });
 
+  it("invalidates an open handoff even when a newer conversation is still visible", async () => {
+    const { workspaceId, owner, partner, observer, offer } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    const signal = () => worldInboxSignal(owner.actor, workspaceId, sent.id);
+    expect(await signal()).toMatchObject({ event: sent.id, chat: false, watchExpired: false });
+    expect(await worldInboxSignal(observer.actor, workspaceId, sent.id)).toMatchObject({ event: null, watchExpired: true });
+
+    const newer = await commandWorldInbox(observer.actor, workspaceId, {
+      kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Next pickup?",
+    });
+    expect(await signal()).toMatchObject({ event: newer.id, chat: true, watchExpired: false });
+    await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
+    expect(await signal()).toMatchObject({ event: newer.id, chat: true, watchExpired: true });
+    await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: true } });
+    expect(await signal()).toMatchObject({ event: newer.id, watchExpired: true });
+    expect(await worldInboxSignal(partner.actor, workspaceId, sent.id)).toMatchObject({ event: null, watchExpired: true });
+    await expect(worldInboxSignal(owner.actor, workspaceId, "invalid")).rejects.toMatchObject({ status: 400 });
+  });
+
   it("blocks elevated and non-human identities and never restores authority to an old seat", async () => {
     const { workspaceId, owner, partner, offer, action, current } = await fixture();
     const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
@@ -142,6 +162,7 @@ describe("direct conversations and consensual action handoffs", () => {
     await prisma.member.update({ where: { id: owner.memberId }, data: { isActive: false } });
     await expect(readWorldInbox(owner.actor, workspaceId)).rejects.toMatchObject({ status: 403 });
     expect((await readWorldInbox(partner.actor, workspaceId)).items).toEqual([]);
+    expect(await worldInboxSignal(partner.actor, workspaceId, sent.id)).toMatchObject({ event: null, watchExpired: true });
     await prisma.member.update({ where: { id: owner.memberId }, data: { isActive: true } });
     await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
       .rejects.toMatchObject({ code: "OFFER_STALE" });
@@ -156,9 +177,11 @@ describe("direct conversations and consensual action handoffs", () => {
   it("pins older offers without jumping over history when a conversation grows", async () => {
     const { workspaceId, owner, partner, observer, offer } = await fixture();
     const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    // Anchor the later messages to the stored offer, independent of database and host clocks.
+    const { createdAt } = await prisma.worldInboxEvent.findUniqueOrThrow({ where: { id: sent.id } });
     await prisma.worldInboxEvent.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
       workspaceId, senderId: partner.memberId, recipientId: owner.memberId, senderEpoch: 0, recipientEpoch: 0,
-      kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(Date.now() + i * 1000),
+      kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(createdAt.getTime() + (i + 1) * 1000),
     })) });
     await commandWorldInbox(observer.actor, workspaceId, {
       kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Other thread",

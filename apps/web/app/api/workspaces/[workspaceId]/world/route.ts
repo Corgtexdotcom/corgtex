@@ -12,7 +12,7 @@ export const GET = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
   const options = Object.fromEntries(req.nextUrl.searchParams);
   if (options.part) return NextResponse.json(await readWorldUpdate(actor, workspaceId, options), { headers });
   if (options.task) return NextResponse.json(await readWorldTask(actor, workspaceId, options.task), { headers });
-  if (options.signal === "1") return NextResponse.json(await worldInboxSignal(actor, workspaceId), { headers });
+  if (options.signal === "1") return NextResponse.json(await worldInboxSignal(actor, workspaceId, options.watch), { headers });
   return NextResponse.json(await readWorld(actor, workspaceId, options), { headers });
 });
 

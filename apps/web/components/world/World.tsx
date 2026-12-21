@@ -5,7 +5,7 @@ import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBi
 import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
-import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, sceneAt, type Data, type Focus, type PanelProps } from "./model";
+import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, personId, sceneAt, type Data, type Focus, type PanelProps } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
@@ -49,6 +49,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
   const results = useMemo(() => index.find(q), [index, q]);
+  const watchedEvent = focus.kind === "person" ? data.inbox.items.find(item => personId(item, data) === focus.id)?.id : undefined;
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
   const refresh = useCallback(async (next: Pages, part?: Part) => {
@@ -109,7 +110,9 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
     return watchVisiblePage(async abort => {
       if (request.current || sending.current) return;
       try {
-        const response = await fetch(api + "?signal=1", { cache: "no-store", signal: abort });
+        const query = new URLSearchParams({ signal: "1" });
+        if (watchedEvent) query.set("watch", watchedEvent);
+        const response = await fetch(api + "?" + query, { cache: "no-store", signal: abort });
         if (abort.aborted) return;
         if ([401, 403, 404].includes(response.status)) { setDenied(true); return; }
         if (!response.ok) return;
@@ -118,6 +121,18 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         if (signal.memberId !== me || signal.workspaceId !== initial.workspace.id ||
           signal.accessRevision !== initial.accessRevision) { setDenied(true); return; }
         if (opening) return;
+        if (watchedEvent && signal.watchExpired) {
+          // The peer may no longer be in the directory. Drop the old thread,
+          // including its draft and history cursor, before fetching fresh data.
+          setPath([home]);
+          setOffer(undefined);
+          setTerm("");
+          setPages(first);
+          setOpening(true);
+          setNotice({ text: "This conversation is no longer available." });
+          await refresh(first);
+          return;
+        }
         const expired = Date.now() - fullRead.current > 180000;
         const updateRoutes = place.kind !== "room" && Date.now() - lastOperations.current > 20000;
         const updateAgent = watchAgent && Date.now() - last > 5500;
@@ -131,7 +146,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);

@@ -150,11 +150,13 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
         409, "VERSION_CONFLICT", "Work changed. Refresh and make a new offer.");
       if (data.kind === "OFFER") {
         // The action lock serializes separate send requests for the same revision.
+        // Prisma binds Dates as timestamptz. The revision column stores UTC without a zone.
         const open = await tx.$queryRaw<{ id: string }[]>`SELECT e.id FROM "WorldInboxEvent" e
           WHERE e."workspaceId" = ${workspaceId} AND e.kind = 'OFFER'
             AND e."senderId" = ${me.id} AND e."senderEpoch" = ${me.practiceEpoch}
             AND e."recipientId" = ${peer.id} AND e."recipientEpoch" = ${peer.practiceEpoch}
-            AND e."actionId" = ${actionId} AND e."actionVersion" = ${actionVersion} AND e."actionUpdatedAt" = ${actionUpdatedAt}
+            AND e."actionId" = ${actionId} AND e."actionVersion" = ${actionVersion}
+            AND e."actionUpdatedAt" = (${actionUpdatedAt}::timestamptz AT TIME ZONE 'UTC')
             AND NOT EXISTS (SELECT 1 FROM "WorldInboxEvent" c WHERE c."workspaceId" = e."workspaceId" AND c."offerId" = e.id)
           LIMIT 1`;
         invariant(!open.length, 409, "OFFER_PENDING", "This colleague already has your offer.");
@@ -176,14 +178,39 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
 const pageSize = 100;
 type Row = WorldInboxEvent & { closing: string | null };
 
+// Signal and timeline must agree when either participant leaves or rejoins.
+const currentParticipants = Prisma.sql`
+  FROM "WorldInboxEvent" e
+  JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
+  JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
+
+// A newer message in another thread can mask the disappearance of the open
+// conversation. Check one already-displayed event by primary key in the same
+// snapshot, without loading message bodies or projecting the directory.
+export async function readInboxSignal(workspaceId: string, viewerId: string, watch?: string) {
+  invariant(watch === undefined || uuid.safeParse(watch).success, 400, "INVALID_INPUT", "Invalid conversation event.");
+  const [latest] = await prisma.$queryRaw<{ id: string; kind: string; watchActive: boolean }[]>`
+    WITH visible AS NOT MATERIALIZED (
+      SELECT e.id, e.kind, e."createdAt", e."senderId", e."recipientId" ${currentParticipants}
+      WHERE e."workspaceId" = ${workspaceId}
+    ), latest AS (
+      (SELECT * FROM visible WHERE "senderId" = ${viewerId} ORDER BY "createdAt" DESC, id DESC LIMIT 1)
+      UNION ALL
+      (SELECT * FROM visible WHERE "recipientId" = ${viewerId} ORDER BY "createdAt" DESC, id DESC LIMIT 1)
+    )
+    SELECT id, kind, EXISTS (
+      SELECT 1 FROM visible WHERE id = ${watch ?? null} AND ("senderId" = ${viewerId} OR "recipientId" = ${viewerId})
+    ) AS "watchActive"
+    FROM latest ORDER BY "createdAt" DESC, id DESC LIMIT 1`;
+  return { event: latest?.id ?? null, chat: latest?.kind === "CHAT", watchExpired: !!watch && !latest?.watchActive };
+}
+
 // Keep unresolved handoffs discoverable even in a busy conversation. The history
 // cursor refers only to the regular page, so pinned offers cannot skip messages.
 async function timeline(db: Tx, workspaceId: string, viewerId: string, options: z.infer<typeof optionsSchema>, pinned: boolean) {
   const { peerId, before } = options;
   return db.$queryRaw<Row[]>`
-    SELECT e.*, c.kind AS closing FROM "WorldInboxEvent" e
-    JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
-    JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"
+    SELECT e.*, c.kind AS closing ${currentParticipants}
     LEFT JOIN "WorldInboxEvent" c ON c."workspaceId" = e."workspaceId" AND c."offerId" = e.id
     ${pinned ? Prisma.sql`JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId"
       AND a.version = e."actionVersion" AND a."updatedAt" = e."actionUpdatedAt" AND a."assigneeMemberId" = e."senderId"
