@@ -515,6 +515,7 @@ jobs:
       validation_target: selfserve-validation
       expected_git_sha: ${{ needs.reconcile-plan.outputs.serving_sha }}
       web_digest: ${{ needs.reconcile-plan.outputs.web_digest }}
+      reconcile_plan: ${{ needs.reconcile-plan.outputs.plan }}
       client_readiness_routes: leads
 
   reconcile-approve:

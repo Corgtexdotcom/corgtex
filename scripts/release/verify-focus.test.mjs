@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SELFSERVE_VALIDATION_TARGET as target } from "../lib/selfserve-validation-target.mjs";
 import { openSelfserveValidationSession } from "../selfserve-validation-smoke.mjs";
+import { retained } from "./retained-selfserve.mjs";
 import { checkFocusPage, focusReadAllowed, verifyFocus } from "./verify-focus.mjs";
 
 vi.mock("../selfserve-validation-smoke.mjs", () => ({ openSelfserveValidationSession: vi.fn() }));
@@ -32,6 +33,24 @@ describe("closed Focus release probe", () => {
   it("requires the dispatched SHA before opening a session", async () => {
     await expect(verifyFocus({ ...env, GITHUB_SHA: "b".repeat(40) })).rejects.toThrow("DISPATCH_SHA");
     expect(openSelfserveValidationSession).not.toHaveBeenCalled();
+  });
+
+  it("accepts only the retained image under a fresh guided plan when the verifier is newer", async () => {
+    const settings = { ...env, GITHUB_WORKFLOW_REF: "Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main",
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_PROTECTED: "true", GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR: "Corgtex-builder",
+      SELFSERVE_VALIDATION_EXPECTED_SHA: retained.sha, SELFSERVE_RECONCILE_PLAN: "a".repeat(64),
+      SELFSERVE_RECONCILE_WEB_DIGEST: retained.web };
+    for (const override of [{ GITHUB_WORKFLOW_REF: "other" }, { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_ACTOR: "github-actions[bot]" },
+      { SELFSERVE_RECONCILE_PLAN: "" }, { SELFSERVE_RECONCILE_WEB_DIGEST: retained.baselineWeb },
+      { SELFSERVE_VALIDATION_EXPECTED_SHA: retained.baseline }, { SELFSERVE_VALIDATION_EXPECTED_SHA: env.GITHUB_SHA }]) {
+      await expect(verifyFocus({ ...settings, ...override })).rejects.toThrow("DISPATCH_SHA");
+    }
+    expect(openSelfserveValidationSession).not.toHaveBeenCalled();
+    const close = vi.fn();
+    openSelfserveValidationSession.mockResolvedValueOnce({ cookie, close });
+    await verifyFocus(settings, { visit: async () => "ready", fetchImpl: async () => new Response(null, { status: 401 }) });
+    expect(openSelfserveValidationSession).toHaveBeenCalledWith(expect.objectContaining({ expectedSha: retained.sha }));
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("logs out and rechecks the revoked cookie even after a browser failure (%s)", async fail => {

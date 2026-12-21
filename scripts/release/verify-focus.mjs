@@ -1,5 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { retained } from "./retained-selfserve.mjs";
+import { isReleaseOwner } from "./release-operator.mjs";
 import {
   SELFSERVE_VALIDATION_TARGET as target, fullReleaseSha, requireValidation, selfserveReadRequestAllowed,
 } from "../lib/selfserve-validation-target.mjs";
@@ -98,7 +100,16 @@ async function browse(cookie) {
 
 export async function verifyFocus(env, { fetchImpl = fetch, visit = browse } = {}) {
   const expectedSha = fullReleaseSha(env.SELFSERVE_VALIDATION_EXPECTED_SHA);
-  requireValidation(expectedSha === env.GITHUB_SHA, "VALIDATION_FOCUS_DISPATCH_SHA");
+  // A retained attempt has a newer verifier. Only the protected caller can
+  // supply this workflow_call input, bound to the single reviewed live pair.
+  const validSource = env.SELFSERVE_RECONCILE_PLAN
+    ? env.GITHUB_WORKFLOW_REF === "Corgtexdotcom/corgtex/.github/workflows/guided-release.yml@refs/heads/main"
+      && env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_REF_PROTECTED === "true"
+      && env.GITHUB_RUN_ATTEMPT === "1" && isReleaseOwner(env.GITHUB_ACTOR)
+      && /^[0-9a-f]{64}$/.test(env.SELFSERVE_RECONCILE_PLAN)
+      && expectedSha === retained.sha && env.SELFSERVE_RECONCILE_WEB_DIGEST === retained.web
+    : expectedSha === env.GITHUB_SHA;
+  requireValidation(validSource, "VALIDATION_FOCUS_DISPATCH_SHA");
   const session = await openSelfserveValidationSession({
     origin: env.SELFSERVE_VALIDATION_ORIGIN || target.origin, expectedSha, fetchImpl,
     email: env.SELFSERVE_VALIDATION_EMAIL, password: env.SELFSERVE_VALIDATION_PASSWORD,

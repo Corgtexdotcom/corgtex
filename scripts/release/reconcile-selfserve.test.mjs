@@ -193,7 +193,12 @@ describe("late diagnostic reconciliation", () => {
     expect(validation.needs).toContain("reconcile-check");
     expect(validation.uses).toBe(jobs.validation.uses);
     expect(validation.with).toMatchObject({ use_fleet_credentials: false, expected_git_sha: "${{ needs.reconcile-plan.outputs.serving_sha }}",
-      web_digest: "${{ needs.reconcile-plan.outputs.web_digest }}" });
+      web_digest: "${{ needs.reconcile-plan.outputs.web_digest }}", reconcile_plan: "${{ needs.reconcile-plan.outputs.plan }}" });
+    const called = parse(readFileSync(validation.uses, "utf8"));
+    expect(called.on.workflow_dispatch.inputs.reconcile_plan).toBeUndefined();
+    expect(called.jobs["selfserve-live"].steps.find(s => s.id === "focus").env).toMatchObject({
+      SELFSERVE_RECONCILE_PLAN: "${{ inputs.reconcile_plan }}", SELFSERVE_RECONCILE_WEB_DIGEST: "${{ inputs.web_digest }}",
+    });
     const approval = jobs["reconcile-approve"];
     expect(approval.environment).toBe("selfserve-release-approval");
     expect(approval.steps).toEqual(jobs.approve.steps);
