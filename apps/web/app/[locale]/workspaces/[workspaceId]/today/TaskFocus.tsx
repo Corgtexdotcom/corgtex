@@ -264,8 +264,9 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
           <div className={styles.info}>
             <span>{item.status === "OPEN" ? t.open : t.progress}</span>
             {hold !== "NORMAL" && hold !== "PRIORITY" && <span>{t.groups[hold]}</span>}
-            {due && <time dateTime={due} title={dueLabel} aria-label={dueLabel}>
-              <span className={styles.longDate}>{dueLabel}</span>
+            {due && <time dateTime={due} title={dueLabel}>
+              <span className="sr-only">{dueLabel}</span>
+              <span className={styles.longDate} aria-hidden>{dueLabel}</span>
               <span className={styles.shortDate} aria-hidden>
                 {overdue && t.late + " "}
                 {new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(due))}

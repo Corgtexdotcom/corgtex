@@ -11,6 +11,7 @@ import type { AiWorkspaceLaunchState } from "@/lib/ai-workspace-launch";
 import { OnboardingAiWorkspaceSetup } from "./OnboardingAiWorkspaceSetup";
 import { SourceIntakePanel } from "./SourceIntakePanel";
 import { workspaceRouteMatches, workspaceStepUrl } from "./onboarding-tour-routing";
+import { saveTourCompletion } from "./onboarding-tour-save";
 import { listenForTourRestart } from "./onboarding-tour-restart";
 import { onTourHighlightStarted } from "./tour-accessibility";
 
@@ -82,6 +83,8 @@ export function WorkspaceOnboardingTour({
   const searchParams = useSearchParams();
   const t = useTranslations("onboarding.tour");
   const locale = useLocale();
+  const savingRef = useRef(false);
+  const [retryTour, setRetryTour] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(false);
   const driverRef = useRef<ReturnType<typeof driver> | null>(null);
@@ -231,15 +234,29 @@ export function WorkspaceOnboardingTour({
     return steps;
   }, [t, goalsTourEnabled, contextMapsTourEnabled, agentGovernanceTourEnabled, transcriptImportPath]);
 
-  const markCompleted = useCallback(async () => {
-    completedRef.current = true;
-    setCompleted(true);
-    await fetch(`/api/workspaces/${workspaceId}/onboarding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tourKey, tourVersion }),
-    }).catch(() => undefined);
-  }, [tourKey, tourVersion, workspaceId]);
+  const complete = useCallback(async (intent: "work" | "tour") => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setStarting(true);
+    setStartError(false);
+    const saved = await saveTourCompletion(workspaceId, tourKey, tourVersion);
+    if (saved) {
+      completedRef.current = true;
+      setCompleted(true);
+      if (intent === "work") {
+        window.location.assign(`/${locale}/workspaces/${encodeURIComponent(workspaceId)}/today?start=1`);
+        return;
+      }
+      setRetryTour(false);
+      if (!hasContextRef.current) setSetupMode("setupReturn");
+    } else if (intent === "work") {
+      setStartError(true);
+    } else {
+      setRetryTour(true);
+    }
+    savingRef.current = false;
+    setStarting(false);
+  }, [locale, tourKey, tourVersion, workspaceId]);
 
   const startTour = useCallback(() => {
     setSetupMode(null);
@@ -253,33 +270,10 @@ export function WorkspaceOnboardingTour({
     driverRef.current?.drive(0);
   }, [router, workspaceId]);
 
-  async function startWork() {
-    if (starting) return;
-    setStarting(true);
-    setStartError(false);
-    try {
-      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/onboarding`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tourKey, tourVersion }), redirect: "error", signal: AbortSignal.timeout(15000),
-      });
-      if (!response.ok) throw new Error("Could not finish setup");
-      completedRef.current = true;
-      setCompleted(true);
-      window.location.assign(`/${locale}/workspaces/${encodeURIComponent(workspaceId)}/today?start=1`);
-    } catch {
-      setStartError(true);
-      setStarting(false);
-    }
-  }
-
   const finishTour = useCallback((driverObj: ReturnType<typeof driver>) => {
     driverObj.destroy();
-    void markCompleted().finally(() => {
-      if (!hasContextRef.current) {
-        setSetupMode("setupReturn");
-      }
-    });
-  }, [markCompleted]);
+    void complete("tour");
+  }, [complete]);
 
   const initDriver = useCallback(() => {
     const driverObj = driver({
@@ -440,6 +434,25 @@ export function WorkspaceOnboardingTour({
     return () => clearTimeout(timer);
   }, [routeKey, initDriver, tourSteps, workspaceId]);
 
+  if (retryTour) {
+    const dismiss = () => { if (!starting) setRetryTour(false); };
+    return (
+      <Dialog open onClose={dismiss} title={t("saveTitle")}>
+        <div className="stack">
+          <p role="alert">{t("saveError")}</p>
+          <div className="actions-inline">
+            <button type="button" disabled={starting} onClick={() => void complete("tour")}>
+              {t(starting ? "savePending" : "saveRetry")}
+            </button>
+            <button type="button" className="secondary" disabled={starting} onClick={dismiss}>
+              {t("saveLater")}
+            </button>
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       open={setupMode !== null}
@@ -451,7 +464,7 @@ export function WorkspaceOnboardingTour({
           <section className="onboarding-setup-panel stack" data-work-first>
             <h3>{t("workTitle")}</h3>
             <p className="nr-item-meta">{t("workDescription")}</p>
-            <div><button type="button" onClick={startWork} disabled={starting}>
+            <div><button type="button" onClick={() => void complete("work")} disabled={starting}>
               {t(starting ? "workWait" : "workStart")}
             </button></div>
             {startError && <p role="alert" className="form-message form-message-error">{t("workError")}</p>}
