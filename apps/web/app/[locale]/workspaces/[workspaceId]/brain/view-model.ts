@@ -257,6 +257,26 @@ export function toBrainSearchDisplayResult<T extends BrainSearchResultLike & {
   };
 }
 
+export function isAvailableBrainSource<T extends ResolvedBrainSearchResult<BrainSearchResultLike>>(
+  source: T,
+  visibleDocumentIds: ReadonlySet<string>,
+): source is T & { sourceType: BrainSearchSourceGroup["sourceType"] } {
+  if (!source.sourceId) return false;
+  if (source.sourceType === "MEETING") return source.meetingId === source.sourceId;
+  if (source.sourceType === "BRAIN_ARTICLE") return Boolean(source.articleSlug);
+  return source.sourceType === "DOCUMENT" && visibleDocumentIds.has(source.sourceId);
+}
+
+export function brainSourceHref(workspaceId: string, source: ResolvedBrainSearchResult<BrainSearchResultLike>) {
+  if (source.sourceType === "MEETING" && source.meetingId) {
+    return `/workspaces/${workspaceId}/meetings/${encodeURIComponent(source.meetingId)}`;
+  }
+  if (source.sourceType === "BRAIN_ARTICLE" && source.articleSlug) {
+    return `/workspaces/${workspaceId}/brain/${encodeURIComponent(source.articleSlug)}`;
+  }
+  return null;
+}
+
 /** Preserve retrieval order; only validated, currently visible sources may identify a group. */
 export function groupBrainSearchResults<T extends BrainSearchResultLike & {
   chunkId: string;
@@ -272,19 +292,14 @@ export function groupBrainSearchResults<T extends BrainSearchResultLike & {
   let hasUnavailableSources = false;
 
   for (const result of results) {
-    const valid = result.sourceType === "MEETING"
-      ? result.meetingId === result.sourceId
-      : result.sourceType === "BRAIN_ARTICLE"
-        ? Boolean(result.articleSlug)
-        : result.sourceType === "DOCUMENT" && visibleDocumentIds.has(result.sourceId);
-    if (!valid || !result.sourceId) {
+    if (!isAvailableBrainSource(result, visibleDocumentIds)) {
       hasUnavailableSources = true;
       continue;
     }
     if (seenChunks.has(result.chunkId)) continue;
     seenChunks.add(result.chunkId);
 
-    const sourceType = result.sourceType as BrainSearchSourceGroup["sourceType"];
+    const { sourceType } = result;
     const key = `${sourceType}:${result.sourceId}`;
     let group = groups.get(key);
     if (!group) {
