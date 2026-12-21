@@ -150,11 +150,13 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
         409, "VERSION_CONFLICT", "Work changed. Refresh and make a new offer.");
       if (data.kind === "OFFER") {
         // The action lock serializes separate send requests for the same revision.
+        // Prisma binds Dates as timestamptz. The revision column stores UTC without a zone.
         const open = await tx.$queryRaw<{ id: string }[]>`SELECT e.id FROM "WorldInboxEvent" e
           WHERE e."workspaceId" = ${workspaceId} AND e.kind = 'OFFER'
             AND e."senderId" = ${me.id} AND e."senderEpoch" = ${me.practiceEpoch}
             AND e."recipientId" = ${peer.id} AND e."recipientEpoch" = ${peer.practiceEpoch}
-            AND e."actionId" = ${actionId} AND e."actionVersion" = ${actionVersion} AND e."actionUpdatedAt" = ${actionUpdatedAt}
+            AND e."actionId" = ${actionId} AND e."actionVersion" = ${actionVersion}
+            AND e."actionUpdatedAt" = (${actionUpdatedAt}::timestamptz AT TIME ZONE 'UTC')
             AND NOT EXISTS (SELECT 1 FROM "WorldInboxEvent" c WHERE c."workspaceId" = e."workspaceId" AND c."offerId" = e.id)
           LIMIT 1`;
         invariant(!open.length, 409, "OFFER_PENDING", "This colleague already has your offer.");
@@ -184,16 +186,22 @@ const currentParticipants = Prisma.sql`
 
 // A newer message in another thread can mask the disappearance of the open
 // conversation. Check one already-displayed event by primary key in the same
-// snapshot, without reading message bodies or scanning the member directory.
+// snapshot, without loading message bodies or projecting the directory.
 export async function readInboxSignal(workspaceId: string, viewerId: string, watch?: string) {
   invariant(watch === undefined || uuid.safeParse(watch).success, 400, "INVALID_INPUT", "Invalid conversation event.");
   const [latest] = await prisma.$queryRaw<{ id: string; kind: string; watchActive: boolean }[]>`
     WITH visible AS NOT MATERIALIZED (
-      SELECT e.id, e.kind, e."createdAt" ${currentParticipants}
-      WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${viewerId} OR e."recipientId" = ${viewerId})
+      SELECT e.id, e.kind, e."createdAt", e."senderId", e."recipientId" ${currentParticipants}
+      WHERE e."workspaceId" = ${workspaceId}
+    ), latest AS (
+      (SELECT * FROM visible WHERE "senderId" = ${viewerId} ORDER BY "createdAt" DESC, id DESC LIMIT 1)
+      UNION ALL
+      (SELECT * FROM visible WHERE "recipientId" = ${viewerId} ORDER BY "createdAt" DESC, id DESC LIMIT 1)
     )
-    SELECT id, kind, ${watch ? Prisma.sql`EXISTS (SELECT 1 FROM visible WHERE id = ${watch})` : Prisma.sql`false`} AS "watchActive"
-    FROM visible ORDER BY "createdAt" DESC, id DESC LIMIT 1`;
+    SELECT id, kind, EXISTS (
+      SELECT 1 FROM visible WHERE id = ${watch ?? null} AND ("senderId" = ${viewerId} OR "recipientId" = ${viewerId})
+    ) AS "watchActive"
+    FROM latest ORDER BY "createdAt" DESC, id DESC LIMIT 1`;
   return { event: latest?.id ?? null, chat: latest?.kind === "CHAT", watchExpired: !!watch && !latest?.watchActive };
 }
 
