@@ -36,7 +36,12 @@ const manifest = { ...capturedEpochs, id: "manifest-graph", revision: 3, origin:
 beforeEach(() => {
   vi.resetAllMocks();
   db.$transaction.mockImplementation(async cb => cb(db));
-  db.$queryRaw.mockResolvedValue([{ id: "locked" }]);
+  // The lease lock uses a tagged template. For graph batches, return only
+  // the IDs requested by the lock and the subsequent manifest query.
+  db.$queryRaw.mockImplementation(async (query: Prisma.Sql) => {
+    if (!query.sql) return [];
+    return query.values.slice(query.sql.includes("DISTINCT ON") ? 2 : 1).map(id => ({ id }));
+  });
   db.workflowJob.findFirst.mockResolvedValue({ id: "job-a", workspaceId: "ws-a", type: "context-graph.sync", status: "RUNNING",
     attempts: 2, ...lease, eventId: "event-a", dependsOnJobId: null, dedupeKey: "event-a:context-graph-sync:DOCUMENT:document-a",
     payload: { sourceType: "DOCUMENT", sourceId: "document-a" } });
