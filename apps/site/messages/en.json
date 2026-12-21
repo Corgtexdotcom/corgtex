@@ -15,7 +15,8 @@
     "startTrial": "Start Free Trial",
     "briefing": "Schedule a Briefing",
     "toggle": "Toggle menu",
-    "language": "Language"
+    "language": "Language",
+    "playGame": "Play the game"
   },
   "footer": {
     "tagline": "Your governed AI workforce. See every agent, enforce your rules, know what it costs.",
@@ -35,7 +36,8 @@
     "privacy": "Privacy",
     "terms": "Terms",
     "rights": "All rights reserved.",
-    "bottom": "The governed AI workforce platform."
+    "bottom": "The governed AI workforce platform.",
+    "playGame": "Play the game"
   },
   "demoGate": {
     "emailPlaceholder": "Work email",

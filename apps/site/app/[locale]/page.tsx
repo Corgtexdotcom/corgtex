@@ -16,6 +16,10 @@ const homeCopy = {
     heroSubtitle: "Corgtex gives self-managed, employee-owned teams a governed AI workforce - every agent visible, every rule yours, every cost in the open. So your people stay in control as AI scales the work.",
     freeTrial: "Start Free Trial",
     briefing: "Schedule a Briefing",
+    gameTitle: "Five cities. Your next customer.",
+    gameBody: "A buyer wants a deal. Take the profit now or ask for more and risk losing time to a rival. Build a self-managed business across a 60-day season.",
+    gameCta: "Play the game",
+    gameLanguage: "Game in English",
     dailyLabel: "The Daily Surface",
     dailyTitle: "Every morning, one page. Everything your AI workforce produced overnight.",
     dailyBody: "The newspaper is how you experience the workforce. Briefings, anomalies, costs, governance decisions - all three pillars, surfaced for your role.",
@@ -94,6 +98,10 @@ const homeCopy = {
     heroSubtitle: "Corgtex da a los equipos autogestionados y propiedad de sus empleados una fuerza laboral de IA gobernada: cada agente visible, tus reglas y costos claros. Para que tu gente siga en control mientras la IA escala el trabajo.",
     freeTrial: "Iniciar prueba gratis",
     briefing: "Agendar una sesión",
+    gameTitle: "Cinco ciudades. Tu próximo cliente.",
+    gameBody: "Un cliente quiere cerrar un trato. Cobra ahora o pide más a riesgo de que un rival te adelante. Crea una empresa autogestionada en una temporada de 60 días.",
+    gameCta: "Jugar",
+    gameLanguage: "Juego en inglés",
     dailyLabel: "La superficie diaria",
     dailyTitle: "Cada mañana, una sola página. Todo lo que tu fuerza laboral de IA produjo durante la noche.",
     dailyBody: "El periódico es la forma de experimentar la fuerza laboral. Briefings, anomalías, costos y decisiones de gobernanza: los tres pilares, filtrados para tu rol.",
@@ -196,6 +204,15 @@ export default async function HomePage({ params }: LocaleParams) {
                 <DemoGateForm />
               </div>
             </ScrollReveal>
+            <aside className="game-invitation" aria-labelledby="game-invitation-title">
+              <span className="game-invitation-name">Market Day · Common Seas</span>
+              <h2 id="game-invitation-title">{copy.gameTitle}</h2>
+              <p>{copy.gameBody}</p>
+              <div className="game-invitation-actions">
+                <a href="/game" className="btn btn-secondary">{copy.gameCta}<span aria-hidden="true">→</span></a>
+                <span>{copy.gameLanguage}</span>
+              </div>
+            </aside>
           </div>
 
           <ScrollReveal delay={400}>

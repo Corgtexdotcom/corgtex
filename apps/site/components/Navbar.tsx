@@ -58,6 +58,8 @@ export function Navbar() {
             ))}
           </ul>
 
+          <a href="/game" className="navbar-game">{t("playGame")}</a>
+
           <div className="navbar-cta">
             <a
               href={loginUrl}
@@ -111,6 +113,9 @@ export function Navbar() {
       </nav>
 
       <div id="site-mobile-menu" className={`mobile-menu ${mobileOpen ? "open" : ""}`}>
+        <a href="/game" className="mobile-game-link" onClick={() => setMobileOpen(false)}>
+          {t("playGame")}
+        </a>
         {NAV_LINKS.map((link) => (
           <a
             key={link.href}
