@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor, type HumanActor } from "@corgtex/shared";
@@ -186,7 +187,12 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   }
   const view = {
     workspace: { id: workspaceId, name: names.records[0]?.name ?? "Workspace" },
-    viewer, people, circles, roles: [...roles.values()],
+    viewer, people, circles,
+    // Full and role-scoped reads share this ordered, viewer-authorized projection.
+    // An expired assignment changes it even if nobody performed a write.
+    roles: [...roles.values()].map(role => ({
+      ...role, revision: createHash("sha256").update(JSON.stringify(role)).digest("hex"),
+    })),
   };
   return { view, proofs, expiresAt, circleIds, roster };
 }

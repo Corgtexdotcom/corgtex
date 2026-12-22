@@ -12,7 +12,11 @@ export const GET = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
   const options = Object.fromEntries(req.nextUrl.searchParams);
   if (options.part) return NextResponse.json(await readWorldUpdate(actor, workspaceId, options), { headers });
   if (options.task) return NextResponse.json(await readWorldTask(actor, workspaceId, options.task), { headers });
-  if (options.signal === "1") return NextResponse.json(await worldInboxSignal(actor, workspaceId, options.watch), { headers });
+  if (options.signal === "1") {
+    const { circleId, roleId, watch } = options;
+    const role = circleId !== undefined || roleId !== undefined ? { circleId, roleId } : undefined;
+    return NextResponse.json(await worldInboxSignal(actor, workspaceId, watch, role), { headers });
+  }
   return NextResponse.json(await readWorld(actor, workspaceId, options), { headers });
 });
 
