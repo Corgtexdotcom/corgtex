@@ -5,12 +5,11 @@ import { useTranslations } from "next-intl";
 import type { PracticeBoard, PracticeCommand, PracticeMethod, PracticeRecord, PracticeRule, PracticeStep } from "@corgtex/domain";
 import { practiceOutcome } from "@corgtex/domain/practice-preview";
 import { choices, methods, readStep, rules } from "./practice-input";
+import { canSubmit, sendPractice, type Attempt } from "./practice-request";
 import styles from "./practices.module.css";
 
 type Kind = PracticeStep["kind"];
-type Target = { workspaceId: string; record?: PracticeRecord };
-const failures = ["INVALID_INPUT", "FORBIDDEN", "INVALID_STATE", "OUT_OF_SCOPE", "VERSION_CONFLICT", "IDEMPOTENCY_CONFLICT", "NOT_FOUND"] as const;
-type Failure = typeof failures[number] | "UNKNOWN";
+type Target = { workspaceId: string; onDenied: () => void; record?: PracticeRecord; onConflict?: () => void };
 
 // The server markup must never submit a native POST before React takes over.
 const subscribe = () => () => {};
@@ -18,70 +17,66 @@ export function useHydrated() {
   return useSyncExternalStore(subscribe, () => true, () => false);
 }
 
-function PracticeForm({ workspaceId, record, kind, children, label, secondary }: Target & {
+// All actions on one record share a single outstanding command. Other records keep their own drafts.
+function useSubmission({ workspaceId, record, onDenied, onConflict }: Target) {
+  const ready = useHydrated();
+  const [attempt, setAttempt] = useState<Attempt>();
+  const inFlight = useRef(false);
+  const uncertain = useRef<PracticeCommand | null>(null);
+
+  async function submit(kind: Kind, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!ready || inFlight.current || !canSubmit(attempt, kind)) return;
+    const step = uncertain.current?.step ?? readStep(kind, new FormData(event.currentTarget));
+    if (!step) {
+      setAttempt({ kind, error: "INVALID_INPUT" });
+      return;
+    }
+    const command = uncertain.current ?? {
+      step, expectedVersion: record?.version ?? 0,
+      caseId: record?.caseId ?? crypto.randomUUID(), requestId: crypto.randomUUID(),
+    };
+    inFlight.current = true;
+    setAttempt({ kind });
+    const result = await sendPractice(workspaceId, command);
+    if (result === "SAVED") {
+      window.location.assign(`?case=${encodeURIComponent(command.caseId)}`);
+      return;
+    }
+    if (result === "DENIED") return onDenied();
+    if (result === "VERSION_CONFLICT" && onConflict) return onConflict();
+    uncertain.current = result === "UNKNOWN" ? command : null;
+    inFlight.current = false;
+    setAttempt({ kind, error: result });
+  }
+
+  return { ready, attempt, submit };
+}
+
+function PracticeForm({ submission, kind, children, label, secondary }: {
+  submission: ReturnType<typeof useSubmission>;
   kind: Kind;
   children?: ReactNode;
   label?: string;
   secondary?: boolean;
 }) {
   const t = useTranslations("practices");
-  const ready = useHydrated();
-  const [error, setError] = useState<Failure>();
-  const [pending, setPending] = useState(false);
-  const inFlight = useRef(false);
-  const uncertain = useRef<PracticeCommand | null>(null);
-  const reload = error && error !== "INVALID_INPUT" && error !== "OUT_OF_SCOPE" && error !== "UNKNOWN";
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!ready || inFlight.current || reload) return;
-    // A lost response may have already committed. A retry must carry the exact command.
-    const step = uncertain.current?.step ?? readStep(kind, new FormData(event.currentTarget));
-    if (!step) {
-      setError("INVALID_INPUT");
-      return;
-    }
-    inFlight.current = true;
-    setPending(true);
-    setError(undefined);
-    try {
-      const command = uncertain.current ?? {
-        step, expectedVersion: record?.version ?? 0,
-        caseId: record?.caseId ?? crypto.randomUUID(), requestId: crypto.randomUUID(),
-      };
-      uncertain.current = command;
-      const result = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/practices`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(command), signal: AbortSignal.timeout(60_000),
-      });
-      const data = await result.json();
-      if (!result.ok) {
-        const code = failures.find(item => item === data?.error?.code);
-        if (code && result.status < 500) uncertain.current = null;
-        setError(code ?? "UNKNOWN");
-      } else if (data?.caseId === command.caseId && data.version === command.expectedVersion + 1) {
-        window.location.assign(`?case=${encodeURIComponent(command.caseId)}`);
-        return;
-      } else {
-        setError("UNKNOWN");
-      }
-    } catch {
-      setError("UNKNOWN");
-    }
-    inFlight.current = false;
-    setPending(false);
-  }
+  const { ready, attempt, submit } = submission;
+  const pending = attempt?.kind === kind && !attempt.error;
+  const error = attempt?.kind === kind ? attempt.error : undefined;
+  const disabled = !ready || !canSubmit(attempt, kind);
+  const reload = error && (disabled || error === "UNKNOWN");
 
   return (
-    <form onSubmit={submit} method="post" data-step={kind} data-ready={ready} aria-busy={!ready || pending} className={styles.form}>
-      {children && <fieldset disabled={!ready || pending || Boolean(reload) || error === "UNKNOWN"}>{children}</fieldset>}
+    <form onSubmit={event => void submit(kind, event)} method="post" data-step={kind} data-ready={ready} aria-busy={!ready || pending} className={styles.form}>
+      {children && <fieldset disabled={disabled || error === "UNKNOWN"}>{children}</fieldset>}
       {error && (
         <div className="form-message form-message-error" role="alert">
           {t(`errors.${error}`)}{" "}
-          {(reload || error === "UNKNOWN") && <a href="" className="nr-link">{t("reload")}</a>}
+          {reload && <a href="" className="nr-link">{t("reload")}</a>}
         </div>
       )}
-      <button type="submit" data-step={kind} disabled={!ready || pending || Boolean(reload)} className={secondary ? "secondary" : undefined}>
+      <button type="submit" data-step={kind} disabled={disabled} className={secondary ? "secondary" : undefined}>
         {pending ? t("saving") : error === "UNKNOWN" ? t("retry") : label ?? t(`submit.${kind}`)}
       </button>
     </form>
@@ -115,8 +110,9 @@ function Participants({ members, method, lead }: { members: PracticeBoard["membe
   );
 }
 
-export function NewPractice({ workspaceId, board, preset }: { workspaceId: string; board: PracticeBoard; preset?: PracticeMethod }) {
+export function NewPractice({ workspaceId, board, preset, onDenied }: Target & { board: PracticeBoard; preset?: PracticeMethod }) {
   const t = useTranslations("practices");
+  const submission = useSubmission({ workspaceId, onDenied });
   const [method, setMethod] = useState<PracticeMethod>(preset ?? "SHIFT");
   const [expanded, setExpanded] = useState(Boolean(preset));
   const [lead, setLead] = useState("");
@@ -125,7 +121,7 @@ export function NewPractice({ workspaceId, board, preset }: { workspaceId: strin
   return (
     <details className={styles.new} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary data-new-practice="true">{t("new")}</summary>
-      <PracticeForm workspaceId={workspaceId} kind="OPEN">
+      <PracticeForm submission={submission} kind="OPEN">
         <p className={styles.notice}>{t("openHint")}</p>
         <div className={styles.pair}>
           <label>{t("methodLabel")}
@@ -163,17 +159,17 @@ export function NewPractice({ workspaceId, board, preset }: { workspaceId: strin
   );
 }
 
-export function PracticeControls({ workspaceId, record, actions }: Required<Target> & { actions: Kind[] }) {
+export function PracticeControls({ actions, ...target }: Required<Target> & { actions: Kind[] }) {
   const t = useTranslations("practices");
-  const { state } = record;
-  const target = { workspaceId, record };
+  const { state } = target.record;
+  const submission = useSubmission(target);
   const move = (kind: Kind) => {
     if (kind === "CLAIM" || kind === "PASS" || kind === "RELEASE") {
-      return <PracticeForm key={kind} {...target} kind={kind} secondary={kind !== "CLAIM"} />;
+      return <PracticeForm key={kind} submission={submission} kind={kind} secondary={kind !== "CLAIM"} />;
     }
     const changeQuote = kind === "QUOTE" && state.amountCents !== undefined;
     const form = (
-      <PracticeForm key={kind} {...target} kind={kind} secondary={kind === "STOP"}
+      <PracticeForm key={kind} submission={submission} kind={kind} secondary={kind === "STOP"}
         label={kind === "DECIDE" && practiceOutcome(state) === "UNMET" ? t("reject") : undefined}>
         {kind === "QUOTE" && (
           <>
