@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { checkRateLimit, RATE_LIMITS } from "@corgtex/shared";
@@ -75,6 +76,14 @@ export async function rateLimitPasswordReset(request: NextRequest, email: string
 }
 
 function clientIp(request: NextRequest): string {
+  // The shared Selfserve app has direct Azure Container Apps HTTP ingress.
+  // Azure appends its observed peer to X-Forwarded-For; preceding values are
+  // not authenticated by that ingress. Keep an unknown address conservative.
+  if (process.env.CONTAINER_APP_NAME === "ca-corgtex-ss-prod-web") {
+    const peer = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+    return peer && isIP(peer) ? peer : "unknown";
+  }
+
   return (
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
     request.headers.get("x-real-ip") ??
