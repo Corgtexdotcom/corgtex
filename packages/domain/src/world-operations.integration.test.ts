@@ -130,11 +130,11 @@ describe("World production operations", () => {
       flows: [{ totals: { received: 100, inProgress: 100, shipped: 0 } }],
     });
     await command(owner.actor, workspaceId, advance(batchId, 3));
-    const delivery = { destination: "Market", eta };
+    const delivery = { destination: "Market", eta: new Date(Date.now() + 10_800_000).toISOString() };
     await command(partner.actor, workspaceId, { ...advance(batchId, 4, 98), delivery });
     const dispatch = await read(partner.actor, workspaceId, visible);
     expect(dispatch.deliveries).toMatchObject([{
-      id: batchId, status: "shipped", canAct: true, delivery: { ...delivery, direction: "outbound" },
+      id: batchId, status: "shipped", canAct: true, dispatchEta: delivery.eta, delivery: { ...delivery, direction: "outbound" },
     }]);
     expect(dispatch.flows[0].totals).toMatchObject({ received: 100, inProgress: 0, shipped: 98, scrap: 2 });
     expect(await prisma.worldBatch.count({ where: { workspaceId, closed: false } })).toBe(1);
@@ -146,12 +146,47 @@ describe("World production operations", () => {
     const done = await read(partner.actor, workspaceId, visible);
     expect(done.deliveries).toEqual([]);
     expect(done.flows[0].totals).toEqual(dispatch.flows[0].totals);
-    expect(done.batches[0]).toMatchObject({ status: "shipped", canAct: false, delivery: { arrivedAt: expect.any(String) } });
+    expect(done.batches[0]).toMatchObject({
+      status: "shipped", canAct: false, dispatchEta: delivery.eta, delivery: { arrivedAt: expect.any(String) },
+    });
     expect(done.batches[0].events.map(e => e.version)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(await readSelected()).toMatchObject({
       batches: [], deliveries: [], selectedBatch: done.batches[0], hasMoreBatches: false,
     });
     expect(await prisma.worldBatch.count({ where: { workspaceId, closed: true } })).toBe(1);
+  });
+
+  it("keeps the customer estimate after release from a hold and a full window of ETA changes", async () => {
+    const { workspaceId, admin, partner, visible, create } = await fixture();
+    const submit = (move: object) => command(partner.actor, workspaceId, { requestId: randomUUID(), ...move });
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [create.stages[2]] });
+    const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const { batchId } = await submit({ ...receive(flowId), kind: "expect", eta: at(1) });
+    if (!batchId) throw new Error("Missing shipment");
+    await submit({ kind: "arrive", batchId, version: 1 });
+    await submit(advance(batchId, 2, 90));
+    const dispatchEta = at(2);
+    await submit({
+      kind: "resolve", batchId, version: 3, decision: "release", note: "Retested",
+      delivery: { destination: "Lakeside", eta: dispatchEta },
+    });
+    const latest = at(15);
+    for (let version = 4; version < 12; version++) {
+      await submit({ kind: "reschedule", batchId, version, eta: version === 11 ? latest : at(version) });
+    }
+    const view = () => read(partner.actor, workspaceId, visible, { batchPage: 2, batchId });
+    const active = await view();
+    expect(active.selectedBatch).toMatchObject({
+      dispatchEta, expectedUnits: 100, units: 90, canAct: true, delivery: { eta: latest, direction: "outbound" },
+    });
+    expect(active.selectedBatch?.events.map(event => event.version)).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    await submit({ kind: "arrive", batchId, version: 12 });
+    const done = await view();
+    expect(done).toMatchObject({ batches: [], deliveries: [], selectedBatch: {
+      dispatchEta, canAct: false, delivery: { eta: latest, arrivedAt: expect.any(String) },
+    } });
+    expect(done.selectedBatch?.events.map(event => event.version)).toEqual([6, 7, 8, 9, 10, 11, 12, 13]);
+    expect((await read(partner.actor, workspaceId, visible.slice(0, 1), { batchId })).selectedBatch).toBeNull();
   });
 
   it("receives a short shipment once, works the stock and keeps the balance due across later arrivals", async () => {

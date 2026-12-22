@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { Prisma } from "@prisma/client";
+import type { Prisma, WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { invariant } from "./errors";
@@ -18,11 +18,11 @@ const flowLimit = 64;
 const batchLimit = 96;
 const historyLimit = 8;
 
-// One extra opening event per visible batch keeps the order quantity and the
-// source of a partial receipt available even after the recent history rolls off.
+type Turn = Pick<WorldFlowEvent, "batchId" | "version" | "createdAt" | "summary" | "command">;
 const order = z.object({ kind: z.literal("expect"), units: z.int().positive() });
 const portionOrigin = z.object({ kind: z.literal("receivedPortion"), sourceBatchId: worldBatchId });
 const partialReceipt = z.object({ kind: z.literal("arrive"), receiptBatchId: worldBatchId });
+const dispatch = z.object({ kind: z.enum(["advance", "resolve"]), delivery: z.object({ eta: z.iso.datetime() }) });
 
 // A flow is one shared record. Hiding just part of the route could disclose
 // another circle's work or make its controls appear to be unassigned.
@@ -198,16 +198,20 @@ export async function readWorldOperations(
       if (selected) records.set(selected.id, selected);
     }
     const shown = [...records.values()];
-    const turns = shown.length ? await tx.worldFlowEvent.findMany({
-      where: { workspaceId, OR: shown.map(b => ({
-        flowId: b.flowId, batchId: b.id,
-        OR: [{ version: 1 }, { version: { gt: b.version - historyLimit, lte: b.version } }],
-      })) },
-      select: { batchId: true, version: true, createdAt: true, summary: true, command: true },
-      orderBy: { version: "asc" },
-    }) : [];
+    // Join only the admitted batches in this snapshot. Alongside recent history,
+    // keep the opening event and the single dispatch, even after repeated delays.
+    const turns = shown.length ? await tx.$queryRaw<Turn[]>`
+      SELECT e."batchId", e.version, e."createdAt", e.summary, e.command
+      FROM "WorldBatch" b JOIN "WorldFlowEvent" e
+        ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+      WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${[...records.keys()]}::text[])
+        AND e.version <= b.version AND (
+          e.version = 1 OR e.version > b.version - ${historyLimit}
+          OR (b.state->'delivery'->>'direction' = 'outbound' AND e.command->'delivery'->>'eta' IS NOT NULL)
+        )
+      ORDER BY e.version` : [];
     const history = new Map<string, WorldBatch["events"]>();
-    const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId">>();
+    const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId" | "dispatchEta">>();
     for (const t of turns) {
       if (!t.batchId) continue;
       const command = t.command && typeof t.command === "object" && !Array.isArray(t.command) ? t.command : null;
@@ -216,8 +220,11 @@ export async function readWorldOperations(
         const portion = command?.kind === "receivedPortion" && portionOrigin.safeParse(command);
         if (expected && expected.success) origins.set(t.batchId, { expectedUnits: expected.data.units });
         if (portion && portion.success) origins.set(t.batchId, { sourceBatchId: portion.data.sourceBatchId });
-        if (records.get(t.batchId)!.version > historyLimit) continue;
+      } else if (command?.delivery) {
+        const sent = dispatch.safeParse(command);
+        if (sent.success) origins.set(t.batchId, { ...origins.get(t.batchId), dispatchEta: sent.data.delivery.eta });
       }
+      if (t.version <= records.get(t.batchId)!.version - historyLimit) continue;
       const events = history.get(t.batchId) ?? [];
       const receipt = command?.kind === "arrive" && partialReceipt.safeParse(command);
       events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString(),

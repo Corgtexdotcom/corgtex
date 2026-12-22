@@ -17,15 +17,19 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   // A visible shipment is not necessarily the viewer's work. Never substitute
   // another batch from the current page if this selection disappears.
   const batch = update.changes.selectedBatch;
-  if (!batch || batch.id !== batchId || batch.canAct !== true || batch.status !== "incoming"
-    || batch.delivery?.direction !== "inbound" || batch.delivery.arrivedAt) return null;
+  if (!batch || batch.id !== batchId || batch.canAct !== true || !batch.delivery || batch.delivery.arrivedAt) return null;
+  const { direction, eta, destination } = batch.delivery;
   const flow = update.changes.flows?.find(f => f.id === batch.flowId);
   const stage = flow?.stages[batch.stage];
-  if (!flow || !stage || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
+  if (!flow || !stage || !Number.isFinite(Date.parse(eta))) return null;
+  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, eta };
+  if (direction === "outbound" && batch.status === "shipped" && destination) {
+    return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta } as const;
+  }
+  if (direction !== "inbound" || batch.status !== "incoming") return null;
   const expected = batch.expectedUnits;
   return {
-    label: batch.label, supplier: batch.supplier, flow: flow.title, unit: flow.unit, remaining: batch.units,
+    ...route, direction, supplier: batch.supplier, remaining: batch.units,
     received: expected !== undefined && expected >= batch.units ? expected - batch.units : undefined,
-    stage: stage.name, roleId: stage.roleId, eta: batch.delivery.eta,
-  };
+  } as const;
 }

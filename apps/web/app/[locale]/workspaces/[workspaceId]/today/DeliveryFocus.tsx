@@ -10,6 +10,13 @@ import styles from "./focus.module.css";
 
 type Delivery = Awaited<ReturnType<typeof loadFocusDelivery>>;
 
+function Estimate({ label, value }: { label: string; value: string }) {
+  const locale = useLocale();
+  return <div><dt>{label}</dt><dd><time dateTime={value}>{new Date(value).toLocaleString(locale, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  })}</time></dd></div>;
+}
+
 export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage }: DeliverySelection & { base: string }) {
   const locale = useLocale();
   const { delivery: t, mine } = focusCopy(locale);
@@ -35,16 +42,21 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage }
         <p>{delivery === undefined ? t.loading : delivery === null ? t.gone : t.unavailable}</p>
         {delivery !== undefined && <a href={`${base}/today?focus=1&${query}`}>{t.retry}</a>}
       </> : <>
-        <p className={styles.info}>{t.title} · {delivery.flow}</p>
+        <p className={styles.info}>{t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
         <dl className={styles.delivery}>
-          <div><dt>{t.remaining}</dt><dd><strong>{delivery.remaining.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
-          {delivery.received !== undefined &&
-            <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
-          <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>
-          <div><dt>{t.eta}</dt><dd><time dateTime={delivery.eta}>{new Date(delivery.eta).toLocaleString(locale, {
-            year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
-          })}</time></dd></div>
+          {delivery.direction === "outbound" ? <>
+            <div><dt>{t.shipped}</dt><dd><strong>{delivery.shipped.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
+            <div><dt>{t.destination}</dt><dd>{delivery.destination}</dd></div>
+          </> : <>
+            <div><dt>{t.remaining}</dt><dd><strong>{delivery.remaining.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
+            {delivery.received !== undefined &&
+              <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
+            <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>
+          </>}
+          <Estimate label={t.eta} value={delivery.eta} />
+          {delivery.direction === "outbound" && delivery.dispatchEta && delivery.dispatchEta !== delivery.eta &&
+            <Estimate label={t.dispatchEta} value={delivery.dispatchEta} />}
           <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{t.viewRole}</a></dd></div>}

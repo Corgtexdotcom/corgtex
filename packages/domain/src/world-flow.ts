@@ -74,10 +74,11 @@ export type WorldFlow = Definition & {
 export type WorldBatchState = z.infer<typeof batchState>;
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
-  // Original order and receipt links are projected from the ledger, not editable batch state.
+  // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;
   latestReceiptBatchId?: string;
+  dispatchEta?: string;
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {
