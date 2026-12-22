@@ -13,6 +13,9 @@ import styles from "./focus.module.css";
 type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
+type TaskCheck = { id: string; submittedDiscussion?: string };
+type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed"; check?: TaskCheck };
+type Refresh = { id?: string; outcome?: Outcome; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
 
@@ -47,7 +50,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   // Private drafts live only for this pass and the exact assigned revision.
   const [drafts, setDrafts] = useState<Record<string, FocusDraft>>({});
   const [notice, setNotice] = useState<Outcome>();
-  const [error, setError] = useState<"stale" | "invalid" | "unknown" | "unavailable">();
+  const [error, setError] = useState<FocusError>();
   const [busy, setBusy] = useState(false);
   const skipped = useRef(new Map<string, string>());
   const reading = useRef<AbortController | null>(null);
@@ -65,7 +68,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     });
   }
 
-  const refresh = useCallback(async (id?: string, outcome?: Outcome, checkUpdated?: string) => {
+  const refresh = useCallback(async ({ id, outcome, checkUpdated, recheck }: Refresh = {}) => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
@@ -74,7 +77,8 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     if (!silent) setBusy(true);
     try {
       const queue = await loadQueue(workspaceId, controller.signal);
-      const { order, item } = selectTask(queue, skipped.current, id, checkUpdated);
+      if (recheck && !queue.items.some(task => task.id === recheck.id)) throw new Error("removed");
+      const { order, item } = selectTask(queue, skipped.current, recheck?.id ?? id, checkUpdated);
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
@@ -84,7 +88,11 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
         if (item && detail) {
           const key = revision(item);
           const saved = retained[key];
-          if (saved?.basis && saved.basis !== detail.discussionRevision) {
+          if (recheck?.submittedDiscussion && recheck.submittedDiscussion !== detail.discussionRevision) {
+            // Even a free-form reply can commit without changing the task version.
+            // Never offer that draft for resubmission against a changed thread.
+            delete retained[key];
+          } else if (saved?.basis && saved.basis !== detail.discussionRevision) {
             // A newer answer invalidates a draft based on the previous reply.
             const messages = { ...saved.messages };
             if (saved.prepared) delete messages[saved.prepared];
@@ -99,7 +107,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
         setError(undefined);
         setNotice(outcome);
         setPanel("card");
-        if (outcome || id) focusCard();
+        if (outcome || id || recheck) focusCard();
       }
     } catch (reason) {
       if (reading.current !== controller) return;
@@ -107,7 +115,8 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
       setSnapshot(undefined);
       setPanel("card");
       setNotice(undefined);
-      setError(reason instanceof Error && reason.message === "stale" ? "stale" : "unavailable");
+      const code = reason instanceof Error ? reason.message : "unavailable";
+      setError(code === "removed" || code === "stale" ? { code } : { code: "unavailable", check: recheck });
     } finally {
       clearTimeout(timer);
       if (reading.current === controller) {
@@ -118,7 +127,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   }, [workspaceId]);
 
   useEffect(() => {
-    void refresh(initialAction);
+    void refresh({ id: initialAction });
     return () => { reading.current?.abort(); reading.current = null; };
   }, [refresh, initialAction]);
 
@@ -137,7 +146,9 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   useEffect(() => {
     if (!snapshot) return;
     const check = () => {
-      if (!document.hidden && !writing.current && !reading.current) void refresh(selected, undefined, updated);
+      if (document.hidden || writing.current || reading.current) return;
+      if (error?.check) void refresh({ recheck: error.check });
+      else void refresh({ id: selected, checkUpdated: updated });
     };
     const restore = (e: PageTransitionEvent) => { if (e.persisted) check(); };
     window.addEventListener("focus", check);
@@ -151,7 +162,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
       document.removeEventListener("visibilitychange", check);
       clearTimeout(wake);
     };
-  }, [refresh, selected, updated, snapshot]);
+  }, [refresh, selected, updated, snapshot, error]);
 
   function invalidate(code: "unavailable" | "stale") {
     reading.current?.abort();
@@ -161,7 +172,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     setPanel("card");
     setNotice(undefined);
     setBusy(false);
-    setError(code);
+    setError({ code, check: code === "stale" && selected ? { id: selected } : undefined });
   }
 
   async function save(outcome: Outcome, write: () => Promise<void>) {
@@ -182,12 +193,17 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
         });
       }
       const advance = ["skip", "REMIND", "BACKLOG", "complete"].includes(outcome);
-      await refresh(advance ? undefined : current.item.id, outcome);
+      await refresh({ id: advance ? undefined : current.item.id, outcome });
     } catch (err) {
       const code = err instanceof Error ? err.message : "unknown";
       if (code === "stale" || code === "unavailable") {
         invalidate(code);
-      } else setError(code === "invalid" ? "invalid" : "unknown");
+      } else if (code === "invalid") setError({ code });
+      else setError({ code: "unknown", check: {
+        id: current.item.id,
+        submittedDiscussion: ["comment", "question", "call"].includes(outcome)
+          ? current.detail.discussionRevision : undefined,
+      } });
     } finally {
       writing.current = false;
       setBusy(false);
@@ -232,7 +248,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             <ArrowLeft size={16} aria-hidden/>{day("world")}
           </a>
         : <a href={base + "/today"}><ArrowLeft size={16} aria-hidden/>{t.today}</a>}
-      {snapshot && count > 0 && <button className={styles.link} data-queue disabled={busy || error === "unknown"}
+      {snapshot && count > 0 && <button className={styles.link} data-queue disabled={busy || error?.code === "unknown"}
         aria-expanded={panel === "queue"} onClick={() => show(panel === "queue" ? "card" : "queue")}>
         {panel === "queue" ? t.close : t.queue + " · " + count} <ChevronDown size={16} aria-hidden/>
       </button>}
@@ -240,10 +256,12 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     <div role="status" className={styles.notice} data-focus-notice={!busy ? notice : undefined}>
       {busy ? (writing.current ? t.saving : t.loading) : notice && t.notice[notice]}
     </div>
-    {error && <p role="alert" className="form-message form-message-error">{t[error]}{" "}
-      {error !== "invalid" && <a href={base + "/today?focus=1"}>{t.retry}</a>}
+    {error && <p role="alert" className="form-message form-message-error">{t[error.code]}{" "}
+      {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
+        onClick={() => void refresh({ recheck: error.check })}>{t.check}</button> :
+        error.code !== "invalid" && <a href={base + "/today?focus=1"}>{t.retry}</a>}
     </p>}
-    {snapshot && <fieldset className={styles.surface} disabled={busy || error === "unknown"}>
+    {snapshot && <fieldset className={styles.surface} disabled={busy || error?.code === "unknown"}>
       {panel === "queue" && groups ? <div className={styles.list}>
         <h1>{t.mine}</h1>
         {(Object.keys(groups) as Array<keyof typeof groups>).map(group => groups[group].length > 0 &&
@@ -252,7 +270,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             {groups[group].map(task => <button key={task.id} data-pick={task.id} data-placement={task.placement}
               className={styles.choice} onClick={() => {
                 skipped.current.delete(task.id);
-                void refresh(task.id);
+                void refresh({ id: task.id });
               }}>
               <strong>{task.title}</strong>
               {task.remindAt && group === "REMIND" ?
