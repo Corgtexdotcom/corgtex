@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
 import * as lineage from "./source-lineage";
+import { recordApprovalDecision } from "./approvals";
 import { publishProposal, submitProposal, resolveProposal, returnProposalToDraft } from "./proposals";
 import { meetingAgendaInputProjection, meetingTranscriptInputProjection } from "./meeting-intelligence-context";
 
@@ -58,7 +59,7 @@ describe("governed artifact epoch advancement", () => {
 });
 
 
-it.each([false, true])("lets another member adopt the published text after opening a private draft (resubmit=%s)", async resubmit => {
+it.each([false, true])("lets another member agree and adopt the published text after opening a private draft (resubmit=%s)", async resubmit => {
   const { workspace, actor, otherActor, member } = await fixture();
   const workspaceId = workspace.id;
   const policy = await prisma.approvalPolicy.create({ data: {
@@ -81,6 +82,9 @@ it.each([false, true])("lets another member adopt the published text after openi
   const flow = await prisma.approvalFlow.findUniqueOrThrow({ where: { id: flowId } });
   expect(flow).toMatchObject({ status: "ACTIVE", minApproverCount: resubmit ? 2 : 1 });
   expect(await lineage.readableArtifactIds(otherActor, workspaceId, "ApprovalFlow", [flow])).toEqual(new Set([flowId]));
+  await recordApprovalDecision(otherActor, { workspaceId, flowId, choice: "AGREE" });
+  expect(await prisma.approvalDecision.findMany({ where: { flowId }, select: { choice: true } }))
+    .toEqual([{ choice: "AGREE" }]);
   await resolveProposal(otherActor, { ...params, outcome: "ADOPTED", decisionMd: "Approved for trial." });
   expect(await prisma.policyCorpus.findUnique({ where: { proposalId: proposal.id } }))
     .toMatchObject({ workspaceId, bodyMd: proposal.bodyMd });

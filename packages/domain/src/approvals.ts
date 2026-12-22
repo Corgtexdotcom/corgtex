@@ -213,10 +213,16 @@ async function approvalInputsReadable(actor: AppActor, workspaceId: string, flow
     && (flow.objections ?? []).every((row) => objections.has(row.id));
 }
 
+// Match the canonical Member input used for lineage verification on both reads and votes.
+const reviewerInclude = { user: { select: { id: true, email: true, displayName: true } } } as const;
+
 async function outcomeInputRoots(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow, approverIds: string[]) {
   const previous = await currentArtifactInputRoots(tx, flow.workspaceId, { kind: "ApprovalFlow", id: flow.id }, flow);
   invariant(previous, 409, "UNKNOWN_LINEAGE", "Approval inputs cannot be verified.");
-  const allMembers = await tx.member.findMany({ where: { workspaceId: flow.workspaceId, isActive: true, ...humanMemberIdentityWhere() }, include: { user: true } });
+  const allMembers = await tx.member.findMany({
+    where: { workspaceId: flow.workspaceId, isActive: true, ...humanMemberIdentityWhere() },
+    include: reviewerInclude,
+  });
   const authorUserId = await proposalAuthorUserIdForFlow(tx, flow);
   const members = allMembers.filter((row) => !authorUserId || row.userId !== authorUserId);
   invariant(members.length === approverIds.length && members.every((row) => approverIds.includes(row.id)), 409, "SOURCE_CHANGED", "Approval reviewers changed during the decision.");
@@ -613,9 +619,6 @@ async function captureApprovalRead(actor: AppActor, workspaceId: string,
     }, heads) };
 }
 
-const approvalMemberSnapshot = (member: Prisma.MemberGetPayload<{include: {user: true}}>) => ({...member,
-  user: member.user ? {id: member.user.id, email: member.user.email, displayName: member.user.displayName} : null});
-
 // A historical objection author need not still be an active member. Its label
 // remains governed by the objection proof; retain its own policy/head continuity
 // without changing that existing admission contract.
@@ -690,10 +693,10 @@ export async function listProposalDecisionStates(
     return new Map<string, ProposalDecisionState>();
   }
 
-  const [eligibleMembers, flows, proposals] = await Promise.all([
+  const [members, flows, proposals] = await Promise.all([
     prisma.member.findMany({
       where: { workspaceId: params.workspaceId, isActive: true, ...humanMemberIdentityWhere() },
-      include: { user: true },
+      include: reviewerInclude,
       orderBy: { joinedAt: "asc" },
     }),
     prisma.approvalFlow.findMany({
@@ -730,8 +733,7 @@ export async function listProposalDecisionStates(
     }),
   ]);
 
-  const members = eligibleMembers.map(approvalMemberSnapshot);
-  const userLabels = new Map(eligibleMembers.filter(member => member.user).map(member =>
+  const userLabels = new Map(members.filter(member => member.user).map(member =>
     [member.user!.id, {id: member.user!.id, displayName: member.user!.displayName, email: member.user!.email}]));
   for (const flow of flows) for (const objection of flow.objections) userLabels.set(objection.userId,
     {id: objection.userId, displayName: objection.user.displayName, email: objection.user.email});
@@ -808,9 +810,9 @@ export async function listProposalDecisionStates(
   return release.finish(states, async tx => {
     const currentMembers = await tx.member.findMany({
       where: {workspaceId: params.workspaceId, isActive: true, ...humanMemberIdentityWhere()},
-      include: {user: true}, orderBy: {joinedAt: "asc"},
+      include: reviewerInclude, orderBy: {joinedAt: "asc"},
     });
-    invariant(JSON.stringify(currentMembers.map(approvalMemberSnapshot)) === JSON.stringify(members),
+    invariant(JSON.stringify(currentMembers) === JSON.stringify(members),
       409, "SOURCE_CHANGED", "Approval reviewers changed during collection.");
     const currentUsers = userIds.length ? await tx.user.findMany({where: {id: {in: userIds}},
       select: {id: true, displayName: true, email: true}}) : [];
