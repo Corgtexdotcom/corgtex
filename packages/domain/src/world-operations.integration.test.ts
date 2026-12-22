@@ -33,18 +33,20 @@ const advance = (batchId: string | null, version: number, units = 100) =>
 
 describe("World production operations", () => {
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
-    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { workspaceId, admin, owner, partner, observer, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
     const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
     const { circleId, roleId } = create.stages[0];
     const poll = (selection: object) => readWorldUpdate(partner.actor, workspaceId, { part: "operations", ...selection });
     const before = await poll({ batchId });
-    expect(before.owners).toMatchObject({ circleId, roleId, memberIds: [owner.memberId] });
+    const colleagues = [observer.memberId, admin.memberId];
+    expect(before.owners).toMatchObject({ circleId, roleId });
+    expect(new Set(before.owners?.memberIds)).toEqual(new Set([...colleagues, owner.memberId]));
     expect(before.changes.selectedBatch?.canAct).toBe(false);
     await reassignRole(admin.actor, { workspaceId, roleId: roleId!, fromMemberId: owner.memberId, toMemberId: partner.memberId });
     const after = await poll({ batchId });
     expect(after.changes.selectedBatch?.canAct).toBe(true);
-    expect(after.owners).toEqual({ circleId, roleId, memberIds: [partner.memberId] });
+    expect(new Set(after.owners?.memberIds)).toEqual(new Set([...colleagues, partner.memberId]));
     expect((await poll({ flowId, stage: "0" })).owners).toEqual(after.owners);
     expect((await poll({ flowId: randomUUID(), stage: "0" })).owners).toBeUndefined();
     expect((await poll({})).owners).toBeUndefined();

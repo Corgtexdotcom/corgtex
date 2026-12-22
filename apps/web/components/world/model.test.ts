@@ -28,7 +28,7 @@ describe("shared world navigation", () => {
     expect(ownersChanged(roles, { ...selected, memberIds: ["b", "a"] })).toBe(false);
     expect(ownersChanged(roles, { ...selected, memberIds: ["b", "c"] })).toBe(true);
     expect(ownersChanged(roles, { ...selected, memberIds: [] })).toBe(true);
-    expect(ownersChanged(roles, { circleId: role.circleId, memberIds: ["a", "b", "c"] })).toBe(false);
+    expect(ownersChanged(roles, { circleId: role.circleId, roleId: undefined, memberIds: ["a", "b", "c"] })).toBe(false);
   });
 
   it("finds responsibility by purpose and accountability without assigning the role's work to its holder", () => {
