@@ -1,6 +1,8 @@
 const en = {
   today: "Today", mine: "My tasks", queue: "Queue", close: "Back",
   loading: "Checking your tasks…", saving: "Saving…", retry: "Reload tasks",
+  check: "Check this task",
+  removed: "This task is no longer in your open assignments.",
   unavailable: "Your tasks could not be confirmed. Reload to check your access.",
   stale: "This task has changed. Reload to see the latest version before making changes.",
   invalid: "Check the fields and try again.",
@@ -59,6 +61,8 @@ const en = {
 const es: typeof en = {
   today: "Hoy", mine: "Mis tareas", queue: "Cola", close: "Volver",
   loading: "Comprobando tus tareas…", saving: "Guardando…", retry: "Recargar tareas",
+  check: "Comprobar esta tarea",
+  removed: "Esta tarea ya no está entre tus tareas abiertas.",
   unavailable: "No pudimos verificar tus tareas. Recarga para comprobar tu acceso.",
   stale: "La tarea ha cambiado. Recarga para ver la versión actual antes de modificarla.",
   invalid: "Revisa los campos y vuelve a intentarlo.",
