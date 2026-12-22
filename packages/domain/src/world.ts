@@ -58,11 +58,14 @@ export type WorldSnapshot = Awaited<ReturnType<typeof readWorld>>;
 
 // Release the navigable map before walking all the workspace's member,
 // assignment and action proofs. No guessed counts or cached user data.
-export async function readWorldMap(actor: AppActor, workspaceId: string): Promise<WorldSnapshot> {
+export async function readWorldMap(
+  actor: AppActor, workspaceId: string, selection?: { batchId: string; flowPage: number },
+): Promise<WorldSnapshot> {
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const directory = await readWorldDirectory(actor, workspaceId, "circles");
-  const operations = await readWorldOperations(actor, workspaceId, directory.circles.map(c => c.id));
+  const operations = await readWorldOperations(actor, workspaceId, directory.circles.map(c => c.id), selection);
+  invariant(!selection || operations.selectedBatch, 404, "NOT_FOUND", "Delivery unavailable.");
   invariant(directory.viewer.id === access.memberId && isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Membership changed.");
   return {

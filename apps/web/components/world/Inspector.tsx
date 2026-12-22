@@ -9,7 +9,7 @@ import { Line, Rows } from "./View";
 import s from "./world.module.css";
 
 type Props = PanelProps & {
-  api: string; base?: string; focusEnabled?: boolean; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
+  api: string; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
   invalidateTask: (reason: "access" | "task") => void;
 };

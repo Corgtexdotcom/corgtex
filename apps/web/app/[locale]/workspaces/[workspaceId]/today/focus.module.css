@@ -167,3 +167,14 @@
 @media print {
   .root { display: none !important; }
 }
+
+.delivery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px 24px;
+  margin: 20px 0 0;
+}
+.delivery > div { padding-top: 10px; border-top: 1px solid var(--line); }
+.delivery dt { color: var(--muted); font-size: var(--text-sm); }
+.delivery dd { margin: 0; }
+.delivery strong { font-size: 1.25rem; }

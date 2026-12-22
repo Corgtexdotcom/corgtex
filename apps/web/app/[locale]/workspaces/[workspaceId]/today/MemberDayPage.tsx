@@ -1,16 +1,21 @@
+import { deliverySelection } from "@/lib/delivery-selection";
 import { notFound } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import { AppError, canOpenWorld, requireFocusMember } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
+import { DeliveryFocus } from "./DeliveryFocus";
 import { TaskFocus } from "./TaskFocus";
 import { ProfileName } from "./ProfileName";
 import { StartWork } from "./StartWork";
 
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
-  searchParams: Promise<{ page?: string; work?: string; start?: string; focus?: string; action?: string | string[] }>;
+  searchParams: Promise<{
+    page?: string; work?: string; start?: string; focus?: string; action?: string | string[];
+    batchId?: string | string[]; flowPage?: string | string[];
+  }>;
 };
 
 export async function MemberDayPage({ params, searchParams }: DayProps, view: DayView) {
@@ -25,6 +30,8 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   const world = await canOpenWorld(actor, workspaceId);
   const action = view === "today" && world ? search.action : undefined;
   if (action !== undefined && (typeof action !== "string" || !/^[a-zA-Z0-9_-]{1,191}$/.test(action))) notFound();
+  const shipment = view === "today" && world && search.batchId !== undefined ? deliverySelection.safeParse(search) : undefined;
+  if (shipment && (search.focus !== "1" || !shipment.success)) notFound();
   try {
     if (action) {
       // The first page of Today is a sample. Focus validates the exact ID
@@ -37,6 +44,11 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
     if (view === "today" && search.focus === "1" && actor.kind === "user"
       && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR") {
       const member = await requireFocusMember(actor, workspaceId);
+      if (shipment?.success) {
+        const { batchId, flowPage } = shipment.data;
+        return <DeliveryFocus key={[workspaceId, member.id, batchId, flowPage].join("/")} memberId={member.id}
+          workspaceId={workspaceId} base={base} batchId={batchId} flowPage={flowPage} />;
+      }
       return <TaskFocus key={member.id} workspaceId={workspaceId} base={base} />;
     }
     const day = await readMemberDay(actor, workspaceId, view, pages);
