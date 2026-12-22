@@ -468,8 +468,8 @@ async function finalizeApprovalFlow(tx: Prisma.TransactionClient, params: {
   ]);
 }
 
-export async function getApprovalPolicy(workspaceId: string, subjectType: string) {
-  const policy = await prisma.approvalPolicy.findUnique({
+export async function getApprovalPolicy(workspaceId: string, subjectType: string, db: Pick<Prisma.TransactionClient, "approvalPolicy"> = prisma) {
+  const policy = await db.approvalPolicy.findUnique({
     where: {
       workspaceId_subjectType: {
         workspaceId,

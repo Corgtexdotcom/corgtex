@@ -1525,8 +1525,6 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     workspaceId: params.workspaceId,
   });
 
-  const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL");
-
   return prisma.$transaction(async (tx) => {
     await acquireProposalAdvisoryLock(tx, params.proposalId);
 
@@ -1540,6 +1538,7 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     invariant(proposal.status === "DRAFT", 400, "INVALID_STATE", "Only draft proposals can be opened.");
     await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });
 
+    const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL", tx);
     const admission = await captureHumanArtifactInputAdvance({ tx, actor, workspaceId: params.workspaceId,
       artifact: { kind: "Proposal", id: proposal.id }, before: proposal });
     const openedAt = new Date();

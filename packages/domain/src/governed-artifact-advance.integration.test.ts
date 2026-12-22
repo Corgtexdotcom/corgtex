@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
 import * as lineage from "./source-lineage";
-import { publishProposal, submitProposal, returnProposalToDraft } from "./proposals";
+import { publishProposal, submitProposal, resolveProposal, returnProposalToDraft } from "./proposals";
 import { meetingAgendaInputProjection, meetingTranscriptInputProjection } from "./meeting-intelligence-context";
 
 beforeEach(truncateAllTables);
@@ -57,6 +57,46 @@ describe("governed artifact epoch advancement", () => {
   });
 });
 
+
+it.each([false, true])("lets another member adopt the published text after opening a private draft (resubmit=%s)", async resubmit => {
+  const { workspace, actor, otherActor, member } = await fixture();
+  const workspaceId = workspace.id;
+  const policy = await prisma.approvalPolicy.create({ data: {
+    workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", minApproverCount: 1, decisionWindowHours: 72,
+  } });
+  const proposal = await prisma.proposal.create({ data: {
+    workspaceId, authorUserId: member.userId, title: "Winter pickup", bodyMd: "Review after two weeks.", isPrivate: true,
+  } });
+  await prisma.$transaction(tx => lineage.recordArtifactInputLineage({ tx, actor, workspaceId,
+    artifact: { kind: "Proposal", id: proposal.id }, content: proposal, origin: "HUMAN_ORIGINAL", inputs: [] }));
+  const params = { workspaceId, proposalId: proposal.id };
+  const { flowId } = await submitProposal(actor, params);
+  if (resubmit) {
+    await returnProposalToDraft(actor, params);
+    const closed = await prisma.approvalFlow.findUniqueOrThrow({ where: { id: flowId } });
+    expect(await lineage.readableArtifactIds(otherActor, workspaceId, "ApprovalFlow", [closed])).toEqual(new Set());
+    await prisma.approvalPolicy.update({ where: { id: policy.id }, data: { minApproverCount: 2 } });
+    await submitProposal(actor, params);
+  }
+  const flow = await prisma.approvalFlow.findUniqueOrThrow({ where: { id: flowId } });
+  expect(flow).toMatchObject({ status: "ACTIVE", minApproverCount: resubmit ? 2 : 1 });
+  expect(await lineage.readableArtifactIds(otherActor, workspaceId, "ApprovalFlow", [flow])).toEqual(new Set([flowId]));
+  await resolveProposal(otherActor, { ...params, outcome: "ADOPTED", decisionMd: "Approved for trial." });
+  expect(await prisma.policyCorpus.findUnique({ where: { proposalId: proposal.id } }))
+    .toMatchObject({ workspaceId, bodyMd: proposal.bodyMd });
+});
+
+it("does not replace a live review when opening a draft", async () => {
+  const { workspace, actor, proposal } = await fixture();
+  const workspaceId = workspace.id;
+  await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 72 } });
+  const active = await prisma.approvalFlow.create({ data: {
+    workspaceId, subjectId: proposal.id, subjectType: "PROPOSAL", mode: "CONSENT", status: "ACTIVE",
+  } });
+  await expect(submitProposal(actor, { workspaceId, proposalId: proposal.id })).rejects.toMatchObject({ code: "INVALID_STATE" });
+  expect(await prisma.approvalFlow.findUnique({ where: { id: active.id } })).toEqual(active);
+  expect(await prisma.proposal.findUnique({ where: { id: proposal.id } })).toMatchObject({ status: "DRAFT", isPrivate: true });
+});
 
 it("carries a derived proposal through submit and return-to-private draft", async () => {
   const f = await fixture();
