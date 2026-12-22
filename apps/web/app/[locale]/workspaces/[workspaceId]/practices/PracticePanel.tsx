@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
@@ -130,6 +130,15 @@ function History({ record, focused, person, cost, date }: Lookup & { record: Pra
   );
 }
 
+function ConflictNotice({ children }: { children: ReactNode }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView({ block: "center" });
+  }, []);
+  return <p className={styles.notice} role="status" tabIndex={-1} ref={notice}>{children}</p>;
+}
+
 function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDenied, onConflict, updated, ...lookup }: Panel & Lookup & {
   onDenied: () => void; onConflict: () => void; updated: boolean;
   record: PracticeRecord; busy: Tool | null; onUse: (tool: Tool) => void;
@@ -146,15 +155,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
   const active = phase === "ACTIVE";
   const open = phase === "OPEN";
   const link = `?case=${encodeURIComponent(caseId)}`;
-  const [stale, setStale] = useState(false);
-
-  const notice = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    if (updated && notice.current) {
-      notice.current.focus({ preventScroll: true });
-      notice.current.scrollIntoView({ block: "center" });
-    }
-  }, [updated]);
+  const [stale, setStale] = useState<"expired" | "conflict">();
 
   // Do not continue showing a trial as effective on a tab that stayed open past expiry.
   useEffect(() => {
@@ -166,7 +167,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
       const delay = deadline - Date.now();
       if (delay > 0) timer = setTimeout(check, Math.min(delay, 2_147_000_000));
       else {
-        setStale(true);
+        setStale("expired");
         router.refresh();
       }
     };
@@ -174,7 +175,12 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
     return () => clearTimeout(timer);
   }, [active, endsAt, now, open, phase, router]);
 
-  if (stale) return <p role="alert">{t("refreshing")} <a className="nr-link" href={link}>{t("reload")}</a></p>;
+  if (stale) return (
+    <p role="alert">
+      {t(stale === "expired" ? "refreshing" : "errors.VERSION_CONFLICT")}{" "}
+      <a className="nr-link" href={link}>{t("reload")}</a>
+    </p>
+  );
 
   return (
     <article className={styles.card} data-method={method} data-case-id={caseId} data-version={version} data-phase={phase} data-ready={ready}>
@@ -190,10 +196,10 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
       </header>
       <div className={styles.body}>
         {updated && (
-          <p className={styles.notice} role="status" tabIndex={-1} ref={notice}>
+          <ConflictNotice>
             {method === "SHIFT" && active && state.ownerId
               ? t("covered", { name: person(state.ownerId) }) : t("updated")}
-          </p>
+          </ConflictNotice>
         )}
         <div className={styles.summary}>
           <div className={styles.situation}>
@@ -226,7 +232,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
         {actions.length > 0 && (
           <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
             onConflict={() => {
-              setStale(true);
+              setStale("conflict");
               onConflict();
               router.refresh();
             }} />
@@ -261,7 +267,16 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [denied, setDenied] = useState(false);
-  const [conflict, setConflict] = useState<Pick<PracticeRecord, "caseId" | "version">>();
+  // Announce only the render requested by the conflict. Later foreground checks
+  // must not pull focus out of another record's draft.
+  const conflict = useRef<string | null>(null);
+  const [notice, setNotice] = useState<{ caseId: string; source: PracticeBoard }>();
+  useEffect(() => {
+    const caseId = conflict.current;
+    conflict.current = null;
+    setNotice(caseId ? { caseId, source: board } : undefined);
+  }, [board]);
+  const updatedId = notice?.source === board ? notice.caseId : undefined;
 
   function discardBoard() {
     pending.current?.abort();
@@ -359,6 +374,12 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
         {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
         <span className={styles.printNote}> {t("printNote")}</span>
       </p>
+      {updatedId && !board.items.some(record => record.caseId === updatedId) && (
+        <ConflictNotice>
+          {t("offPage")}{" "}
+          <a className="nr-link" href={`?case=${encodeURIComponent(updatedId)}`}>{t("openUpdated")}</a>
+        </ConflictNotice>
+      )}
       {board.isAdmin && !focused && <NewPractice onDenied={discardBoard} board={board} workspaceId={workspaceId} preset={preset} />}
       {board.items.length === 0 && (board.page > 1
         ? <p className="muted">{t("last")}</p>
@@ -366,8 +387,8 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
       {board.items.map(record => (
         <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
           record={record} board={board} focused={focused} workspaceId={workspaceId}
-          onDenied={discardBoard} onConflict={() => setConflict({ caseId: record.caseId, version: record.version })}
-          updated={conflict?.caseId === record.caseId && conflict.version < record.version}
+          onDenied={discardBoard} onConflict={() => { conflict.current = record.caseId; }}
+          updated={updatedId === record.caseId}
           busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
       ))}
       {!focused && (board.page > 1 || board.hasMore) && (

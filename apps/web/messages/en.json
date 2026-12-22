@@ -269,6 +269,8 @@
     "retry": "Retry same request",
     "updated": "The record changed. Your response wasn’t saved. Check the current terms below.",
     "covered": "{name} is covering this shift. Your response wasn’t saved.",
+    "offPage": "This record changed and moved to another page. Your response wasn’t saved.",
+    "openUpdated": "Open the updated record",
     "accessChanged": "Access to this record could not be confirmed. Reload to check your access.",
     "errors": {
       "INVALID_INPUT": "Check the fields, eligible members and future end time. Use up to two decimal places for euros.",
