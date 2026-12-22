@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -220,5 +220,25 @@ describe("company map", () => {
     const { company } = makeIndex(data);
     expect(company.endpoints).toEqual([]);
     expect(company.plots[0].site.kind).toBe("service");
+  });
+});
+
+describe("handoff revalidation", () => {
+  const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionUpdatedAt: "v1" } as const;
+  const reply = { ...open, id: "reply" };
+  const hidden = { id: open.id, actionId: null, actionStatus: null, actionUpdatedAt: null };
+
+  it("distinguishes task changes from paging and message order", () => {
+    expect(changedHandoffs([open, reply], [reply, open])).toEqual(new Set());
+    expect(changedHandoffs([open], [{ ...reply, actionUpdatedAt: "v2" }])).toEqual(new Set());
+    expect(changedHandoffs([open], [{ ...open, actionUpdatedAt: "v2" }])).toEqual(new Set(["report"]));
+  });
+
+  it("invalidates both sides once on completion, reopening and loss or restoration of access", () => {
+    const done = { ...open, actionStatus: "COMPLETED" } as const;
+    expect(changedHandoffs([open, reply], [done, { ...done, id: reply.id }])).toEqual(new Set(["report"]));
+    expect(changedHandoffs([done], [open])).toEqual(new Set(["report"]));
+    expect(changedHandoffs([open], [hidden])).toEqual(new Set(["report"]));
+    expect(changedHandoffs([hidden], [open])).toEqual(new Set(["report"]));
   });
 });

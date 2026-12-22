@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 it("checks visible tabs on return and history restore, and stops on cleanup", async () => {
-  const read = vi.fn(async () => {});
+  const read = vi.fn(async (_signal: AbortSignal, _foreground: boolean) => {});
   const stop = watchVisiblePage(read, 12000);
   Object.assign(document, { hidden: true });
   await vi.advanceTimersByTimeAsync(24000);
@@ -26,7 +26,7 @@ it("checks visible tabs on return and history restore, and stops on cleanup", as
   window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
   expect(read).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(12000);
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read.mock.calls.map(([, foreground]) => foreground)).toEqual([true, true, true, false]);
   stop();
   window.dispatchEvent(new Event("focus"));
   await vi.advanceTimersByTimeAsync(24000);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAction, updateAction } from "./actions";
+import { createAction, returnActionToDraft, updateAction } from "./actions";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { worldInboxSignal } from "./world";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
@@ -42,7 +42,8 @@ describe("direct conversations and consensual action handoffs", () => {
       const { items } = await readWorldInbox(viewer.actor, workspaceId);
       expect(items).toEqual([{
         id: one.id, senderId: owner.memberId, recipientId: partner.memberId, kind: "CHAT", body: "Need some help?",
-        actionId: null, actionTitle: null, status: null, offerId: null, createdAt: expect.any(String),
+        actionId: null, actionTitle: null, actionStatus: null, actionUpdatedAt: null,
+        status: null, offerId: null, createdAt: expect.any(String),
       }]);
     }
     for (const viewer of [admin, observer]) {
@@ -82,6 +83,33 @@ describe("direct conversations and consensual action handoffs", () => {
     }
     await expect(commandWorldInbox(owner.actor, workspaceId, reply("WITHDRAW", sent.id)))
       .rejects.toMatchObject({ code: "OFFER_CLOSED" });
+  });
+
+  it("keeps acceptance history separate from the current outcome and redacts withdrawn work", async () => {
+    const { workspaceId, owner, partner, admin, action, offer } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    const accepted = await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id));
+    const target = { workspaceId, actionId: action.id };
+    const conversation = async () => (await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId })).items;
+    const completedVia = "Inspection passed, evidence in the dispatch log.";
+    const done = await updateAction(partner.actor, { ...target, status: "COMPLETED", completedVia });
+    const completed = await conversation();
+    const result = { actionId: action.id, actionStatus: "COMPLETED", actionUpdatedAt: done.updatedAt.toISOString() };
+    expect(completed).toMatchObject([
+      { ...result, id: sent.id, kind: "OFFER", status: "accepted", body: offer.body },
+      { ...result, id: accepted.id, kind: "ACCEPT", offerId: sent.id },
+    ]);
+    expect(JSON.stringify(completed)).not.toContain(completedVia);
+    expect(JSON.stringify(completed)).not.toContain(action.bodyMd);
+
+    const reopened = await updateAction(partner.actor, { ...target, status: "OPEN", expectedVersion: done.version });
+    expect(reopened.version).toBe(done.version);
+    const open = { actionStatus: "OPEN", actionUpdatedAt: reopened.updatedAt.toISOString() };
+    expect(await conversation()).toMatchObject([{ ...open, status: "accepted" }, { ...open, kind: "ACCEPT" }]);
+
+    await returnActionToDraft(admin.actor, target);
+    const hidden = { actionId: null, actionTitle: null, actionStatus: null, actionUpdatedAt: null, body: "" };
+    expect(await conversation()).toMatchObject([{ ...hidden, status: "accepted" }, { ...hidden, kind: "ACCEPT" }]);
   });
 
   it("lets recipients decline and senders withdraw without changing shared work", async () => {

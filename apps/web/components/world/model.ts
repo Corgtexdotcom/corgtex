@@ -17,6 +17,22 @@ export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"
   return known.size !== owners.memberIds.length || owners.memberIds.some(id => !known.has(id));
 }
 
+// Paging can replace the entire conversation. Only compare events that
+// survived both authorized reads, never infer a withdrawal from a page edge.
+type Handoff = Pick<Data["inbox"]["items"][number], "id" | "actionId" | "actionStatus" | "actionUpdatedAt">;
+export function changedHandoffs(previous: Handoff[], current: Handoff[]) {
+  const known = new Map(previous.map(item => [item.id, item]));
+  const changed = new Set<string>();
+  for (const item of current) {
+    const prior = known.get(item.id);
+    if (!prior || (prior.actionId === item.actionId && prior.actionStatus === item.actionStatus
+      && prior.actionUpdatedAt === item.actionUpdatedAt)) continue;
+    if (prior.actionId) changed.add(prior.actionId);
+    if (item.actionId) changed.add(item.actionId);
+  }
+  return changed;
+}
+
 export type Focus = { kind: string; id: string; stage?: number };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {

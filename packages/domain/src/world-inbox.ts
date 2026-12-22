@@ -35,6 +35,8 @@ export type WorldInboxItem = {
   offerId: string | null;
   actionId: string | null;
   actionTitle: string | null;
+  actionStatus: Action["status"] | null;
+  actionUpdatedAt: string | null;
   status: "pending" | "stale" | "accepted" | "declined" | "withdrawn" | null;
   createdAt: string;
 };
@@ -232,6 +234,9 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
   return {
     id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
     body: kind === "CHAT" || action ? row.body : "", actionId: action?.id ?? null, actionTitle: action?.title ?? null,
+    // The offer decision is historical. Only the currently admitted task can
+    // supply its state. The result and evidence stay on the full record.
+    actionStatus: action?.status ?? null, actionUpdatedAt: action?.updatedAt.toISOString() ?? null,
   };
 }
 

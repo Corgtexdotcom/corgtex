@@ -6,7 +6,7 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, sceneAt,
+  changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, sceneAt,
   type Data, type Focus, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -46,6 +46,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const directoryRoles = useRef(initial.roles);
   const lastOperations = useRef(0);
   const fullRead = useRef(0);
+  const inboxItems = useRef(initial.inbox.items);
+  const lastInbox = useRef(0);
   const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
   const retry = useRef<{ payload: string; requestId: string } | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -61,6 +63,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const q = term.trim().toLowerCase();
   const results = useMemo(() => index.find(q), [index, q]);
   const watchedEvent = focus.kind === "person" ? data.inbox.items.find(item => personId(item, data) === focus.id)?.id : undefined;
+  const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
+    focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
+    || (focus.kind === "home" && item.status === "pending")));
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
   const refresh = useCallback(async (next: Pages, part?: Part): Promise<boolean> => {
@@ -100,7 +105,19 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         setOpening(false);
         setNotice(previous => previous?.stale ? undefined : previous);
       }
-      if (!next.before && !next.peerId && patch.inbox) seen.current = patch.inbox.items.at(-1)?.id ?? null;
+      if (patch.inbox) {
+        const changed = partial && changedHandoffs(inboxItems.current, patch.inbox.items);
+        lastInbox.current = Date.now();
+        inboxItems.current = patch.inbox.items;
+        if (!next.before && !next.peerId) seen.current = patch.inbox.items.at(-1)?.id ?? null;
+        if (changed && changed.size) {
+          // Remove superseded rows immediately, even if restoring the current
+          // directory fails. Keep the conversation mounted and its draft intact.
+          setData(previous => ({ ...previous, ...patch, actions: previous.actions.filter(a => !changed.has(a.id)) }));
+          setPages(next);
+          return refresh(next);
+        }
+      }
       setData(previous => ({ ...previous, ...patch }));
       setPages(next);
       return true;
@@ -126,7 +143,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   useEffect(() => {
     if (denied) return;
     let last = Date.now();
-    return watchVisiblePage(async abort => {
+    return watchVisiblePage(async (abort, foreground) => {
       if (request.current || sending.current) return;
       try {
         const query = new URLSearchParams({ signal: "1" });
@@ -157,15 +174,19 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const updateAgent = watchAgent && Date.now() - last > 5500;
         // A new chat must not replace the page of history someone is reading.
         const incoming = !pages.before && signal.event !== seen.current;
-        if (expired || incoming || updateRoutes || updateAgent) {
+        // Finishing, reopening or withdrawing a task writes no chat event.
+        // Recheck just the visible inbox page, including older conversations.
+        const checkHandoffs = watchHandoffs && (foreground || Date.now() - lastInbox.current >= 12000);
+        if (expired || incoming || checkHandoffs || updateRoutes || updateAgent) {
           last = Date.now();
           const part = expired ? undefined : incoming ? signal.chat ? "inbox" : undefined
+            : updateRoutes && !foreground ? "operations" : checkHandoffs ? "inbox"
             : updateRoutes ? "operations" : "agents";
           if (await refresh(pages, part) && incoming && !abort.aborted) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent, watchHandoffs]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);

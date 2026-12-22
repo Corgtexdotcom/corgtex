@@ -587,7 +587,7 @@ export default async function ActionDetailPage({
       </WorkItemConversationSurface>
 
       {action.status === "COMPLETED" && action.completedVia && (
-        <section className="ws-section" style={{ marginBottom: 48 }}>
+        <section id="completion" className="ws-section" style={{ marginBottom: 48, scrollMarginTop: 96 }}>
           <h2 className="nr-section-header">{t("sectionCompletion")}</h2>
           <div className="nr-item">
             <MarkdownRenderer markdown={action.completedVia} variant="document" />
