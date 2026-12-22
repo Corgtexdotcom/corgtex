@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
-import { DeliveryFields, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
+import { DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
 
@@ -16,8 +16,6 @@ type Stage = Flow["stages"][number];
 type Batch = Data["batches"][number];
 type RouteProps = PanelProps & { flow: Flow };
 type BatchProps = RouteProps & { batch: Batch };
-const number = new Intl.NumberFormat("en-US");
-const count = (n: number) => number.format(n);
 const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const status = { incoming: "Inbound", active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
 const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";

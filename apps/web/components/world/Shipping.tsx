@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
 import { deliveryProgress } from "./company";
-import { count, type Data, type PanelProps } from "./model";
+import type { Data, PanelProps } from "./model";
 import s from "./world.module.css";
 import css from "./shipping.module.css";
 
@@ -15,6 +15,7 @@ export function inTransit(batch: Batch): batch is MovingBatch {
   return !!batch.delivery && !batch.delivery.arrivedAt;
 }
 
+export const formatUnits = new Intl.NumberFormat("en-US").format;
 const dateOptions: Intl.DateTimeFormatOptions = {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 };
@@ -96,15 +97,15 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
     event.preventDefault();
     if (!valid || busy) return;
     void send({ kind: "arrive", batchId: batch.id, version: batch.version, units },
-      `${count(units)} received · ${count(balance)} still due`);
+      `${formatUnits(units)} received · ${formatUnits(balance)} still due`);
   }}>
     <label>Quantity received
       <input autoFocus type="number" inputMode="numeric" required min={1} max={batch.units - 1} step={1}
         value={value} onChange={event => setValue(event.target.value)} aria-describedby="receipt-balance" />
     </label>
     <p className={s.block} id="receipt-balance" aria-live="polite">
-      {valid ? `${count(units)} ${flow.unit} into ${flow.stages[0].name} · ${count(balance)} still due from ${batch.supplier}`
-        : `Enter a whole number from 1 to ${count(batch.units - 1)}. The rest will stay in transit.`}
+      {valid ? `${formatUnits(units)} ${flow.unit} into ${flow.stages[0].name} · ${formatUnits(balance)} still due from ${batch.supplier}`
+        : `Enter a whole number from 1 to ${formatUnits(batch.units - 1)}. The rest will stay in transit.`}
     </p>
     <div className={s.row}>
       <button className={s.primary} disabled={busy || !valid}>Save partial receipt</button>
