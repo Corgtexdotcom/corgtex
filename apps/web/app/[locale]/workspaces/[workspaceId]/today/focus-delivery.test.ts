@@ -29,7 +29,7 @@ describe("Focus delivery", () => {
       `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2`,
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
-    expect((await read())?.received).toBeUndefined();
+    expect(await read()).toMatchObject({ direction: "inbound", received: undefined });
   });
 
   it("shows the active dispatch even on a former inbound order and clears it on confirmation or reassignment", async () => {
@@ -37,19 +37,16 @@ describe("Focus delivery", () => {
     const selected = {
       ...batch, status: "shipped", delivery: trip, dispatchEta: "2026-12-24T04:30:00.000Z", received: 20,
     };
-    const fetch = vi.fn();
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: selected } }));
     vi.stubGlobal("fetch", fetch);
-    for (const selectedBatch of [selected, { ...selected, canAct: false },
-      { ...selected, delivery: { ...trip, arrivedAt: trip.eta } }, { ...selected, delivery }]) {
-      fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch } }));
-    }
     expect(await read()).toEqual({
       label: "Oak A", direction: "outbound", flow: "Mill", stage: "Intake", roleId: "receiver",
       shipped: 12, unit: "logs", destination: trip.destination, eta: trip.eta, dispatchEta: selected.dispatchEta,
     });
-    expect(await read()).toBeNull();
-    expect(await read()).toBeNull();
-    expect(await read()).toBeNull();
+    for (const change of [{ canAct: false }, { delivery: { ...trip, arrivedAt: trip.eta } }, { delivery }]) {
+      fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: { ...selected, ...change } } }));
+      expect(await read()).toBeNull();
+    }
   });
 
   it("clears the view on reassignment, completion, mismatched identity or loss of access", async () => {
