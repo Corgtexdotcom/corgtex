@@ -71,14 +71,17 @@ export async function readWorldMap(actor: AppActor, workspaceId: string): Promis
   };
 }
 
-const updateQuery = query.extend({ part: z.enum(["agents", "operations", "inbox"]) });
+const updateQuery = query.extend({
+  part: z.enum(["agents", "operations", "inbox"]),
+  flowId: z.uuid().optional(), stage: z.coerce.number().int().min(0).max(7).optional(),
+});
 
 // Polling a run or moving a shipment must not scan every member and task.
 // Re-admit only references used by this update. Scope comes from the server.
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage, batchId } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage } = parsed.data;
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   async function update(): Promise<Partial<WorldSnapshot>> {
@@ -98,9 +101,20 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
       : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId });
   }
   const changes = await update();
+  // Only a visible route can select a roster. Follow the lot if it changed stages.
+  const batch = changes.selectedBatch;
+  const flow = changes.flows?.find(f => f.id === (batchId ? batch?.flowId : flowId));
+  const index = batchId ? batch?.stage : stage;
+  const current = index === undefined ? undefined : flow?.stages[index];
+  let owners;
+  if (current?.circleId) {
+    const { circleId, roleId } = current;
+    const { roles } = await readWorldDirectory(actor, workspaceId, { circleId, roleId });
+    owners = { circleId, roleId, memberIds: [...new Set(roles.flatMap(role => role.memberIds))] };
+  }
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");
-  return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes };
+  return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes, owners };
 }
 
 export async function commandWorld(actor: AppActor, workspaceId: string, body: unknown) {

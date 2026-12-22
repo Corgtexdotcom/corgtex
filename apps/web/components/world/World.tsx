@@ -5,7 +5,10 @@ import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBi
 import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
-import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, personId, sceneAt, type Data, type Focus, type PanelProps } from "./model";
+import {
+  entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, sceneAt,
+  type Data, type Focus, type PanelProps, type WorldUpdate,
+} from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
@@ -33,6 +36,8 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
   const selectedBatch = useRef<string | undefined>(undefined);
+  const selectedStage = useRef<Focus | undefined>(undefined);
+  const directoryRoles = useRef(initial.roles);
   const lastOperations = useRef(0);
   const fullRead = useRef(0);
   const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
@@ -52,7 +57,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const watchedEvent = focus.kind === "person" ? data.inbox.items.find(item => personId(item, data) === focus.id)?.id : undefined;
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
-  const refresh = useCallback(async (next: Pages, part?: Part) => {
+  const refresh = useCallback(async (next: Pages, part?: Part): Promise<boolean> => {
     request.current?.abort();
     const control = new AbortController();
     request.current = control;
@@ -62,11 +67,15 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
       if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
+      if (part === "operations" && selectedStage.current?.stage !== undefined) {
+        query.set("flowId", selectedStage.current.id);
+        query.set("stage", String(selectedStage.current.stage));
+      }
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
       if (control.signal.aborted) return false;
       if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
-      const fresh: Data | { memberId: string; workspaceId: string; accessRevision: string; changes: Partial<Data> } = await response.json();
+      const fresh: Data | WorldUpdate = await response.json();
       if (control.signal.aborted) return false;
       const partial = "changes" in fresh;
       if (fresh.accessRevision !== initial.accessRevision || (partial ? fresh.memberId : fresh.viewer.id) !== me ||
@@ -74,10 +83,14 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
         setDenied(true);
         return false;
       }
+      // Never pair new action permissions with a superseded list of colleagues.
+      // Only a changed roster needs a full read, including the new owners’ profiles.
+      if (partial && ownersChanged(directoryRoles.current, fresh.owners)) return await refresh(next);
       const patch = partial ? fresh.changes : fresh;
       if (patch.flows) lastOperations.current = Date.now();
       if (!partial) {
         fullRead.current = Date.now();
+        directoryRoles.current = fresh.roles;
         setOpening(false);
         setNotice(previous => previous?.stale ? undefined : previous);
       }
@@ -157,6 +170,7 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
     if (sending.current) return;
     const next = nextPath.at(-1)!;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
+    selectedStage.current = next.kind === "stage" ? next : undefined;
     setTerm("");
     setOffer(handoff);
     setPath(nextPath);

@@ -5,7 +5,7 @@ import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
 import { visibleBatches } from "./company";
-import type { PanelProps } from "./model";
+import { stageResponsibility, type PanelProps } from "./model";
 import { DeliveryFields, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
@@ -196,8 +196,7 @@ function Responsibility({ stage, data, go }: Pick<PanelProps, "data" | "go"> & {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(5);
   const circle = data.circles.find(c => c.id === stage.circleId);
-  const roles = data.roles.filter(r => r.circleId === stage.circleId && (!stage.roleId || r.id === stage.roleId));
-  const members = new Set(roles.flatMap(r => r.memberIds));
+  const { roles, members } = stageResponsibility(data.roles, stage);
   const people = data.people.filter(p => members.has(p.id) && p.id !== data.viewer.id && p.name.toLowerCase().includes(search.toLowerCase()));
   return <div className={s.stack}>
     <h3>Responsible</h3>

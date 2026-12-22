@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, sceneAt, type Data } from "./model";
+import { entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -20,6 +20,17 @@ function organization(): Data {
 }
 
 describe("shared world navigation", () => {
+  it("rechecks the directory only for a change of people responsible for the selected stage", () => {
+    const [role, other] = organization().roles;
+    const roles = [{ ...role, memberIds: ["a", "b"] }, { ...other, circleId: role.circleId, memberIds: ["b", "c"] }];
+    const selected = { circleId: role.circleId, roleId: role.id };
+    expect(ownersChanged(roles, undefined)).toBe(false);
+    expect(ownersChanged(roles, { ...selected, memberIds: ["b", "a"] })).toBe(false);
+    expect(ownersChanged(roles, { ...selected, memberIds: ["b", "c"] })).toBe(true);
+    expect(ownersChanged(roles, { ...selected, memberIds: [] })).toBe(true);
+    expect(ownersChanged(roles, { circleId: role.circleId, memberIds: ["a", "b", "c"] })).toBe(false);
+  });
+
   it("finds responsibility by purpose and accountability without assigning the role's work to its holder", () => {
     const data = organization();
     data.circles[0].purpose = "Check the evidence behind reports.";

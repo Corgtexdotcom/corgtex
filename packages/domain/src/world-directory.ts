@@ -99,9 +99,9 @@ async function scan<T extends { id: string }>(
   }
 }
 
-// Partial refreshes only need the circle allowlist or the participants of a
-// server-read conversation. The same admission and release checks apply.
-type Scope = "all" | "circles" | { participants: string[] };
+// Narrow a partial read before scanning. All scopes use the same admission
+// and release checks, including active membership and assignment expiry.
+type Scope = "all" | "circles" | { participants: string[] } | { circleId: string; roleId?: string };
 async function collectDirectory(actor: AppActor, workspaceId: string, { access, memberId, admin }: Access, scope: Scope) {
   const proofs: LineageRoot[][] = [];
   async function admit<T extends { id: string }>(kind: DirectoryKind, records: T[]) {
@@ -114,12 +114,19 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   const names = await captureReadableDigestInputs({ actor, workspaceId, kind: "Workspace", records: [workspace] });
   proofs.push(names.roots);
 
+  const owners = typeof scope === "object" && "circleId" in scope ? scope : undefined;
+  const participants = typeof scope === "object" && "participants" in scope ? scope.participants : undefined;
+  const active = { workspaceId, archivedAt: null, ...(owners && { id: owners.circleId }) };
+  const openRole = { archivedAt: null, circle: active, ...(owners?.roleId && { id: owners.roleId }) };
+  const assignments = { role: openRole, ...activeRoleAssignmentWhere() };
   const members: Parameters<typeof indexRoster>[0][number][] = [];
   if (scope !== "circles" && access.members !== "none") {
     await scan(75, after => prisma.member.findMany({
-      where: { ...eligible(workspaceId), id: {
-        ...(after && { gt: after }), ...(scope !== "all" && { in: scope.participants }),
-      } },
+      where: {
+        ...eligible(workspaceId),
+        id: { ...(after && { gt: after }), ...(participants && { in: participants }) },
+        ...(owners && { roleAssignments: { some: assignments } }),
+      },
       select: { id: true, practiceEpoch: true, user: { select: { id: true, displayName: true } } },
       orderBy: { id: "asc" }, take: 75,
     }), async rows => {
@@ -133,10 +140,9 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   const viewer = { id: memberId, name: roster.get(memberId)?.name ?? "You", admin };
 
   const circles: { id: string; name: string; purpose: string; parentId: string | null }[] = [];
-  const active = { workspaceId, archivedAt: null };
-  if (typeof scope === "string" && access.circles !== "none") {
+  if (!participants && access.circles !== "none") {
     await scan(75, after => prisma.circle.findMany({
-      where: { ...active, ...(after && { id: { gt: after } }) },
+      where: { AND: [active], ...(after && { id: { gt: after } }) },
       select: { id: true, name: true, purposeMd: true, parentCircleId: true }, orderBy: { id: "asc" }, take: 75,
     }), async rows => {
       for (const { id, name, purposeMd, parentCircleId } of await admit("Circle", rows)) {
@@ -150,10 +156,9 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   const roles = new Map<string, {
     id: string; circleId: string; name: string; purpose: string; accountabilities: string[]; memberIds: string[];
   }>();
-  const openRole = { archivedAt: null, circle: active };
-  if (scope === "all" && access.roles !== "none" && circles.length) {
+  if ((scope === "all" || owners) && access.roles !== "none" && circles.length) {
     await scan(75, after => prisma.role.findMany({
-      where: { ...openRole, ...(after && { id: { gt: after } }) },
+      where: { AND: [openRole], ...(after && { id: { gt: after } }) },
       select: { id: true, name: true, circleId: true, purposeMd: true, accountabilities: true },
       orderBy: { id: "asc" }, take: 75,
     }), async rows => {
@@ -166,7 +171,7 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   }
   let expiresAt = Infinity;
   if (roles.size && people.length) {
-    const filter = { ...activeRoleAssignmentWhere(), member: eligible(workspaceId), role: openRole };
+    const filter = { ...assignments, member: eligible(workspaceId) };
     await scan(75, after => prisma.roleAssignment.findMany({
       where: { ...filter, ...(after && { id: { gt: after } }) },
       select: { id: true, roleId: true, memberId: true, expiresAt: true }, orderBy: { id: "asc" }, take: 75,

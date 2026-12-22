@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
+import { reassignRole } from "./roles";
+import { readWorldUpdate } from "./world";
 import { commandWorldOperations as command, readWorldOperations as read } from "./world-operations";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -30,6 +32,25 @@ const advance = (batchId: string | null, version: number, units = 100) =>
   ({ kind: "advance", requestId: randomUUID(), batchId, version, units });
 
 describe("World production operations", () => {
+  it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    const { circleId, roleId } = create.stages[0];
+    const poll = (selection: object) => readWorldUpdate(partner.actor, workspaceId, { part: "operations", ...selection });
+    const before = await poll({ batchId });
+    expect(before.owners).toMatchObject({ circleId, roleId, memberIds: [owner.memberId] });
+    expect(before.changes.selectedBatch?.canAct).toBe(false);
+    await reassignRole(admin.actor, { workspaceId, roleId: roleId!, fromMemberId: owner.memberId, toMemberId: partner.memberId });
+    const after = await poll({ batchId });
+    expect(after.changes.selectedBatch?.canAct).toBe(true);
+    expect(after.owners).toEqual({ circleId, roleId, memberIds: [partner.memberId] });
+    expect((await poll({ flowId, stage: "0" })).owners).toEqual(after.owners);
+    expect((await poll({ flowId: randomUUID(), stage: "0" })).owners).toBeUndefined();
+    expect((await poll({})).owners).toBeUndefined();
+    for (const key of ["people", "actions", "roles"]) expect(after.changes).not.toHaveProperty(key);
+  });
+
   it("moves authority with the batch, records a quality exception and ships exactly the released quantity", async () => {
     const { workspaceId, admin, owner, partner, visible, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
