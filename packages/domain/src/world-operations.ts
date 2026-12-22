@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
@@ -15,6 +17,12 @@ type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
 const flowLimit = 64;
 const batchLimit = 96;
 const historyLimit = 8;
+
+// One extra opening event per visible batch keeps the order quantity and the
+// source of a partial receipt available even after the recent history rolls off.
+const order = z.object({ kind: z.literal("expect"), units: z.int().positive() });
+const portionOrigin = z.object({ kind: z.literal("receivedPortion"), sourceBatchId: worldBatchId });
+const partialReceipt = z.object({ kind: z.literal("arrive"), receiptBatchId: worldBatchId });
 
 // A flow is one shared record. Hiding just part of the route could disclose
 // another circle's work or make its controls appear to be unassigned.
@@ -162,16 +170,28 @@ export async function readWorldOperations(
     const shown = [...records.values()];
     const turns = shown.length ? await tx.worldFlowEvent.findMany({
       where: { workspaceId, OR: shown.map(b => ({
-        flowId: b.flowId, batchId: b.id, version: { gt: b.version - historyLimit, lte: b.version },
+        flowId: b.flowId, batchId: b.id,
+        OR: [{ version: 1 }, { version: { gt: b.version - historyLimit, lte: b.version } }],
       })) },
-      select: { batchId: true, version: true, createdAt: true, summary: true },
+      select: { batchId: true, version: true, createdAt: true, summary: true, command: true },
       orderBy: { version: "asc" },
     }) : [];
     const history = new Map<string, WorldBatch["events"]>();
+    const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId">>();
     for (const t of turns) {
       if (!t.batchId) continue;
+      const command = t.command && typeof t.command === "object" && !Array.isArray(t.command) ? t.command : null;
+      if (t.version === 1) {
+        const expected = command?.kind === "expect" && order.safeParse(command);
+        const portion = command?.kind === "receivedPortion" && portionOrigin.safeParse(command);
+        if (expected && expected.success) origins.set(t.batchId, { expectedUnits: expected.data.units });
+        if (portion && portion.success) origins.set(t.batchId, { sourceBatchId: portion.data.sourceBatchId });
+        if (records.get(t.batchId)!.version > historyLimit) continue;
+      }
       const events = history.get(t.batchId) ?? [];
-      events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString() });
+      const receipt = command?.kind === "arrive" && partialReceipt.safeParse(command);
+      events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString(),
+        ...(receipt && receipt.success && { receiptBatchId: receipt.data.receiptBatchId }) });
       history.set(t.batchId, events);
     }
     const visible = new Map<string, WorldBatch>();
@@ -180,7 +200,7 @@ export async function readWorldOperations(
       const current = byId.get(flowId)!.stages[data.stage];
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
       const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
-      visible.set(id, { id, flowId, label, version, ...data, canAct, events: history.get(id) ?? [] });
+      visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), canAct, events: history.get(id) ?? [] });
     }
     const moreBatches = rows.length > batchLimit;
     return {
@@ -231,7 +251,9 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
       where: { workspaceId_requestId: { workspaceId, requestId } },
     });
     if (prior) {
-      invariant(prior.actorMemberId === actorMemberId && isDeepStrictEqual(prior.command, move),
+      const partial = partialReceipt.safeParse(prior.command);
+      const original = partial.success ? { ...move, receiptBatchId: partial.data.receiptBatchId } : move;
+      invariant(prior.actorMemberId === actorMemberId && isDeepStrictEqual(prior.command, original),
         409, "IDEMPOTENCY_CONFLICT", "Request was already used.");
       return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
     }
@@ -266,7 +288,7 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     invariant(stage && access.canAct(stage), 403, "FORBIDDEN", "Only the current stage owner can act here.");
     invariant(!("version" in move) || move.version === row?.version, 409, "VERSION_CONFLICT",
       "Review the latest change before acting.");
-    const { state, summary } = nextWorldBatch(definition, old, move);
+    const { state, summary, portion } = nextWorldBatch(definition, old, move);
     const version = (row?.version ?? 0) + 1;
     const closed = isWorldBatchClosed(state);
     let batchId: string;
@@ -284,7 +306,28 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
       batchId = move.batchId;
     }
     const receipt = { batchId, flowId, version };
-    await tx.worldFlowEvent.create({ data: { ...receipt, ...event, summary } });
+    let recorded: Prisma.InputJsonValue = move;
+    if (portion && row) {
+      const first = await tx.worldFlowEvent.findFirst({
+        where: { workspaceId, flowId, batchId, version: 1 }, select: { command: true },
+      });
+      const ordered = parseRecord(order.safeParse(first?.command)).units;
+      const end = ordered - state.units;
+      invariant(end >= portion.units, 409, "INVALID_STATE", "Review the original delivery quantity.");
+      const label = `${row.label} · ${end - portion.units + 1}–${end}`;
+      const stock = await tx.worldBatch.create({
+        data: { workspaceId, flowId, label, version: 1, state: portion, closed: false },
+      });
+      // This server-only link is never accepted as client input. Both legs and
+      // both receipts commit together under the same request and delivery locks.
+      await tx.worldFlowEvent.create({ data: {
+        workspaceId, flowId, batchId: stock.id, actorMemberId, requestId: randomUUID(), version: 1,
+        command: { kind: "receivedPortion", sourceBatchId: row.id, sourceVersion: version },
+        summary: `Received ${portion.units} ${definition.unit} from ${portion.supplier} against ${row.label}.`,
+      } });
+      recorded = { ...move, receiptBatchId: stock.id };
+    }
+    await tx.worldFlowEvent.create({ data: { ...receipt, ...event, command: recorded, summary } });
     return receipt;
   }, { timeout: 15_000 });
 }

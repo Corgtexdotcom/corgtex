@@ -2,6 +2,7 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "@corgtex/domain";
 import { MemberDayPage, type DayProps } from "./MemberDayPage";
+import { DeliveryFocus } from "./DeliveryFocus";
 import { DayPanel } from "./DayPanel";
 import { ProfileName } from "./ProfileName";
 import { StartWork } from "./StartWork";
@@ -64,6 +65,30 @@ describe("Focus entry from Today", () => {
     expect(generic.props.initialAction).toBeUndefined();
     expect(mocks.brief).not.toHaveBeenCalled();
     expect(mocks.actions).not.toHaveBeenCalled();
+  });
+
+  it("opens an exact shipment only inside authorized Focus and preserves the flow page", async () => {
+    const query = { focus: "1", batchId: "e5e8bdf7-2de6-4461-b981-d349c06d8051" };
+    const page = await open({ ...query, flowPage: "12" });
+    expect(page.type).toBe(DeliveryFocus);
+    expect(page.props).toEqual({
+      base: "/en/workspaces/studio", workspaceId: "studio", memberId: "viewer", batchId: query.batchId, flowPage: 12,
+    });
+    expect(mocks.focus).toHaveBeenCalledExactlyOnceWith(actor, "studio");
+    expect((await open(query)).props.flowPage).toBe(1);
+    mocks.world.mockResolvedValue(false);
+    expect((await open(query)).type).toBe(TaskFocus);
+    expect(mocks.brief).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed and ambiguous shipment links before opening any work", async () => {
+    const batchId = "e5e8bdf7-2de6-4461-b981-d349c06d8051";
+    for (const invalid of [
+      { batchId: "" }, { batchId: "lot" }, { batchId: [batchId, batchId] }, { action: "task-99" },
+      { focus: "0" }, { flowPage: "0" }, { flowPage: "1.2" }, { flowPage: "100001" }, { flowPage: ["1", "2"] },
+    ]) await expect(open({ batchId, focus: "1", ...invalid })).rejects.toThrow("not found");
+    expect(mocks.focus).not.toHaveBeenCalled();
+    expect(mocks.brief).not.toHaveBeenCalled();
   });
 
   it("rejects lost membership instead of falling back to another view", async () => {

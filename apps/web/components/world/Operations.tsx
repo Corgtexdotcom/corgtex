@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
-import { DeliveryFields, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
+import { DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
 
@@ -16,8 +16,6 @@ type Stage = Flow["stages"][number];
 type Batch = Data["batches"][number];
 type RouteProps = PanelProps & { flow: Flow };
 type BatchProps = RouteProps & { batch: Batch };
-const number = new Intl.NumberFormat("en-US");
-const count = (n: number) => number.format(n);
 const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const status = { incoming: "Inbound", active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
 const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";
@@ -286,6 +284,14 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
   </form>;
 }
 
+function ReceiptLinks({ batch, base, flowPage = 1 }: BatchProps) {
+  if (!base) return null;
+  const link = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
+  if (batch.sourceBatchId) return <a href={link(batch.sourceBatchId)}>View source delivery</a>;
+  const last = batch.events.slice().reverse().find(event => event.receiptBatchId)?.receiptBatchId;
+  return last ? <a href={link(last)}>Open received stock</a> : null;
+}
+
 function BatchDetails(props: BatchProps) {
   const { batch, flow } = props;
   const stage = flow.stages[batch.stage];
@@ -295,18 +301,24 @@ function BatchDetails(props: BatchProps) {
     <small className={s.eyebrow}>Inbound · Received</small>
     <h2>{batch.label}</h2>
     <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
+    {batch.expectedUnits && batch.expectedUnits > batch.received &&
+      <strong>All {count(batch.expectedUnits)} {flow.unit} received across this delivery</strong>}
     <Shipment {...props} />
-    <RecentActivity batch={batch} />
+    <ReceiptLinks {...props} />
+    <RecentActivity {...props} />
   </>;
   return <>
     <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
       : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
     <h2>{batch.label}</h2>
-    {batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
+    {batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
+      ? <p>{count(batch.expectedUnits - batch.units)} of {count(batch.expectedUnits)} {flow.unit} received · <strong>{count(batch.units)} still due</strong></p>
+      : batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
       : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} · {flow.output}</p>
       : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
     {batch.delivery && <Shipment {...props} />}
+    <ReceiptLinks {...props} />
     {batch.question && <div className={s.warning}>
       <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
       <p>{batch.question}</p>
@@ -315,17 +327,19 @@ function BatchDetails(props: BatchProps) {
     {!closed && <div className={s.divider}>
       <Responsibility {...props} stage={stage} />
     </div>}
-    <RecentActivity batch={batch} open={closed} />
+    <RecentActivity {...props} open={closed} />
   </>;
 }
 
-function RecentActivity({ batch, open }: { batch: Batch; open?: boolean }) {
+function RecentActivity({ batch, open, base, flowPage = 1 }: BatchProps & { open?: boolean }) {
   return <details className={s.divider} open={open}>
     <summary>Recent activity</summary>
     <div className={s.stack}>
       {batch.events.slice().reverse().map(event => <div key={event.version}>
         <small className={s.muted}><time dateTime={event.at}>{when.format(new Date(event.at))}</time></small>
         <p>{event.summary}</p>
+        {event.receiptBatchId && base &&
+          <a href={`${base}/world?batchId=${encodeURIComponent(event.receiptBatchId)}&flowPage=${flowPage}`}>View this receipt</a>}
       </div>)}
     </div>
   </details>;

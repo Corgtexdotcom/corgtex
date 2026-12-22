@@ -15,6 +15,7 @@ export function inTransit(batch: Batch): batch is MovingBatch {
   return !!batch.delivery && !batch.delivery.arrivedAt;
 }
 
+export const formatUnits = new Intl.NumberFormat("en-US").format;
 const dateOptions: Intl.DateTimeFormatOptions = {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 };
@@ -87,8 +88,35 @@ export function readDispatch(form: HTMLFormElement) {
 
 type TripProps = PanelProps & { batch: Batch; flow: Flow };
 
-export function Shipment({ batch, flow, go, focus, busy, send }: TripProps) {
-  const [editing, setEditing] = useState(false);
+function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cancel: () => void }) {
+  const [value, setValue] = useState("");
+  const units = Number(value);
+  const valid = Number.isInteger(units) && units > 0 && units < batch.units;
+  const balance = batch.units - units;
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (!valid || busy) return;
+    void send({ kind: "arrive", batchId: batch.id, version: batch.version, units },
+      `${formatUnits(units)} received · ${formatUnits(balance)} still due`);
+  }}>
+    <label>Quantity received
+      <input autoFocus type="number" inputMode="numeric" required min={1} max={batch.units - 1} step={1}
+        value={value} onChange={event => setValue(event.target.value)} aria-describedby="receipt-balance" />
+    </label>
+    <p className={s.block} id="receipt-balance" aria-live="polite">
+      {valid ? `${formatUnits(units)} ${flow.unit} into ${flow.stages[0].name} · ${formatUnits(balance)} still due from ${batch.supplier}`
+        : `Enter a whole number from 1 to ${formatUnits(batch.units - 1)}. The rest will stay in transit.`}
+    </p>
+    <div className={s.row}>
+      <button className={s.primary} disabled={busy || !valid}>Save partial receipt</button>
+      <button type="button" className={s.link} disabled={busy} onClick={cancel}>Cancel</button>
+    </div>
+  </form>;
+}
+
+export function Shipment(props: TripProps) {
+  const { batch, flow, go, focus, busy, send, base, flowPage = 1, focusEnabled } = props;
+  const [editing, setEditing] = useState<"eta" | "partial">();
   const [now, setNow] = useState<number>();
   const trip = batch.delivery;
   const active = inTransit(batch);
@@ -126,7 +154,8 @@ export function Shipment({ batch, flow, go, focus, busy, send }: TripProps) {
       {trip.carrier && <small><Truck size={15} /> {trip.carrier}</small>}
       {active && <small>Position is estimated from travel time. Arrival needs confirmation.</small>}
     </div>
-    {batch.canAct && active && (editing ?
+    {batch.canAct && active && (editing === "partial" ? <PartialReceipt {...props} cancel={() => setEditing(undefined)} />
+      : editing === "eta" ?
       <form onSubmit={event => {
         event.preventDefault();
         const timing = readArrival(event.currentTarget, trip.eta);
@@ -135,7 +164,7 @@ export function Shipment({ batch, flow, go, focus, busy, send }: TripProps) {
         <DeliveryFields currentEta={trip.eta} />
         <div className={s.row}>
           <button className={s.primary} disabled={busy}>Save ETA</button>
-          <button type="button" className={s.link} onClick={() => setEditing(false)}>Cancel</button>
+          <button type="button" className={s.link} onClick={() => setEditing(undefined)}>Cancel</button>
         </div>
       </form> :
       <div className={s.row}>
@@ -143,9 +172,13 @@ export function Shipment({ batch, flow, go, focus, busy, send }: TripProps) {
           onClick={() => send({ kind: "arrive", ...ref }, inbound ? "Batch received" : "Delivery confirmed")}>
           {inbound ? "Confirm receipt" : "Confirm delivery"}
         </button>
-        <button type="button" className={s.link} onClick={() => setEditing(true)}>Change ETA</button>
+        {inbound && batch.units > 1 && <button type="button" disabled={busy}
+          onClick={() => setEditing("partial")}>Receive part</button>}
+        <button type="button" className={s.link} disabled={busy} onClick={() => setEditing("eta")}>Change ETA</button>
       </div>
     )}
+    {inbound && active && batch.canAct && base && focusEnabled &&
+      <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>}
     {focus.kind === "delivery" ?
       <button type="button" className={inbound && !active ? s.primary : s.link} onClick={() => go("batch", batch.id)}>
         <Factory size={16} /> Open factory

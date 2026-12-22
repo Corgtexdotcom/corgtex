@@ -128,6 +128,31 @@ describe("tracked deliveries", () => {
     expect(() => nextWorldBatch(service, start, { ...advance(120), delivery }, sent)).toThrow(/final/);
   });
 
+  it("only splits an inbound delivery for a positive whole quantity below the remaining amount", () => {
+    const due = nextWorldBatch(flow, null, inbound, sent).state;
+    for (const units of [0, -1, 1.5, NaN, Infinity, 1e9 + 1]) {
+      expect(worldOperationCommand.safeParse({ ...arrive, units }).success).toBe(false);
+    }
+    for (const units of [0, -1, 1.5, due.units, due.units + 1]) {
+      expect(() => nextWorldBatch(flow, due, { ...arrive, units }, delayed)).toThrow(/partial receipt/i);
+    }
+    for (const command of [
+      { ...arrive, units: 1, receiptBatchId: randomUUID() },
+      { ...arrive, kind: "receivedPortion", sourceBatchId: randomUUID(), sourceVersion: 1 },
+      { ...inbound, sourceBatchId: randomUUID() },
+    ]) expect(worldOperationCommand.safeParse(command).success).toBe(false);
+
+    const partial = { ...arrive, units: 119 };
+    expect(worldOperationCommand.parse(partial)).toEqual(partial);
+    const { state, portion } = nextWorldBatch(flow, due, partial, delayed);
+    expect(batchState.parse(state)).toEqual({ ...due, units: 1 });
+    expect(batchState.parse(portion)).toEqual({
+      ...due, units: 119, received: 119, status: "active", delivery: { ...due.delivery, arrivedAt: delayed.toISOString() },
+    });
+    expect(() => nextWorldBatch(flow, state, { ...arrive, units: 1 }, delayed)).toThrow(/partial receipt/i);
+    expect(nextWorldBatch(flow, state, arrive, delayed).state).toMatchObject({ received: 1, units: 1, scrap: 0 });
+  });
+
   it("waits for a confirmed receipt even after ETA and preserves plain shipping", () => {
     const due = nextWorldBatch(flow, null, inbound, sent).state;
     expect(batchState.parse(due)).toMatchObject({ status: "incoming", received: 0, units: 120, delivery: {
@@ -165,6 +190,7 @@ describe("tracked deliveries", () => {
     expect(isWorldBatchClosed(dispatched)).toBe(false);
     expect(() => nextWorldBatch(route, dispatched, advance(117), delayed)).toThrow(/closed/);
     expect(batchState.safeParse({ ...dispatched, status: "active" }).success).toBe(false);
+    expect(() => nextWorldBatch(route, dispatched, { ...arrive, units: 1 }, delayed)).toThrow(/partial receipt/i);
     const confirmed = nextWorldBatch(route, dispatched, arrive, delayed).state;
     expect(confirmed).toEqual({ ...dispatched, delivery: { ...dispatched.delivery, arrivedAt: delayed.toISOString() } });
     expect(isWorldBatchClosed(confirmed)).toBe(true);

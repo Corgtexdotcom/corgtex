@@ -12,16 +12,21 @@ import {
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
-type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; mapOnly?: boolean };
+type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; flowPage?: number; mapOnly?: boolean };
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean; stale?: boolean };
 
-export function World({ initial, api, base, focusEnabled, actionId, mapOnly = false }: Props) {
+export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
   const [opening, setOpening] = useState(mapOnly);
-  const [path, setPath] = useState<Focus[]>(actionId ? [home, { kind: "task", id: actionId }] : [home]);
+  const [path, setPath] = useState<Focus[]>(() => {
+    if (actionId) return [home, { kind: "task", id: actionId }];
+    const batch = initial.selectedBatch;
+    if (!batch) return [home];
+    return [home, { kind: batch.delivery && !batch.delivery.arrivedAt ? "delivery" : "batch", id: batch.id }];
+  });
   const [flat, setFlat] = useState(false);
   const [term, setTerm] = useState("");
   const [offer, setOffer] = useState<string>();
@@ -30,12 +35,13 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   const [taskRefresh, setTaskRefresh] = useState(0);
   const [denied, setDenied] = useState(false);
   const [notice, setNotice] = useState<Notice>();
-  const [pages, setPages] = useState<Pages>(first);
+  const start = useMemo(() => ({ ...first, flowPage }), [flowPage]);
+  const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
-  const selectedBatch = useRef<string | undefined>(undefined);
+  const selectedBatch = useRef(initial.selectedBatch?.id);
   const selectedStage = useRef<Focus | undefined>(undefined);
   const directoryRoles = useRef(initial.roles);
   const lastOperations = useRef(0);
@@ -107,10 +113,10 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
   }, [api, me, initial.workspace.id, initial.accessRevision]);
 
   useEffect(() => {
-    if (mapOnly) void refresh(first);
+    if (mapOnly) void refresh(start);
     else lastOperations.current = fullRead.current = Date.now();
     return () => request.current?.abort();
-  }, [mapOnly, refresh]);
+  }, [mapOnly, refresh, start]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -175,12 +181,20 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
     setOffer(handoff);
     setPath(nextPath);
     setPage(undefined);
-    // Only the task has a shareable route. Keep searches, private threads
-    // and unsubmitted handoff choices out of history.
-    if (base && (focus.kind === "task" || next.kind === "task")) {
+    // Share only authorized work records. Searches, conversations and
+    // unsubmitted handoff choices stay out of the address bar.
+    const shareable = ["task", "delivery", "batch"];
+    if (base && (shareable.includes(focus.kind) || shareable.includes(next.kind))) {
       const url = new URL(window.location.href);
       if (next.kind === "task") url.searchParams.set("action", next.id);
       else url.searchParams.delete("action");
+      if (next.kind === "delivery" || next.kind === "batch") {
+        url.searchParams.set("batchId", next.id);
+        url.searchParams.set("flowPage", String(pages.flowPage));
+      } else {
+        url.searchParams.delete("batchId");
+        url.searchParams.delete("flowPage");
+      }
       window.history.replaceState(window.history.state, "", url);
     }
     if (panel.current) {
@@ -314,11 +328,11 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
           <h2>{place.name}</h2>
           {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
             <p role="alert">The directory couldn’t load.</p>
-            <button className={s.primary} onClick={() => refresh(first)}>Try again</button>
+            <button className={s.primary} onClick={() => refresh(pages)}>Try again</button>
           </>}
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
-          <Inspector api={api} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+          <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
             offer={offer} handOver={id => navigate([...path, { kind: "person", id }], focus.id)}
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
             older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />

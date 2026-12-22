@@ -154,6 +154,82 @@ describe("World production operations", () => {
     expect(await prisma.worldBatch.count({ where: { workspaceId, closed: true } })).toBe(1);
   });
 
+  it("receives a short shipment once, works the stock and keeps the balance due across later arrivals", async () => {
+    const { workspaceId, admin, owner, partner, visible, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const eta = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const { batchId } = await submit({ ...receive(flowId), kind: "expect", eta: eta(1) });
+    if (!batchId) throw new Error("Missing delivery");
+    const view = () => read(owner.actor, workspaceId, visible, { batchId });
+    const first = { kind: "arrive", requestId: randomUUID(), batchId, version: 1, units: 60 };
+    await expect(command(partner.actor, workspaceId, first)).rejects.toMatchObject({ status: 403 });
+    const [saved, duplicate] = await Promise.all([submit(first), submit(first)]);
+    expect(saved).toEqual({ flowId, batchId, version: 2 });
+    expect(duplicate).toEqual(saved);
+    await expect(submit({ ...first, units: 50 })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    await expect(submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 1 }))
+      .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+
+    const partial = await view();
+    expect(partial.deliveries).toMatchObject([{ id: batchId, expectedUnits: 100, units: 40, received: 0 }]);
+    expect(partial.flows[0].totals).toMatchObject({ received: 60, inProgress: 60, scrap: 0 });
+    expect(partial.batches).toHaveLength(2);
+    const stockId = partial.selectedBatch?.events.at(-1)?.receiptBatchId;
+    if (!stockId) throw new Error("Missing stock link");
+    expect(partial.batches.find(b => b.id === stockId)).toMatchObject({
+      sourceBatchId: batchId, status: "active", received: 60, units: 60, canAct: true, label: "Run 24 · 1–60",
+    });
+    expect((await read(owner.actor, workspaceId, visible.slice(0, 1), { batchId: stockId })).selectedBatch).toBeNull();
+    await submit(advance(stockId, 1, 60));
+
+    // Make both the original order and the first receipt older than the visible history.
+    for (let version = 2; version <= 8; version++) {
+      await submit({ kind: "reschedule", requestId: randomUUID(), batchId, version, eta: eta(version) });
+    }
+    await submit({ ...first, requestId: randomUUID(), version: 9, units: 15 });
+    const second = await view();
+    expect(second.selectedBatch).toMatchObject({ id: batchId, expectedUnits: 100, units: 25, status: "incoming" });
+    expect(second.selectedBatch?.events.map(e => e.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+    const secondId = second.selectedBatch?.events.at(-1)?.receiptBatchId;
+    expect(second.batches.find(b => b.id === secondId)).toMatchObject({
+      sourceBatchId: batchId, units: 15, label: "Run 24 · 61–75",
+    });
+    expect(second.flows[0].totals).toMatchObject({ received: 75, inProgress: 75, scrap: 0 });
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 10 });
+    expect(await submit(first)).toEqual(saved);
+    const final = await view();
+    expect(final.deliveries).toEqual([]);
+    expect(final.selectedBatch).toMatchObject({ status: "active", received: 25, units: 25, expectedUnits: 100 });
+    expect(final.batches).toHaveLength(3);
+    expect(final.flows[0].totals).toMatchObject({ received: 100, inProgress: 100, scrap: 0 });
+    expect(final.flows[0].totals.stages.slice(0, 2)).toEqual([
+      { active: 2, held: 0, units: 40 }, { active: 1, held: 0, units: 60 },
+    ]);
+  });
+
+  it("rolls back the balance change when the original order cannot be verified", async () => {
+    const { workspaceId, admin, owner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const state = {
+      stage: 0, supplier: "East", received: 0, units: 100, scrap: 0, reworks: 0, status: "incoming",
+      question: null, proposedUnits: null, delivery: {
+        direction: "inbound", destination: "Receiving",
+        departedAt: "2020-01-01T00:00:00.000Z", eta: "2020-01-02T00:00:00.000Z",
+      },
+    };
+    const { id: batchId } = await prisma.worldBatch.create({
+      data: { workspaceId, flowId, label: "Missing history", version: 1, state },
+    });
+    await expect(command(owner.actor, workspaceId, {
+      kind: "arrive", requestId: randomUUID(), batchId, version: 1, units: 60,
+    })).rejects.toMatchObject({ code: "INVALID_STATE" });
+    expect(await prisma.worldBatch.findMany({ where: { workspaceId, flowId } })).toMatchObject([
+      { id: batchId, version: 1, state },
+    ]);
+    expect(await prisma.worldFlowEvent.count({ where: { workspaceId, flowId, batchId: { not: null } } })).toBe(0);
+  });
+
   it("shows the nearest arrivals beyond the active work page without including them in production totals", async () => {
     const { workspaceId, admin, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [{ name: "Receiving" }] });

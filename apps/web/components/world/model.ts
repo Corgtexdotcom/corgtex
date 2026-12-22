@@ -20,6 +20,9 @@ export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"
 export type Focus = { kind: string; id: string; stage?: number };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {
+  base?: string;
+  focusEnabled?: boolean;
+  flowPage?: number;
   data: Data;
   focus: Focus;
   go: (kind: string, id?: string, stage?: number) => void;

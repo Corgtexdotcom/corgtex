@@ -32,7 +32,7 @@ export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...request, kind: z.literal("createFlow"), title: text(100), ...flowDefinition.shape }),
   z.strictObject({ ...source, kind: z.literal("receive") }),
   z.strictObject({ ...source, ...transit, kind: z.literal("expect") }),
-  z.strictObject({ ...change, kind: z.literal("arrive") }),
+  z.strictObject({ ...change, kind: z.literal("arrive"), units: quantity.optional() }),
   z.strictObject({ ...change, kind: z.literal("reschedule"), eta: timestamp }),
   z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
@@ -74,7 +74,10 @@ export type WorldFlow = Definition & {
 export type WorldBatchState = z.infer<typeof batchState>;
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
-  events: { version: number; summary: string; at: string }[];
+  // Original order and receipt links are projected from the ledger, not editable batch state.
+  expectedUnits?: number;
+  sourceBatchId?: string;
+  events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {
   canCreate: boolean; flows: WorldFlow[]; batches: WorldBatch[];
@@ -83,7 +86,7 @@ export type WorldOperations = {
 };
 
 type Movement = Exclude<WorldOperationCommand, { kind: "createFlow" }>;
-type Transition = { state: WorldBatchState; summary: string };
+type Transition = { state: WorldBatchState; summary: string; portion?: WorldBatchState };
 
 export function isWorldBatchClosed(state: WorldBatchState) {
   return state.status === "rejected" || (state.status === "shipped" &&
@@ -139,6 +142,18 @@ export function nextWorldBatch(
       };
     }
     const arrived = { ...trip, arrivedAt: now.toISOString() };
+    // Keep the supplier delivery open under its original ID. Only stock
+    // physically received can enter a workstation or incur production loss.
+    if (move.units !== undefined) {
+      invariant(trip.direction === "inbound" && quantity.safeParse(move.units).success && move.units < old.units,
+        400, "INVALID_INPUT", "A partial receipt must be less than the amount still due.");
+      const remaining = old.units - move.units;
+      return {
+        state: { ...old, units: remaining },
+        portion: { ...old, delivery: arrived, units: move.units, received: move.units, status: "active" },
+        summary: `Received ${move.units} of ${old.units} ${flow.unit} from ${old.supplier}. ${remaining} still due.`,
+      };
+    }
     if (trip.direction === "inbound") return {
       state: { ...old, delivery: arrived, received: old.units, status: "active" },
       summary: `Received ${old.units} ${flow.unit} from ${old.supplier} at ${trip.destination}.`,

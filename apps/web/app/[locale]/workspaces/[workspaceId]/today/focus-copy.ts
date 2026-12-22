@@ -1,4 +1,11 @@
 const en = {
+  delivery: {
+    title: "Incoming delivery", world: "Back to delivery in World", loading: "Checking the delivery…",
+    gone: "This delivery is no longer awaiting your receipt.",
+    unavailable: "We couldn’t check this delivery.", retry: "Check again",
+    remaining: "Still to receive", received: "Received so far", supplier: "Supplier",
+    eta: "Expected arrival", stage: "Stage", role: "Responsible role", viewRole: "View role",
+  },
   today: "Today", mine: "My tasks", queue: "Queue", close: "Back",
   loading: "Checking your tasks…", saving: "Saving…", retry: "Reload tasks",
   check: "Check this task",
@@ -59,6 +66,13 @@ const en = {
 };
 
 const es: typeof en = {
+  delivery: {
+    title: "Entrega pendiente", world: "Volver a la entrega en Mundo", loading: "Comprobando la entrega…",
+    gone: "Ya no tienes pendiente la recepción de esta entrega.",
+    unavailable: "No pudimos comprobar esta entrega.", retry: "Volver a comprobar",
+    remaining: "Por recibir", received: "Recibido hasta ahora", supplier: "Proveedor",
+    eta: "Llegada prevista", stage: "Etapa", role: "Rol responsable", viewRole: "Ver rol",
+  },
   today: "Hoy", mine: "Mis tareas", queue: "Cola", close: "Volver",
   loading: "Comprobando tus tareas…", saving: "Guardando…", retry: "Recargar tareas",
   check: "Comprobar esta tarea",
