@@ -211,6 +211,8 @@ async function loadReviewForUpdate(tx: Prisma.TransactionClient, params: {
     where: { id: params.flowId, workspaceId: params.workspaceId, subjectType: "PROPOSAL" },
     select: { subjectId: true },
   });
+  invariant(subject || params.expectedProposalUpdatedAt === undefined,
+    404, "NOT_FOUND", "Proposal review not found.");
   if (subject) {
     await acquireWorkItemAdvisoryLock(tx, "Proposal", subject.subjectId);
     const proposal = await tx.proposal.findFirst({
@@ -271,6 +273,11 @@ async function verifyOutcomeInputs(tx: Prisma.TransactionClient, actor: AppActor
   );
   const responses = await captureArtifactInputProof(actor, flow.workspaceId, inputs, tx);
   const base = previous.filter(root => !["Member", "ApprovalDecision", "Objection"].includes(root.kind));
+  return { base, roots: [...base, ...reviewers, ...responses] };
+}
+
+async function liveReviewInputs(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow, approverIds: string[]) {
+  const { base, roots } = await verifyOutcomeInputs(tx, actor, flow, approverIds);
   // Proposal votes are advisory. The UI calculates a live tally from proved
   // choices and the current roster. Copying it to the flow would make every
   // subsequent vote and manual resolution depend on every past reviewer.
@@ -278,7 +285,7 @@ async function verifyOutcomeInputs(tx: Prisma.TransactionClient, actor: AppActor
     if (flow.resultJson != null) await writeFlowOutcome(tx, actor, flow, base, { resultJson: Prisma.DbNull });
     return null;
   }
-  return [...base, ...reviewers, ...responses];
+  return roots;
 }
 
 async function writeFlowOutcome(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow,
@@ -1033,7 +1040,7 @@ export async function recordApprovalDecision(actor: AppActor, params: {
       openObjections: flow.objections.length,
     });
 
-    const roots = await verifyOutcomeInputs(tx, actor, flow, approverIds);
+    const roots = await liveReviewInputs(tx, actor, flow, approverIds);
     let nextStatus: ApprovalFlowStatus = flow.status;
 
     if (roots && flow.mode !== "CONSENT") {
@@ -1169,7 +1176,7 @@ export async function createObjection(actor: AppActor, params: {
       openObjections: refreshed.objections.length,
     });
 
-    const roots = await verifyOutcomeInputs(tx, actor, refreshed, approverIds);
+    const roots = await liveReviewInputs(tx, actor, refreshed, approverIds);
     if (roots) await writeFlowOutcome(tx, actor, refreshed, roots, { resultJson: outcome as Prisma.InputJsonValue });
 
     await tx.auditLog.create({
@@ -1267,7 +1274,7 @@ export async function resolveObjection(actor: AppActor, params: {
       openObjections: refreshed.objections.length,
     });
 
-    const roots = await verifyOutcomeInputs(tx, actor, refreshed, approverIds);
+    const roots = await liveReviewInputs(tx, actor, refreshed, approverIds);
     const resolvedRoots = await captureArtifactInputProof(actor, params.workspaceId,
       [{ kind: "Objection", id: updatedObjection.id, snapshot: updatedObjection }], tx);
     if (roots) roots.push(...resolvedRoots);
@@ -1349,8 +1356,7 @@ export async function finalizeExpiredApprovalFlows(batchSize = EXPIRING_FLOW_BAT
         openObjections: flow.objections.length,
       });
 
-      const roots = await verifyOutcomeInputs(tx, actor, flow, approverIds);
-      invariant(roots, 409, "INVALID_STATE", "Proposal reviews require manual resolution.");
+      const { roots } = await verifyOutcomeInputs(tx, actor, flow, approverIds);
       await finalizeApprovalFlow(tx, {
         actor, roots, flow,
         nextStatus: outcome.approved ? "APPROVED" : "REJECTED",
