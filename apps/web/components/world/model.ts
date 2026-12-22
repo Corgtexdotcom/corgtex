@@ -1,9 +1,22 @@
-import type { WorldSnapshot } from "@corgtex/domain";
+import type { readWorldUpdate, WorldSnapshot } from "@corgtex/domain";
 import { companyIndex, type CompanyScene } from "./company";
 import type { Seat, Site } from "./campus";
 import type { FactoryLot, FactoryStage } from "./factory";
 
 export type Data = WorldSnapshot;
+export type WorldUpdate = Awaited<ReturnType<typeof readWorldUpdate>>;
+
+export function stageResponsibility(roles: Data["roles"], stage: { circleId?: string; roleId?: string }) {
+  const responsible = roles.filter(r => r.circleId === stage.circleId && (!stage.roleId || r.id === stage.roleId));
+  return { roles: responsible, members: new Set(responsible.flatMap(r => r.memberIds)) };
+}
+
+export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"]) {
+  if (!owners) return false;
+  const { members: known } = stageResponsibility(roles, owners);
+  return known.size !== owners.memberIds.length || owners.memberIds.some(id => !known.has(id));
+}
+
 export type Focus = { kind: string; id: string; stage?: number };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {
