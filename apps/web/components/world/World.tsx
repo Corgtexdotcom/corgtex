@@ -16,7 +16,7 @@ type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean; stale?: boolean };
+type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part };
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
@@ -104,8 +104,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         fullRead.current = Date.now();
         directoryRoles.current = fresh.roles;
         setOpening(false);
-        setNotice(previous => previous?.stale ? undefined : previous);
       }
+      // An unrelated poll cannot clear a failed read or an unconfirmed write.
+      setNotice(previous => previous?.stale && (!partial || previous.failedPart === part) ? undefined : previous);
       if (patch.inbox) {
         const changed = partial && changedHandoffs(inboxItems.current, patch.inbox.items);
         lastInbox.current = Date.now();
@@ -123,7 +124,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       setPages(next);
       return true;
     } catch {
-      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, text: "Couldn’t refresh. Your view may be out of date." });
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, failedPart: part, text: "Couldn’t refresh. Your view may be out of date." });
       return false;
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
