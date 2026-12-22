@@ -77,6 +77,33 @@ describe("download one authorized practice", () => {
     expect(text).not.toMatch(/@|Unrelated|\r|\nStatus · In effect|\u202e|other\.example/);
   });
 
+  it("links advice to its own quote and keeps pasted references inside the text summary", async () => {
+    const data = board();
+    const item = data.items[0];
+    const setup: PracticeSetup = {
+      method: "ADVICE", title: "Crates", source: "Routes", fallback: "Borrow",
+      terms: "One order", endsAt: item.state.endsAt, eligibleIds: ["p1"], leadId: "lead", ceilingCents: 9000,
+    };
+    item.state = { ...item.state, ...setup, rule: undefined, revision: 2, decisions: {}, amountCents: 8000 };
+    const quote = { kind: "QUOTE", recurring: false, amountCents: 8000 } as const;
+    item.version = 5;
+    item.events = [
+      { version: 1, actorId: "lead", at: now, step: { kind: "OPEN", ...setup } },
+      { version: 2, actorId: "lead", at: now, step: { ...quote, evidence: "Includes delivery" } },
+      { version: 3, actorId: "p1", at: now, step: { kind: "ADVISE", evidence: "Use the dock" } },
+      { version: 4, actorId: "lead", at: now, step: { ...quote, evidence: "Pickup\nYard\u202e 3" } },
+      { version: 5, actorId: "p1", at: now, step: { kind: "ADVISE", evidence: "Bring cart" } },
+    ];
+    item.state.advice.p1 = "Bring cart";
+    list.mockResolvedValue(data);
+    const response = await request(query.replace("version=2", "version=5"));
+    const [summary, history] = (await response.text()).split("History and evidence");
+    expect(summary).toContain("Quote 2 · Pickup Yard  3");
+    expect(summary).not.toMatch(/Includes delivery|Use the dock|\u202e/);
+    expect(history).toContain("Gave advice · Quote 1\n  Use the dock");
+    expect(history).toContain("Gave advice · Quote 2\n  Bring cart");
+  });
+
   it("exports a stable JSON record without addresses, caller or unrelated directory fields", async () => {
     const response = await request(query.replace("txt", "json"));
     expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");

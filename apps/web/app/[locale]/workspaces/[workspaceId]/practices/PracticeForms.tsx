@@ -44,7 +44,8 @@ function useSubmission({ workspaceId, record, onDenied, onConflict }: Target) {
       return;
     }
     if (result === "DENIED") return onDenied();
-    if (result === "VERSION_CONFLICT" && onConflict) return onConflict();
+    // A lost mandate can change the effective phase without a new ledger version.
+    if ((result === "VERSION_CONFLICT" || result === "INVALID_STATE") && onConflict) return onConflict();
     uncertain.current = result === "UNKNOWN" ? command : null;
     inFlight.current = false;
     setAttempt({ kind, error: result });

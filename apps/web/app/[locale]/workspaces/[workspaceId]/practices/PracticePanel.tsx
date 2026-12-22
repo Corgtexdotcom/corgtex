@@ -11,6 +11,7 @@ import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/p
 import { NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
 import { choices, rules } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
+import { quoteHistory } from "@/lib/practice-quote";
 import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./practices.module.css";
 
@@ -107,7 +108,9 @@ function Participants({ record, person }: { record: PracticeRecord; person: Look
   );
 }
 
-function History({ record, focused, person, cost, date }: Lookup & { record: PracticeRecord; focused: boolean }) {
+function History({ record, focused, person, cost, date, quotes }: Lookup & {
+  record: PracticeRecord; focused: boolean; quotes: ReturnType<typeof quoteHistory>;
+}) {
   const t = useTranslations("practices");
   return (
     <details data-handoff="history" open={focused} className={styles.history}>
@@ -116,7 +119,10 @@ function History({ record, focused, person, cost, date }: Lookup & { record: Pra
         {record.events.map(({ step, at, actorId, version }) => (
           <li key={version}>
             <div className={styles.historyLabel}>
-              <b>{step.kind === "EXPIRE" ? t("automatic") : person(actorId)} · {t(`event.${step.kind}`)}</b>
+              <b>
+                {step.kind === "EXPIRE" ? t("automatic") : person(actorId)} · {t(`event.${step.kind}`)}
+                {quotes?.byVersion.has(version) && " · " + t("quoteNumber", { number: quotes.byVersion.get(version)! })}
+              </b>
               <time dateTime={at}>{date(at)}</time>
             </div>
             {"terms" in step && <p>{step.terms}</p>}
@@ -136,7 +142,7 @@ function ConflictNotice({ children }: { children: ReactNode }) {
     notice.current?.focus({ preventScroll: true });
     notice.current?.scrollIntoView({ block: "center" });
   }, []);
-  return <p className={styles.notice} role="status" tabIndex={-1} ref={notice}>{children}</p>;
+  return <p className={styles.notice} data-conflict role="status" tabIndex={-1} ref={notice}>{children}</p>;
 }
 
 function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDenied, onConflict, updated, ...lookup }: Panel & Lookup & {
@@ -151,6 +157,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
   const { state, activeIds, caseId, version } = record;
   const { phase, method, leadId, endsAt } = state;
   const Icon = icons[method];
+  const quotes = quoteHistory(record);
   const actions = practiceActions(state, { memberId, isAdmin, activeIds, now });
   const active = phase === "ACTIVE";
   const open = phase === "OPEN";
@@ -177,7 +184,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
 
   if (stale) return (
     <p role="alert">
-      {t(stale === "expired" ? "refreshing" : "errors.VERSION_CONFLICT")}{" "}
+      {t(stale === "expired" ? "refreshing" : "stale")}{" "}
       <a className="nr-link" href={link}>{t("reload")}</a>
     </p>
   );
@@ -198,7 +205,8 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
         {updated && (
           <ConflictNotice>
             {method === "SHIFT" && active && state.ownerId
-              ? t("covered", { name: person(state.ownerId) }) : t("updated")}
+              ? t("covered", { name: person(state.ownerId) })
+              : t(phase === "REVIEW" ? "reviewChanged" : "updated")}
           </ConflictNotice>
         )}
         <div className={styles.summary}>
@@ -207,7 +215,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
             <p>{state.terms}</p>
             <h3>{active ? t("after") : t("fallbackNow")}</h3>
             <p>{state.fallback}</p>
-            {state.reason && <><h3>{t("reason")}</h3><p>{state.reason}</p></>}
+            {state.reason && <><h3>{t(method === "ADVICE" && phase === "REVIEW" ? "pastDecision" : "reason")}</h3><p>{state.reason}</p></>}
           </div>
           <dl className={styles.facts}>
             {method === "SHIFT" && (
@@ -224,6 +232,15 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
             <div><dt>{t("issuer")}</dt><dd>{person(state.issuerId)} · {date(state.openedAt)}</dd></div>
           </dl>
         </div>
+        {quotes && (
+          <div className={styles.quote}>
+            <h3>{t("quoteNumber", { number: quotes.number })} · {cost(state.amountCents)}</h3>
+            <p dir="auto">{quotes.scope}</p>
+            {quotes.number > 1 && (
+              <p className={styles.meta}>{t(quotes.samePrice ? "samePrice" : "newPrice")}</p>
+            )}
+          </div>
+        )}
         <div className={styles.notice}>
           <b>{t("nextLabel")}</b> <NextStep state={state} person={person} />
         </div>
@@ -237,7 +254,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
               router.refresh();
             }} />
         )}
-        <History record={record} focused={focused} {...lookup} />
+        <History record={record} quotes={quotes} focused={focused} {...lookup} />
         <div className={styles.tools}>
           {focused ? (
             <>

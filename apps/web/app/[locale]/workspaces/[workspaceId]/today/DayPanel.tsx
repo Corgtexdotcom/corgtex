@@ -57,7 +57,7 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
         <>
           <p className={styles.terms}><b>{practice(active ? "now" : row.phase === "REVIEW" ? "previousTerms" : "proposed")}</b> {row.terms}</p>
           {row.method === "ADVICE" && row.ceilingCents !== undefined && (
-            <p><b>{practice("quoteLimit")}</b> {row.amountCents === undefined ? practice("noQuote") : money.format(row.amountCents / 100)} / {money.format(row.ceilingCents / 100)}</p>
+            <p><b>{row.quoteRevision ? practice("numberedLimit", { number: row.quoteRevision }) : practice("quoteLimit")}</b> {row.amountCents === undefined ? practice("noQuote") : money.format(row.amountCents / 100)} / {money.format(row.ceilingCents / 100)}</p>
           )}
           {row.method === "SHIFT" && (
             <p><b>{practice("holder")}</b> {row.owner ?? practice("noOwner")}</p>

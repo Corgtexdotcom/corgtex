@@ -1,4 +1,5 @@
 import { createTranslator } from "next-intl";
+import { quoteHistory } from "@/lib/practice-quote";
 import type { PracticeBoard, PracticeRecord } from "@corgtex/domain";
 import { practiceOutcome } from "@corgtex/domain/practice-preview";
 import en from "@/messages/en.json";
@@ -84,9 +85,14 @@ export function practiceFile(
     t("lead") + " · " + lead,
     methodDescription,
   ];
-  if (state.reason) lines.push(t("reason") + " · " + line(state.reason));
+  if (state.reason) lines.push(t(method === "ADVICE" && phase === "REVIEW" ? "pastDecision" : "reason") + " · " + line(state.reason));
+  const quotes = quoteHistory(record);
   if (method === "SHIFT") lines.push(t("holder") + " · " + (state.ownerId ? person(state.ownerId) : t("noOwner")));
   if (method === "ADVICE") lines.push(t("quoteLimit") + " · " + cost(state.amountCents) + " / " + cost(state.ceilingCents));
+  if (quotes) {
+    lines.push(t("quoteNumber", { number: quotes.number }) + " · " + line(quotes.scope));
+    if (quotes.number > 1) lines.push(t(quotes.samePrice ? "samePrice" : "newPrice"));
+  }
   if (rule && ruleDescription) {
     lines.push(t("bindingRule") + " · " + t(`rule.${rule}`), ruleDescription);
     const choices = ["YES", "NO", "ABSTAIN", "BLOCK"] as const;
@@ -105,7 +111,9 @@ export function practiceFile(
   lines.push("", t("history") + " (" + events.length + ")");
   for (const { version: v, at, actorId, step } of events) {
     const who = step.kind === "EXPIRE" ? t("automatic") : person(actorId);
-    lines.push(v + " · " + at + " · " + who + " · " + t(`event.${step.kind}`));
+    const number = quotes?.byVersion.get(v);
+    const label = number ? " · " + t("quoteNumber", { number }) : "";
+    lines.push(v + " · " + at + " · " + who + " · " + t(`event.${step.kind}`) + label);
     if ("terms" in step) lines.push("  " + line(step.terms));
     if (step.kind === "QUOTE") lines.push("  " + cost(step.amountCents));
     if (step.kind === "RESPOND") lines.push("  " + t(`choice.${step.choice}`));

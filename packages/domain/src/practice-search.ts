@@ -19,6 +19,7 @@ export type PracticeSearchItem = TextFields & Pick<PracticeState, "method" | "ph
   lead: string | null;
   owner: string | null;
   ceilingCents?: number;
+  quoteRevision?: number;
   amountCents?: number;
   rule?: PracticeState["rule"];
   applies: "TERMS" | "FALLBACK";
@@ -81,7 +82,10 @@ function summarize(head: Head, viewer: Viewer, roster: Map<string, RosterMember>
     caseId: head.caseId, version: head.version, title, terms, source, fallback, method, phase, endsAt,
     lead: name(leadId), owner: phase === "ACTIVE" ? name(ownerId) : null,
     applies: phase === "ACTIVE" ? "TERMS" : "FALLBACK", signal,
-    ...(method === "ADVICE" && { ceilingCents: state.ceilingCents, amountCents: state.amountCents }),
+    ...(method === "ADVICE" && {
+      ceilingCents: state.ceilingCents, amountCents: state.amountCents,
+      quoteRevision: state.amountCents === undefined ? undefined : state.revision,
+    }),
     ...(method === "BALLOT" && { rule: state.rule }),
   };
 }

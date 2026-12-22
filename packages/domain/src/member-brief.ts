@@ -27,6 +27,7 @@ export type MemberBriefRow = Summary & ({
   endsAt: string;
   fallback: string;
   source: string;
+  quoteRevision?: number;
   amountCents?: number;
   ceilingCents?: number;
 });
@@ -117,7 +118,7 @@ async function collectPractices({ tx, workspaceId, memberId, isAdmin, now, peopl
         kind: "practice", id: head.caseId, version: head.version, method, phase, signal, title, terms, endsAt, fallback, source,
         lead: activeIds.includes(leadId) ? people.get(leadId)?.name ?? null : null,
         owner: ownerId ? people.get(ownerId)?.name ?? null : null,
-        ...(method === "ADVICE" && { amountCents, ceilingCents }),
+        ...(method === "ADVICE" && { amountCents, ceilingCents, quoteRevision: amountCents === undefined ? undefined : state.revision }),
       });
     }
     if (heads.length < 25) break;
