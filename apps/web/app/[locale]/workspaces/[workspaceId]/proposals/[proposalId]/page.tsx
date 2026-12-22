@@ -253,6 +253,7 @@ export default async function ProposalDetailPage({
         action={decideProposalApprovalAction}
         workspaceId={workspaceId}
         flowId={decisionState.flowId}
+        expectedProposalUpdatedAt={proposal.updatedAt.toISOString()}
         choice={choice}
         label={selected ? t("decisionSelected", { label }) : label}
         selected={selected}
@@ -359,6 +360,9 @@ export default async function ProposalDetailPage({
 
   return (
     <>
+      {resolvedSearch.reviewChanged === "1" && (
+        <div role="alert" className="form-message form-message-error">{t("reviewChanged")}</div>
+      )}
       <div className="nr-masthead nr-masthead-left mb-8">
         <p className="nr-meta nr-meta-flex mb-3">
           <span><Link href={listHref} className="nr-link-inherit">{t("backToProposals")}</Link></span>
@@ -610,6 +614,8 @@ export default async function ProposalDetailPage({
                       <form action={createProposalObjectionAction} className="nr-form-stack mt-3">
                         <input type="hidden" name="workspaceId" value={workspaceId} />
                         <input type="hidden" name="flowId" value={decisionState.flowId} />
+                        <input type="hidden" name="proposalId" value={proposal.id} />
+                        <input type="hidden" name="expectedProposalUpdatedAt" value={proposal.updatedAt.toISOString()} />
                         <label>
                           {t("decisionObjectionReason")}
                           <textarea name="bodyMd" rows={4} required />
@@ -717,7 +723,7 @@ export default async function ProposalDetailPage({
                 noteName="decisionMd"
                 noteLabel={tWork("resolutionNote")}
                 notePlaceholder={t("placeholderDecisionMd")}
-                hiddenFields={{ workspaceId, proposalId: proposal.id }}
+                hiddenFields={{ workspaceId, proposalId: proposal.id, expectedProposalUpdatedAt: proposal.updatedAt.toISOString() }}
                 outcomeName="outcome"
                 outcomeLabel={t("formResolutionOutcome")}
                 outcomeOptions={[

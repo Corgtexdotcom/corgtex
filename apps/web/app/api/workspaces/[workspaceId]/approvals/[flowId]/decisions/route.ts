@@ -5,6 +5,7 @@ import { resolveRequestActor } from "@/lib/auth";
 import { handleRouteError, validateBody } from "@/lib/http";
 
 const approvalDecisionSchema = z.object({
+  expectedProposalUpdatedAt: z.iso.datetime().optional(),
   choice: z.enum(["APPROVE", "REJECT", "ABSTAIN", "AGREE", "BLOCK"]),
   rationale: z.string().optional().nullable(),
 });
@@ -20,6 +21,7 @@ export async function POST(
     const result = await recordApprovalDecision(actor, {
       workspaceId,
       flowId,
+      expectedProposalUpdatedAt: body.expectedProposalUpdatedAt,
       choice: body.choice,
       rationale: body.rationale ?? null,
     });

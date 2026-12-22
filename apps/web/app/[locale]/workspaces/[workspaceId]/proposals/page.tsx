@@ -235,7 +235,7 @@ export default async function ProposalsPage({
             noteName="decisionMd"
             noteLabel={tWork("resolutionNote")}
             notePlaceholder={t("placeholderDecisionMd")}
-            hiddenFields={{ workspaceId, proposalId: proposal.id }}
+            hiddenFields={{ workspaceId, proposalId: proposal.id, expectedProposalUpdatedAt: proposal.updatedAt.toISOString() }}
             outcomeName="outcome"
             outcomeLabel={t("formResolutionOutcome")}
             outcomeOptions={[

@@ -6,6 +6,7 @@ export function ProposalDecisionButton({
   action,
   workspaceId,
   flowId,
+  expectedProposalUpdatedAt,
   choice,
   label,
   selected,
@@ -15,6 +16,7 @@ export function ProposalDecisionButton({
   action: (formData: FormData) => Promise<void>;
   workspaceId: string;
   flowId: string;
+  expectedProposalUpdatedAt: string;
   choice: string;
   label: string;
   selected: boolean;
@@ -28,6 +30,7 @@ export function ProposalDecisionButton({
     const formData = new FormData();
     formData.set("workspaceId", workspaceId);
     formData.set("flowId", flowId);
+    formData.set("expectedProposalUpdatedAt", expectedProposalUpdatedAt);
     formData.set("choice", choice);
     startTransition(async () => {
       try {
