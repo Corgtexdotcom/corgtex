@@ -142,6 +142,7 @@
 .bubble, .outgoing { background: var(--wash); border-radius: 15px 15px 15px 4px; padding: 12px 14px; align-self: flex-start; max-width: 97%; display: grid; gap: 6px; }
 .outgoing { background: #dff3ea; align-self: flex-end; border-radius: 15px 15px 4px 15px; }
 .bubble small, .outgoing small { font-size: 12px; }
+.finished { display: flex; align-items: center; gap: 4px; color: var(--teal); font-size: 13px; }
 .copy { white-space: pre-wrap; font-size: 14px; }
 @container (max-width: 975px) {
   .header { padding: 12px; gap: 6px; }
