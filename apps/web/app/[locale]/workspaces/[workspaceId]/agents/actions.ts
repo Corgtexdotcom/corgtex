@@ -2,7 +2,7 @@
 
 import { requirePageActor } from "@/lib/auth";
 import { enforceDemoGuard } from "@/lib/demo-guard";
-import { updateAgentConfig, updateAgentIdentity, submitAgentFeedback } from "@corgtex/domain";
+import { AppError, updateAgentConfig, updateAgentIdentity, submitAgentFeedback } from "@corgtex/domain";
 import { revalidatePath } from "next/cache";
 import { assertAgentModelOverrideAllowed } from "./model-override-options";
 
@@ -57,7 +57,9 @@ export async function updateAgentGovernancePolicyAction(formData: FormData) {
   revalidatePath(`/workspaces/${workspaceId}/agents`);
 }
 
-export async function submitAgentFeedbackAction(formData: FormData) {
+type ReplyOutcome = "sent" | "denied" | "changed";
+
+export async function submitAgentFeedbackAction(_previous: ReplyOutcome | null, formData: FormData): Promise<ReplyOutcome> {
   const _demoGuardWsId = formData.get("workspaceId") as string;
   if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
 
@@ -67,6 +69,16 @@ export async function submitAgentFeedbackAction(formData: FormData) {
   const stepId = String(formData.get("stepId"));
   const feedback = String(formData.get("feedback"));
 
-  await submitAgentFeedback(actor, { workspaceId, agentRunId, stepId, feedback });
+  let outcome: ReplyOutcome = "sent";
+  try {
+    await submitAgentFeedback(actor, { workspaceId, agentRunId, stepId, feedback });
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error;
+    if (error.status === 403) return "denied";
+    if (error.status !== 404 && error.status !== 409) throw error;
+    outcome = "changed";
+  }
+  // Render the currently authorized questions, never retry an old step.
   revalidatePath(`/workspaces/${workspaceId}/agents`);
+  return outcome;
 }

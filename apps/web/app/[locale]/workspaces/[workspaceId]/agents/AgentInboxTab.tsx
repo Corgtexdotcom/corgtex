@@ -2,7 +2,7 @@ import type { AppActor } from "@corgtex/shared";
 import { getProposal, type listAgentRuns } from "@corgtex/domain";
 import { getTranslations } from "next-intl/server";
 import { Link } from "@/i18n/routing";
-import { submitAgentFeedbackAction } from "./actions";
+import { AgentReplies, AgentReplyForm } from "./AgentReplies";
 import { MarkdownRenderer } from "@/lib/components/MarkdownRenderer";
 
 type PendingRun = Awaited<ReturnType<typeof listAgentRuns>>[number];
@@ -96,7 +96,15 @@ async function AgentInboxView({
 }) {
   const t = await getTranslations("agents");
   return (
-    <div className="stack" style={{ gap: 24 }}>
+    <AgentReplies
+      key={workspaceId}
+      changed={t("reviewChanged")}
+      sent={t("reviewSent")}
+      denied={<>
+        <p>{t("reviewDenied")}</p>
+        <Link href={`/workspaces/${workspaceId}`}>{t("backToWorkspace")}</Link>
+      </>}
+    >
       <section>
         <h2 className="nr-section-header">{t("inboxTitle")}</h2>
         <p className="nr-item-meta" style={{ fontSize: "0.85rem", marginBottom: 16 }}>{t("inboxDesc")}</p>
@@ -146,22 +154,15 @@ async function AgentInboxView({
                     <>
                       <strong style={{ display: "block", marginBottom: 4 }}>{t("agentAsking")}</strong>
                       <div className="nr-excerpt" style={{ color: "var(--text)" }}>{question}</div>
-                      <form action={submitAgentFeedbackAction} style={{ marginTop: 16 }}>
-                        <input type="hidden" name="workspaceId" value={workspaceId} />
-                        <input type="hidden" name="agentRunId" value={run.id} />
-                        <input type="hidden" name="stepId" value={stepId ?? ""} />
-                        <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-                          <label htmlFor={`agent-feedback-${run.id}`} className="sr-only">{t("replyLabel")}</label>
-                          <textarea
-                            id={`agent-feedback-${run.id}`}
-                            name="feedback"
-                            placeholder={t("replyPlaceholder")}
-                            style={{ flex: 1, minHeight: 60, padding: 8, borderRadius: 6, border: "1px solid var(--line)", background: "transparent", color: "var(--text)" }}
-                            required
-                          />
-                          <button type="submit" className="primary small">{t("btnReply")}</button>
-                        </div>
-                      </form>
+                      {stepId && <AgentReplyForm
+                        key={stepId}
+                        workspaceId={workspaceId}
+                        runId={run.id}
+                        stepId={stepId}
+                        label={t("replyLabel")}
+                        placeholder={t("replyPlaceholder")}
+                        button={t("btnReply")}
+                      />}
                     </>
                   )}
                 </div>
@@ -170,6 +171,6 @@ async function AgentInboxView({
           </div>
         )}
       </section>
-    </div>
+    </AgentReplies>
   );
 }

@@ -102,6 +102,8 @@ describe("AgentInboxTab", () => {
     const html = await htmlFor(run({ steps: [{ id: "synthetic-step", name: "approval-checkpoint", status: "PENDING", outputJson: { question: "Which policy change should be reviewed?" } }] }));
     expect(html).toContain("Which policy change should be reviewed?");
     expect(html).toContain("Reply to the agent");
+    expect(html).toContain('maxLength="4000"');
+    expect(html).toContain('name="agentRunId" value="synthetic-run"');
     expect(html).toContain('name="stepId" value="synthetic-step"');
     expect(html).toContain("<form");
     expect(html).not.toContain(secret);

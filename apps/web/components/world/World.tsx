@@ -223,8 +223,11 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       const result = await response.json();
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
-        if ([403, 404, 409].includes(response.status)) await refresh(pages);
-        setNotice({ error: true, text: result.error?.message || "Couldn’t save. Refresh and check the current record." });
+        const refreshed = [403, 404, 409].includes(response.status) && await refresh(pages);
+        const changed = kind === "AGENT_REPLY" && refreshed && result.error?.code !== "BUDGET_EXCEEDED";
+        setNotice({ error: true, text: changed
+          ? "This review changed or closed. Check the latest draft before replying."
+          : result.error?.message || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
       retry.current = null;
