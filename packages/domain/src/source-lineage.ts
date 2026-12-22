@@ -2510,30 +2510,26 @@ export async function captureArtifactPermissionEpochs(actor: AppActor, workspace
   return capturePermissionEpochs(tx, workspaceId, identities);
 }
 
-/** A manifest is a proof of complete input capture, not a model's citation list. */
-export async function recordArtifactInputLineage(params: {
+type ManifestSources = {
   tx: Prisma.TransactionClient;
   actor: AppActor;
   workspaceId: string;
-  artifact: LineageInput;
-  content: unknown;
-  manifestId?: string;
   origin: "HUMAN_ORIGINAL" | "DERIVED";
   inputs: LineageInput[];
   inheritedRoots?: LineageRoot[];
   /** Mutable graph inputs retain immutable content receipts with live permission checks. */
   transitiveOnlyKinds?: LineageKind[];
-}) {
-  await assertArtifactInputWriteFence(params.tx);
-  await assertPlannedArtifactPublication(params.tx, params.workspaceId, params.artifact);
+};
+
+async function collectManifestSources(params: ManifestSources, kind: LineageKind) {
   const submissionRoots = getMcpToolInputRoots(params.actor, params.workspaceId);
   if (submissionRoots.length) params = { ...params, origin: "DERIVED", inheritedRoots: [...(params.inheritedRoots ?? []), ...submissionRoots] };
-  const { tx, actor, workspaceId, artifact, content } = params;
+  const { tx, actor, workspaceId } = params;
   const membership = await requireWorkspaceMembership({ actor, workspaceId, tx });
   invariant(params.origin !== "HUMAN_ORIGINAL" || (actor.kind === "user" && params.inputs.length === 0 && !params.inheritedRoots?.length),
     409, "UNKNOWN_LINEAGE", "Only a direct human original can have an empty input manifest.");
   invariant(params.origin !== "HUMAN_ORIGINAL" || !["MeetingAudioAsset", "GenericDerivedArtifactVariant", "KnowledgeChunk", "CommunicationMessage", "FinanceReport", "FinanceReportFact", "FinanceReportFactRevision", "FinanceImportApplication", "FinanceImportBatch", "FinanceImportCandidate", "ExecutionResult", "ConversationOperationOutcome", "ConversationPendingOperation", "WorkflowJobInput", "AgentMemory", "ConversationTurn", "CommunicationContextSummary", "WorkspaceBriefing",
-    "NewspaperEdition", "NewspaperDelivery", "NewspaperTrackedLink", "Notification", "AgentRun", "AgentStep", "AgentToolCall"].includes(artifact.kind),
+    "NewspaperEdition", "NewspaperDelivery", "NewspaperTrackedLink", "Notification", "AgentRun", "AgentStep", "AgentToolCall"].includes(kind),
   409, "UNKNOWN_LINEAGE", "Generated or copied content requires its complete input receipt.");
   const domains = await resolveKnowledgeAccessDomains(actor, workspaceId, tx);
   const roots = new Map<string, LineageRoot>();
@@ -2604,17 +2600,39 @@ export async function recordArtifactInputLineage(params: {
   }
   invariant(params.origin !== "DERIVED" || params.inputs.length > 0 || roots.size > 0,
     409, "UNKNOWN_LINEAGE", "Derived content requires complete input lineage.");
+  return { origin: params.origin, roots: [...roots.values()] };
+}
+
+/** Validate the common inputs once for new in-app copies in the same transaction. */
+export async function captureNotificationSources(params: Omit<ManifestSources, "origin" | "transitiveOnlyKinds">) {
+  const { tx, actor, workspaceId } = params;
+  await assertArtifactInputWriteFence(tx);
+  invariant(!hasActiveSourceCommitLockPlan(tx), 409, "SOURCE_LOCK_UNCOVERED", "Planned writes require individual notification heads.");
+  const { roots } = await collectManifestSources({ ...params, origin: "DERIVED" }, "Notification");
+  return { roots, permissions: await captureArtifactPermissionEpochs(actor, workspaceId, roots, tx) };
+}
+
+/** A manifest is a proof of complete input capture, not a model's citation list. */
+export async function recordArtifactInputLineage(params: ManifestSources & {
+  artifact: LineageInput;
+  content: unknown;
+  manifestId?: string;
+}) {
+  const { tx, actor, workspaceId, artifact, content } = params;
+  await assertArtifactInputWriteFence(tx);
+  await assertPlannedArtifactPublication(tx, workspaceId, artifact);
+  const { origin, roots } = await collectManifestSources(params, artifact.kind);
   const previous = await latestManifest(tx, workspaceId, artifact);
   const permissionEpochs = await captureArtifactPermissionEpochs(actor, workspaceId,
-    [{...artifact, fingerprint: lineageContentFingerprint(artifact.kind, content)}, ...roots.values()], tx);
+    [{...artifact, fingerprint: lineageContentFingerprint(artifact.kind, content)}, ...roots], tx);
   const recorded = await tx.artifactInputLineage.create({ data: {
     ...(params.manifestId ? { id: params.manifestId } : {}),
     epochProofVersion: 1, permissionEpochsJson: permissionEpochs as unknown as Prisma.InputJsonValue,
     workspaceId, artifactType: artifact.kind, artifactId: artifact.id,
-    revision: (previous?.revision ?? 0) + 1, origin: params.origin,
+    revision: (previous?.revision ?? 0) + 1, origin,
     contentHash: lineageContentFingerprint(artifact.kind, content),
     inputsJson: params.inputs as Prisma.InputJsonArray,
-    rootsJson: [...roots.values()] as Prisma.InputJsonArray,
+    rootsJson: roots as Prisma.InputJsonArray,
   } });
   if (hasActiveSourceCommitLockPlan(tx)) registerSourceCommitPublishedOutput(tx, workspaceId,
     { ...artifact, fingerprint: recorded.contentHash });

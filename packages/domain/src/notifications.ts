@@ -1,14 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Prisma } from "@prisma/client";
+import type { Notification, Prisma } from "@prisma/client";
 import { env, prisma, sendEmail } from "@corgtex/shared";
 import type { AppActor } from "@corgtex/shared";
 import { requireWorkspaceMembership } from "./auth";
 import { humanMemberIdentityWhere } from "./member-identity";
 import { readNotificationPage, readUnreadNotificationSummary } from "./notifications-read-window";
-import { captureArtifactInputProof, captureArtifactReadHeadObservation, mergeLineageInputRoot,
-  readableArtifactIds, sealArtifactInputActor, withArtifactCountReleaseSnapshot, type LineageRoot } from "./source-lineage";
+import { captureArtifactInputProof, captureArtifactReadHeadObservation, captureNotificationSources, lineageContentFingerprint, mergeLineageInputRoot,
+  readableArtifactIds, sealArtifactInputActor, withArtifactCountReleaseSnapshot, type LineageInput, type LineageRoot } from "./source-lineage";
 import type { SlackAttemptControls, SlackNotificationRecipient } from "./communication";
-import { capturePermissionEpochs, isArtifactPermissionEpochProofCurrent } from "./source-permission-epochs";
+import { artifactPermissionEpochIdentities, capturePermissionEpochs, indexPermissionEpochs,
+  isArtifactPermissionEpochProofCurrent, mergePermissionEpochProofs } from "./source-permission-epochs";
+import { hasActiveSourceCommitLockPlan } from "./source-commit-lock-plan";
 import { AppError, invariant } from "./errors";
 import { prepareProducerLineage, finishProducerLineage, type ProducerLineageParams } from "./producer-lineage";
 
@@ -273,6 +275,42 @@ function isDefinitiveNotificationDenial(error: unknown) {
     && ["AUTH_REQUIRED", "NOT_A_MEMBER", "SOURCE_RESTRICTED", "UNKNOWN_LINEAGE"].includes(error.code);
 }
 
+const IN_APP_BATCH_SIZE = 100;
+
+async function createInAppCopies(
+  tx: Prisma.TransactionClient,
+  actor: AppActor,
+  content: Pick<Notification, "workspaceId" | "type" | "priority" | "entityType" | "entityId" | "title" | "bodyMd">,
+  userIds: string[],
+  receipt: { inputs: LineageInput[]; roots: LineageRoot[] },
+) {
+  const { workspaceId } = content;
+  const shared = await captureNotificationSources({
+    tx, actor, workspaceId, inputs: receipt.inputs, inheritedRoots: receipt.roots,
+  });
+  for (let offset = 0; offset < userIds.length; offset += IN_APP_BATCH_SIZE) {
+    const rows = await tx.notification.createManyAndReturn({
+      data: userIds.slice(offset, offset + IN_APP_BATCH_SIZE).map(userId => ({ ...content, userId })),
+    });
+    // Fresh notifications have no permission parents beyond the shared inputs.
+    // Keep each recipient's own permissions out of every other recipient's proof.
+    const identities = rows.map(row => artifactPermissionEpochIdentities("Notification", row));
+    const select = indexPermissionEpochs(await capturePermissionEpochs(tx, workspaceId, identities.flat()));
+    await tx.artifactInputLineage.createMany({
+      data: rows.map((row, index) => {
+        const permissions = mergePermissionEpochProofs(shared.permissions, select(identities[index]));
+        invariant(permissions, 409, "PERMISSION_CHANGED", "Notification permissions are unavailable.");
+        return {
+          workspaceId, artifactType: "Notification", artifactId: row.id, revision: 1,
+          origin: "DERIVED", contentHash: lineageContentFingerprint("Notification", row),
+          inputsJson: receipt.inputs as Prisma.InputJsonArray, rootsJson: shared.roots as Prisma.InputJsonArray,
+          epochProofVersion: 1, permissionEpochsJson: permissions as unknown as Prisma.InputJsonValue,
+        };
+      }),
+    });
+  }
+}
+
 export async function createNotificationIntent(
   tx: Prisma.TransactionClient,
   params: NotificationIntentParams,
@@ -338,6 +376,20 @@ export async function createNotificationIntent(
     label: "notification-without-receipt", workspaceIds: [params.workspaceId] };
   const receipt = await prepareProducerLineage({ tx, actor: lineageActor, workspaceId: params.workspaceId,
     copied: true, capture: params.lineageActor ? params : {} });
+  const content = {
+    workspaceId: params.workspaceId, type: params.type, priority,
+    entityType: params.entityType ?? null, entityId: params.entityId ?? null,
+    title: params.title, bodyMd: params.bodyMd ?? null,
+  };
+
+  // Only fresh in-app copies share a write. Retries with dedupe keys must retain
+  // their original receipts, and outbound jobs still require a recipient read.
+  if (recipients.length > 1 && !shouldAllowOutbound && !params.dedupeKey
+    && receipt.mode === "DERIVED" && !hasActiveSourceCommitLockPlan(tx)) {
+    await createInAppCopies(tx, lineageActor, content, recipients.map(({ userId }) => userId), receipt);
+    return { count: recipients.length };
+  }
+
   let count = 0;
   for (const recipient of recipients) {
     const dedupeKey = notificationDedupeKey(params.dedupeKey, recipient.userId);
@@ -346,9 +398,7 @@ export async function createNotificationIntent(
     if (dedupeKey) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`notification:${dedupeKey}`}, 0))`;
     const existing = dedupeKey ? await tx.notification.findUnique({ where: { dedupeKey } }) : null;
     const notification = existing ?? await tx.notification.create({ data: {
-      workspaceId: params.workspaceId, userId: recipient.userId, type: params.type, dedupeKey, priority,
-      entityType: params.entityType ?? null, entityId: params.entityId ?? null,
-      title: params.title, bodyMd: params.bodyMd ?? null,
+      ...content, userId: recipient.userId, dedupeKey,
     } });
     if (!existing) await finishProducerLineage({ tx, actor: lineageActor, workspaceId: params.workspaceId,
       artifact: { kind: "Notification", id: notification.id }, content: notification, receipt });

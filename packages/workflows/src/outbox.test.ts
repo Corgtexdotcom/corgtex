@@ -20,10 +20,15 @@ function lineageStore(action: ReturnType<typeof actionSource>) {
     if (orderBy?.revision) found.sort((a, b) => (a.revision - b.revision) * (orderBy.revision === "desc" ? -1 : 1));
     return found.slice(0, take ?? found.length);
   };
+  const create = vi.fn(async ({ data }) => { const row = { id: `manifest-${manifests.length}`, ...data }; manifests.push(row); return row; });
   return {
     findFirst: vi.fn(async (args): Promise<Record<string, any> | null> => select(args)[0] ?? null),
     findMany: vi.fn(async args => select(args)),
-    create: vi.fn(async ({ data }) => { const row = { id: `manifest-${manifests.length}`, ...data }; manifests.push(row); return row; }),
+    create,
+    createMany: async ({ data }: { data: Prisma.ArtifactInputLineageCreateManyInput[] }) => {
+      await Promise.all(data.map(row => create({ data: row })));
+      return { count: data.length };
+    },
   };
 }
 
@@ -569,7 +574,11 @@ describe("Action assignment dispatch", () => {
         )),
       },
       notificationPreference: { findMany: preferences },
-      notification: { create, findUnique: vi.fn().mockResolvedValue(null), findFirst: vi.fn(async ({ where }) => notifications.get(where.id) ?? null) },
+      notification: {
+        create, findUnique: vi.fn().mockResolvedValue(null), findFirst: vi.fn(async ({ where }) => notifications.get(where.id) ?? null),
+        createManyAndReturn: ({ data }: { data: Prisma.NotificationCreateManyInput[] }) =>
+          Promise.all(data.map(row => create({ data: row }))),
+      },
     } as unknown as Prisma.TransactionClient;
     const event = {
       id: "event-publication", type: "action.published", workspaceId: "workspace-1",
