@@ -223,8 +223,17 @@ export function World({ initial, api, base, focusEnabled, actionId, mapOnly = fa
       const result = await response.json();
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
-        if ([403, 404, 409].includes(response.status)) await refresh(pages);
-        setNotice({ error: true, text: result.error?.message || "Couldn’t save. Refresh and check the current record." });
+        const needsRefresh = [403, 404, 409].includes(response.status);
+        const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
+        const refreshed = needsRefresh && await refresh(pages);
+        // A denied reply can mean lost access. Never keep a private draft on an unverified screen.
+        if (changed && !refreshed) {
+          setDenied(true);
+          return null;
+        }
+        setNotice({ error: true, text: changed
+          ? "This review changed or closed. Check the latest draft before replying."
+          : result.error?.message || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
       retry.current = null;

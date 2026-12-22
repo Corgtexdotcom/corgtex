@@ -240,10 +240,8 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   </>;
 }
 
-function Agent({ focus, data, base, send, busy }: Props) {
+function Agent({ agent, data, base, send, busy }: Props & { agent: Data["agents"][number] }) {
   const [text, setText] = useState("");
-  const agent = data.agents.find(a => a.id === focus.id);
-  if (!agent) return <p>Agent unavailable.</p>;
   const canAsk = agent.canAsk && agent.status === "AVAILABLE";
   return <>
     <small className={s.eyebrow}>{agent.external ? "External agent" : "AI colleague"}</small>
@@ -258,7 +256,7 @@ function Agent({ focus, data, base, send, busy }: Props) {
       if (result) setText("");
     }}>
       <label>{agent.canReply ? "Your guidance" : "Request a proposal draft"}
-        <textarea rows={4} required value={text} onChange={e => setText(e.target.value)}
+        <textarea rows={4} required readOnly={busy} value={text} onChange={e => setText(e.target.value)}
           placeholder={agent.canReply ? "What should change?" : "What should the proposal address?"} maxLength={agent.canReply ? 4000 : 8000} />
       </label>
       <small>Queues an agent run for review. Nothing is approved or published.</small>
@@ -278,7 +276,12 @@ export function Inspector(props: Props) {
     case "home": return <Start {...props} />;
     case "task": return <Task {...props} />;
     case "person": return <Person {...props} />;
-    case "agent": return <Agent {...props} />;
+    case "agent": {
+      const agent = data.agents.find(a => a.id === focus.id);
+      if (!agent) return <p>Agent unavailable.</p>;
+      // A reply belongs to one review step. A refreshed draft must start blank.
+      return <Agent key={JSON.stringify([agent.runId, agent.stepId])} agent={agent} {...props} />;
+    }
     case "inbox": {
       const latest = new Map<string, Entry>();
       for (const m of data.inbox.items.slice().reverse()) {
