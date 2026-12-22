@@ -292,14 +292,20 @@ export async function decideProposalApprovalAction(formData: FormData) {
 
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
-  await recordApprovalDecision(actor, {
-    workspaceId,
-    expectedProposalUpdatedAt: expectedProposalUpdatedAtFromForm(formData),
-    flowId: asString(formData, "flowId"),
-    choice: asString(formData, "choice") as "APPROVE" | "REJECT" | "ABSTAIN" | "AGREE" | "BLOCK",
-    rationale: asOptional(formData, "rationale"),
-  });
+  try {
+    await recordApprovalDecision(actor, {
+      workspaceId,
+      expectedProposalUpdatedAt: expectedProposalUpdatedAtFromForm(formData),
+      flowId: asString(formData, "flowId"),
+      choice: asString(formData, "choice") as "APPROVE" | "REJECT" | "ABSTAIN" | "AGREE" | "BLOCK",
+      rationale: asOptional(formData, "rationale"),
+    });
+  } catch (error) {
+    if (error instanceof AppError && error.code === "SOURCE_CHANGED") return { status: "changed" as const };
+    throw error;
+  }
   refresh(workspaceId);
+  return { status: "saved" as const };
 }
 
 export async function createProposalObjectionAction(formData: FormData) {

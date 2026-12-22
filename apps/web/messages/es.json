@@ -3279,6 +3279,7 @@
     "reviewerCopied": "Recordatorio copiado",
     "reviewerNudgeText": "Por favor, revisa esta propuesta:",
     "reviewChanged": "La propuesta cambió y no se guardó tu respuesta. Revisa la última versión antes de volver a responder.",
+    "editAfterReview": "Para editar la propuesta, devuélvela a borrador. Cuando la abras de nuevo, comenzará otra revisión.",
     "decisionSubmitError": "No se guardó tu revisión. Actualiza la página y lee la última versión de la propuesta antes de volver a intentarlo.",
     "btnArchive": "Archivar",
     "btnCreateDraft": "Crear propuesta",

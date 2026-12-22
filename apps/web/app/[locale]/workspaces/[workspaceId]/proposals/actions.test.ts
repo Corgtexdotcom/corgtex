@@ -108,6 +108,16 @@ describe("proposal server actions", () => {
     expect(writer).toHaveBeenCalledWith(actor, expect.objectContaining({ expectedProposalUpdatedAt }));
   });
 
+  it("reports a changed review without failing the server action", async () => {
+    const { decideProposalApprovalAction } = await import("./actions");
+    const form = editForm();
+    form.set("flowId", "flow-1");
+    form.set("choice", "AGREE");
+    form.set("expectedProposalUpdatedAt", "2026-12-01T00:00:00.123Z");
+    recordApprovalDecision.mockRejectedValueOnce(new MockAppError(409, "SOURCE_CHANGED", "Refresh"));
+    await expect(decideProposalApprovalAction(form)).resolves.toEqual({ status: "changed" });
+  });
+
   it("returns to the updated proposal without ingesting evidence from an outdated dialog", async () => {
     const { resolveProposalAction } = await import("./actions");
     const form = editForm();

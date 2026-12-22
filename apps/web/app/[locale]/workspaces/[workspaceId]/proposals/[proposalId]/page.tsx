@@ -182,7 +182,8 @@ export default async function ProposalDetailPage({
   const actorMemberId = deliberationTargets.actorMemberId;
   const actorCircleIds = new Set(deliberationTargets.actorCircleIds);
   const canManage = !isArchived && (actor.kind === "agent" || membership?.role === "ADMIN" || isAuthor);
-  const canEditContent = !isArchived && (proposal.status === "DRAFT" || proposal.status === "OPEN") && canManage;
+  const reviewStarted = Boolean(decisionState?.openObjections.length || decisionState?.reviewers.some(reviewer => reviewer.choice));
+  const canEditContent = canManage && (proposal.status === "DRAFT" || (proposal.status === "OPEN" && !reviewStarted));
   const canResolve = !isArchived && (actor.kind === "agent" || Boolean(membership));
   const canRequestAdvice = !isArchived && actor.kind === "user" && proposal.status === "OPEN" && !proposal.isPrivate && (isAuthor || isOwner || membership?.role === "ADMIN");
   const canManageEntry = (entry: (typeof deliberationEntries)[number]) => !isArchived && Boolean(
@@ -680,6 +681,7 @@ export default async function ProposalDetailPage({
           )}
           {canManage && proposal.status === "OPEN" && (
             <div className="stack mb-8">
+              {reviewStarted && <p className="nr-decision-copy">{t("editAfterReview")}</p>}
               <form action={returnProposalToDraftAction} className="nr-form-stack">
                 <input type="hidden" name="workspaceId" value={workspaceId} />
                 <input type="hidden" name="proposalId" value={proposal.id} />

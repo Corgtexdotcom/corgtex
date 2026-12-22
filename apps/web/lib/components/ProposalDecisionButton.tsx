@@ -13,7 +13,7 @@ export function ProposalDecisionButton({
   className,
   errorLabel,
 }: {
-  action: (formData: FormData) => Promise<void>;
+  action: (formData: FormData) => Promise<{ status: "saved" | "changed" }>;
   workspaceId: string;
   flowId: string;
   expectedProposalUpdatedAt: string;
@@ -34,7 +34,8 @@ export function ProposalDecisionButton({
     formData.set("choice", choice);
     startTransition(async () => {
       try {
-        await action(formData);
+        const result = await action(formData);
+        if (result.status === "changed") setError(errorLabel);
       } catch {
         setError(errorLabel);
       }

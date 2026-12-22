@@ -5,7 +5,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
 import * as lineage from "./source-lineage";
 import { createObjection, listProposalDecisionStates, recordApprovalDecision } from "./approvals";
-import { publishProposal, submitProposal, resolveProposal, returnProposalToDraft } from "./proposals";
+import { publishProposal, submitProposal, resolveProposal, returnProposalToDraft, updateProposal } from "./proposals";
 import { meetingAgendaInputProjection, meetingTranscriptInputProjection } from "./meeting-intelligence-context";
 
 beforeEach(truncateAllTables);
@@ -97,6 +97,8 @@ it.each([false, true])("lets another member agree and adopt the published text a
   await recordApprovalDecision(otherActor, { workspaceId, flowId, choice: "AGREE", expectedProposalUpdatedAt });
   expect(await prisma.approvalDecision.findMany({ where: { flowId }, select: { choice: true } }))
     .toEqual([{ choice: "AGREE" }]);
+  await expect(updateProposal(actor, { ...params, expectedVersion: current.version, bodyMd: "Replace with a full year." }))
+    .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
   const states = await listProposalDecisionStates(actor, { workspaceId, proposalIds: [proposal.id] });
   expect(states.get(proposal.id)?.outcome.summary.agree).toBe(1);
   expect(await prisma.approvalFlow.findUnique({ where: { id: flowId } })).toMatchObject({ status: "ACTIVE", resultJson: null });

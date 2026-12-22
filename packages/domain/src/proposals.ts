@@ -1276,6 +1276,18 @@ async function runUpdateProposalTransaction(
     const changedFields = changedDataFields(proposal as unknown as Record<string, unknown>, data)
       .filter((field) => contentFields.includes(field));
     if (changedFields.length > 0) {
+      if (proposal.status === "OPEN") {
+        // Votes and edits take the same proposal lock. Never carry an existing
+        // review onto new text. Return to draft is the explicit reset path.
+        const reviewed = await tx.approvalFlow.findFirst({
+          where: {
+            workspaceId: params.workspaceId, subjectType: "PROPOSAL", subjectId: proposal.id, status: "ACTIVE",
+            OR: [{ decisions: { some: {} } }, { objections: { some: { resolvedAt: null } } }],
+          },
+          select: { id: true },
+        });
+        invariant(!reviewed, 409, "VERSION_CONFLICT", "Review has started. Return the proposal to draft before editing it.");
+      }
       data.version = await recordWorkItemVersion(tx, actor, {
         workspaceId: params.workspaceId,
         entityType: "Proposal",

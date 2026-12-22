@@ -55,9 +55,10 @@ export function systemMemberIdentityWhere(): Prisma.MemberWhereInput {
       { kind: "SYSTEM" },
       { user: { email: { startsWith: "system+", mode: "insensitive" } } },
       { user: { email: { startsWith: "support+", mode: "insensitive" } } },
-      { user: { displayName: { endsWith: " System", mode: "insensitive" } } },
+      // SQL NOT must not turn an absent optional display name into an unknown identity.
+      { user: { displayName: { not: null, endsWith: " System", mode: "insensitive" } } },
       ...["Corgtex Support", "E2E UI Testing Agent"].map((name) => ({
-        user: { displayName: { equals: name, mode: "insensitive" as const } },
+        user: { displayName: { not: null, equals: name, mode: "insensitive" as const } },
       })),
     ],
   };

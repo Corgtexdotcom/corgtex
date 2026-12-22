@@ -20,6 +20,7 @@ it("delivers a large review invitation in the normal transaction with independen
     email: `${randomUUID()}@example.test`, displayName: `Member ${i}`, passwordHash: "synthetic",
   })) });
   const [author, muted, inactive, system, ...recipients] = users;
+  await prisma.user.updateMany({ where: { id: { in: [system.id, recipients[0].id] } }, data: { displayName: null } });
   await prisma.member.createMany({ data: users.map(user => ({
     workspaceId, userId: user.id, isActive: user.id !== inactive.id, kind: user.id === system.id ? "SYSTEM" : "HUMAN",
   } as const)) });

@@ -83,6 +83,7 @@ vi.mock("@corgtex/shared", () => ({
       updateMany: vi.fn(),
     },
     approvalFlow: {
+      findFirst: vi.fn().mockResolvedValue(null),
       findUnique: vi.fn(),
       update: vi.fn(async ({where, data}) => ({id: where.id, ...data})),
     },
