@@ -284,12 +284,18 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
   </form>;
 }
 
-function ReceiptLinks({ batch, base, flowPage = 1 }: BatchProps) {
-  if (!base) return null;
+function ReceiptLinks({ batch, flow, base, flowPage = 1 }: BatchProps) {
   const link = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
-  if (batch.sourceBatchId) return <a href={link(batch.sourceBatchId)}>View source delivery</a>;
-  const last = batch.events.slice().reverse().find(event => event.receiptBatchId)?.receiptBatchId;
-  return last ? <a href={link(last)}>Open received stock</a> : null;
+  if (batch.sourceBatchId && base) return <a href={link(batch.sourceBatchId)}>View source delivery</a>;
+  const last = batch.latestReceiptBatchId;
+  const stock = last && base && <a href={link(last)}>Open received stock</a>;
+  if (batch.status === "incoming" || !batch.expectedUnits || batch.expectedUnits <= batch.received) return stock ?? null;
+  return <div className={s.block}>
+    <small className={s.eyebrow}>Inbound · {batch.supplier}</small>
+    <strong>All {count(batch.expectedUnits)} {flow.unit} received across this delivery</strong>
+    <small>{count(batch.expectedUnits - batch.received)} received earlier · {count(batch.received)} in the final receipt</small>
+    {stock}
+  </div>;
 }
 
 function BatchDetails(props: BatchProps) {
@@ -301,8 +307,6 @@ function BatchDetails(props: BatchProps) {
     <small className={s.eyebrow}>Inbound · Received</small>
     <h2>{batch.label}</h2>
     <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
-    {batch.expectedUnits && batch.expectedUnits > batch.received &&
-      <strong>All {count(batch.expectedUnits)} {flow.unit} received across this delivery</strong>}
     <Shipment {...props} />
     <ReceiptLinks {...props} />
     <RecentActivity {...props} />
@@ -315,7 +319,9 @@ function BatchDetails(props: BatchProps) {
       ? <p>{count(batch.expectedUnits - batch.units)} of {count(batch.expectedUnits)} {flow.unit} received · <strong>{count(batch.units)} still due</strong></p>
       : batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
       : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} · {flow.output}</p>
-      : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
+      : batch.expectedUnits && batch.expectedUnits > batch.received
+        ? <p>{count(batch.units)} {flow.unit} from the final receipt</p>
+        : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
     {batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
@@ -356,6 +362,8 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
   const completed = batches.filter(b => (b.status === "shipped" || b.status === "rejected") && !inTransit(b));
   const expected = flow.totals.stages.reduce((sum, item, i) =>
     sum + (stage === undefined || stage === i ? item.active + item.held : 0), 0);
+  const heldElsewhere = flow.totals.stages.reduce((sum, item, i) =>
+    sum + (stage === undefined || stage === i ? item.held : 0), 0) - open.filter(b => b.status === "held").length;
   function row(b: Batch) {
     const label = b.status === "active" ? flow.stages[b.stage].name : statusLabel(flow, b);
     return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
@@ -372,7 +380,9 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
     <h3>Open batches</h3>
     <Rows entries={open.map(row)} go={go} size={5} />
     {!expected && <p className={s.muted}>No open batches here.</p>}
-    {expected > open.length && <small className={s.muted}>{count(expected - open.length)} on other batch pages.</small>}
+    {expected > open.length && <small className={s.muted}>
+      {count(expected - open.length)} on other batch pages{heldElsewhere > 0 && ` · ${count(heldElsewhere)} held`}.
+    </small>}
     {completed.length > 0 && <details>
       <summary>Closed batches · {completed.length}</summary>
       <Rows entries={completed.map(row)} go={go} size={5} />

@@ -1,7 +1,7 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentStatus, count, dueFirst, entryKey, personId, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentStatus, count, dueFirst, entryKey, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { watchVisiblePage } from "./revalidate";
@@ -360,11 +360,18 @@ export function Inspector(props: Props) {
       if (!role) return <p>Role unavailable.</p>;
       const place = index.circles.find(c => c.id === role.circleId);
       const memberIds = new Set(role.memberIds);
+      const stages = roleStages(data.flows, role, place?.name ?? "this circle");
+      const pagedFlows = data.hasMoreFlows || (props.flowPage ?? 1) > 1;
       return <><small className={s.eyebrow}>Role</small><h2>{role.name}</h2>
         {role.purpose && <p>{role.purpose}</p>}
         {!!role.accountabilities.length && <div className={s.block}><h3>Responsible for</h3>
           <ul className={s.remit}>{role.accountabilities.map((item, i) => <li key={i}>{item}</li>)}</ul>
         </div>}
+        {(stages.length > 0 || pagedFlows) && <section className={s.divider} aria-label="Role stages">
+          <h3>Work stages</h3>
+          <Rows entries={stages} go={go} size={4} empty={<small>No stages for this role on this page.</small>} />
+          {pagedFlows && <small>Showing this page of flows. Use the flow pages to find more stages.</small>}
+        </section>}
         <RoleHolders key={role.revision} entries={index.directory.filter(e => e.kind === "person" && memberIds.has(e.id))} go={go} />
         {place && <Line entry={place} go={go} />}
         <RecordLink base={base} path={"/roles/" + encodeURIComponent(role.id)} name="Open role" /></>;

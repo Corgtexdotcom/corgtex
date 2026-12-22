@@ -96,6 +96,36 @@ async function loadTotals(tx: Tx, workspaceId: string, flows: Map<string, WorldF
   }
 }
 
+// An order can be rescheduled or finish production long after receipt.
+// Keep its latest stock link without expanding the eight-event activity feed.
+async function restoreReceiptLinks(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
+  const missing: string[] = [];
+  for (const batch of visible.values()) {
+    if (!batch.expectedUnits) continue;
+    const finalOrDue = batch.status === "incoming" ? batch.units : batch.received;
+    if (batch.expectedUnits <= finalOrDue) continue;
+    const latest = batch.events.slice().reverse().find(event => event.receiptBatchId);
+    if (latest) batch.latestReceiptBatchId = latest.receiptBatchId;
+    else if (batch.version > historyLimit) missing.push(batch.id);
+  }
+  if (!missing.length) return;
+
+  // Bound the lookup to admitted orders and follow only same-flow stock.
+  const links = await tx.$queryRaw<{ id: string; stockId: string }[]>`
+    SELECT b.id, stock.id AS "stockId"
+    FROM "WorldBatch" b
+    JOIN LATERAL (
+      SELECT e.command->>'receiptBatchId' AS id
+      FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+        AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
+      ORDER BY e.version DESC LIMIT 1
+    ) receipt ON true
+    JOIN "WorldBatch" stock ON stock.id = receipt.id AND stock."workspaceId" = b."workspaceId" AND stock."flowId" = b."flowId"
+    WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${missing}::text[])`;
+  for (const { id, stockId } of links) visible.get(id)!.latestReceiptBatchId = stockId;
+}
+
 type Page = { flowPage?: number; batchPage?: number; batchId?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
@@ -202,6 +232,7 @@ export async function readWorldOperations(
       const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), canAct, events: history.get(id) ?? [] });
     }
+    await restoreReceiptLinks(tx, workspaceId, visible);
     const moreBatches = rows.length > batchLimit;
     return {
       flows, batches: page.map(row => visible.get(row.id)!),

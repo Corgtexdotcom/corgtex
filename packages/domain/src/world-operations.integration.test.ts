@@ -184,19 +184,26 @@ describe("World production operations", () => {
     await submit(advance(stockId, 1, 60));
 
     // Make both the original order and the first receipt older than the visible history.
-    for (let version = 2; version <= 8; version++) {
+    for (let version = 2; version <= 9; version++) {
       await submit({ kind: "reschedule", requestId: randomUUID(), batchId, version, eta: eta(version) });
     }
-    await submit({ ...first, requestId: randomUUID(), version: 9, units: 15 });
+    // The link survives even when every recent event is a schedule change.
+    const rescheduled = (await view()).selectedBatch!;
+    expect(rescheduled.events).toHaveLength(8);
+    expect(rescheduled.events.every(event => !event.receiptBatchId)).toBe(true);
+    expect(rescheduled.latestReceiptBatchId).toBe(stockId);
+    await submit({ ...first, requestId: randomUUID(), version: 10, units: 15 });
     const second = await view();
     expect(second.selectedBatch).toMatchObject({ id: batchId, expectedUnits: 100, units: 25, status: "incoming" });
-    expect(second.selectedBatch?.events.map(e => e.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(second.selectedBatch?.events.map(e => e.version)).toEqual([4, 5, 6, 7, 8, 9, 10, 11]);
     const secondId = second.selectedBatch?.events.at(-1)?.receiptBatchId;
+    if (!secondId) throw new Error("Missing second receipt");
+    expect(second.selectedBatch?.latestReceiptBatchId).toBe(secondId);
     expect(second.batches.find(b => b.id === secondId)).toMatchObject({
       sourceBatchId: batchId, units: 15, label: "Run 24 · 61–75",
     });
     expect(second.flows[0].totals).toMatchObject({ received: 75, inProgress: 75, scrap: 0 });
-    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 10 });
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 11 });
     expect(await submit(first)).toEqual(saved);
     const final = await view();
     expect(final.deliveries).toEqual([]);
@@ -206,6 +213,24 @@ describe("World production operations", () => {
     expect(final.flows[0].totals.stages.slice(0, 2)).toEqual([
       { active: 2, held: 0, units: 40 }, { active: 1, held: 0, units: 60 },
     ]);
+
+    // Retain inbound provenance through rework and a tracked customer delivery.
+    await submit(advance(batchId, 12, 25));
+    await submit(advance(batchId, 13, 25));
+    await command(partner.actor, workspaceId, advance(batchId, 14, 20));
+    await command(partner.actor, workspaceId, {
+      kind: "resolve", requestId: randomUUID(), batchId, version: 15, decision: "rework", note: "Replace loose fittings.",
+    });
+    await submit(advance(batchId, 16, 25));
+    await command(partner.actor, workspaceId, advance(batchId, 17, 25));
+    await submit({ ...advance(batchId, 18, 25), delivery: { destination: "Hotel", eta: eta(12) } });
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 19 });
+    const delivered = (await read(owner.actor, workspaceId, visible, { batchPage: 2, batchId })).selectedBatch!;
+    expect(delivered).toMatchObject({
+      expectedUnits: 100, received: 25, latestReceiptBatchId: secondId, status: "shipped", delivery: { direction: "outbound" },
+    });
+    expect(delivered.events.map(event => event.version)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
+    expect((await read(owner.actor, workspaceId, [], { batchId })).selectedBatch).toBeNull();
   });
 
   it("rolls back the balance change when the original order cannot be verified", async () => {

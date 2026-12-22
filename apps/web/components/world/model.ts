@@ -11,6 +11,17 @@ export function stageResponsibility(roles: Data["roles"], stage: { circleId?: st
   return { roles: responsible, members: new Set(responsible.flatMap(r => r.memberIds)) };
 }
 
+export function roleStages(flows: Data["flows"], role: Pick<Data["roles"][number], "id" | "circleId">, circleName: string): Entry[] {
+  return flows.flatMap(flow => flow.stages.flatMap((stage, i) => {
+    if (stage.circleId !== role.circleId || (stage.roleId && stage.roleId !== role.id)) return [];
+    const held = flow.totals.stages[i].held;
+    return [{ held, entry: {
+      kind: "stage", id: flow.id, stage: i, name: flow.title, question: held > 0,
+      detail: [stage.name, held > 0 ? `${held} held` : "", !stage.roleId ? `Shared by ${circleName} · any role` : ""].filter(Boolean).join(" · "),
+    } }];
+  })).sort((a, b) => b.held - a.held).map(row => row.entry);
+}
+
 export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"]) {
   if (!owners) return false;
   const { members: known } = stageResponsibility(roles, owners);
