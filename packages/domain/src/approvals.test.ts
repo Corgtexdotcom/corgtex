@@ -73,6 +73,7 @@ vi.mock("./source-lineage", () => ({
   readableArtifactIds: lineage.readable,
   captureArtifactPermissionEpochs: vi.fn().mockResolvedValue({version: 1, entries: []}),
   captureArtifactReadHeadObservation: async (read: () => Promise<unknown>) => ({value: await read(), heads: new Map()}),
+  captureReadableDirectoryInputs: async () => null,
   captureReadableWorkItemInputs: async (actor: unknown, workspaceId: string, kind: string, rows: Array<{id: string}>) => ({
     ids: await lineage.readable(actor, workspaceId, kind, rows), roots: [], heads: new Map(),
   }),
@@ -209,16 +210,12 @@ describe("recordApprovalDecision", () => {
     )).resolves.toMatchObject({
       flowId: "flow-proposal",
       status: "ACTIVE",
+      outcome: { approved: true },
     });
 
     expect(prismaMock.proposal.update).not.toHaveBeenCalled();
     expect(prismaMock.policyCorpus.upsert).not.toHaveBeenCalled();
-    expect(prismaMock.approvalFlow.update).toHaveBeenCalledWith({
-      where: { id: "flow-proposal" },
-      data: {
-        resultJson: expect.objectContaining({ approved: true }),
-      },
-    });
+    expect(prismaMock.approvalFlow.update).not.toHaveBeenCalled();
   });
 
   it("rejects proposal author approval decisions", async () => {
@@ -665,7 +662,9 @@ describe("approval lineage boundaries", () => {
     expect(prismaMock.approvalFlow.update).not.toHaveBeenCalled();
   });
 
+  const actionFlow = { ...current, subjectType: "ACTION", subjectId: "action-1" };
   it("saves the human decision proof before the complete driver proof is used for the generated flow outcome", async () => {
+    const current = { ...actionFlow };
     const subjectRoot = { kind: "ArtifactInputSnapshot", id: "subject-snapshot", fingerprint: "a".repeat(64) };
     const storedDecision = { id: "decision-1", flowId: current.id, memberId: "member-1", choice: "AGREE", rationale: "Safe to try", createdAt: new Date(), updatedAt: new Date() };
     const member = { id: "member-1", workspaceId: "ws-1", userId: "u-1", isActive: true, memberType: "HUMAN", role: "MEMBER", joinedAt: new Date(), user: { id: "u-1", displayName: "Reviewer", email: "reviewer@example.com" } };
@@ -689,6 +688,7 @@ describe("approval lineage boundaries", () => {
   });
 
   it("replaces prior outcome drivers with current choices and preserves the previous human choice as history", async () => {
+    const current = { ...actionFlow };
     const oldDecision = { id: "changed-decision", flowId: current.id, memberId: "member-1", choice: "AGREE", rationale: "First rationale" };
     const newDecision = { ...oldDecision, choice: "ABSTAIN", rationale: "Changed rationale" };
     const configRoot = { kind: "ApprovalPolicy", id: "config-policy", fingerprint: "a".repeat(64) };

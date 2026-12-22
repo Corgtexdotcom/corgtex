@@ -603,9 +603,9 @@ async function readLocalDeliveryBatch(db: LineageClient, workspaceId: string, lo
  * complete current parent closure is loaded and compared before/after the read;
  * any derived/native/historical input uses the ordinary uncached path. */
 async function captureLocalCrmOriginalInputs(actor: AppActor, workspaceId: string, kind: BatchedWorkItemKind | "Circle" | "Role" | "RoleAssignment" | "Member" | "User",
-  records: Array<{id: string; [key: string]: unknown}>) {
+  records: Array<{id: string; [key: string]: unknown}>, transaction?: Prisma.TransactionClient) {
   const directory = LOCAL_DIRECTORY_KINDS.has(kind);
-  return prisma.$transaction(async tx => {
+  const capture = async (tx: Prisma.TransactionClient) => {
     const loaded = await prepareLocalDeliveryBatch(tx,workspaceId,records.map(record => ({kind,id:record.id})),directory);
     if (!loaded || records.some(record => {
       const row = loaded.rows.get(deliveryInputKey({kind,id:record.id}))!;
@@ -643,17 +643,18 @@ async function captureLocalCrmOriginalInputs(actor: AppActor, workspaceId: strin
     invariant(valid,409,"SOURCE_CHANGED","Local original inputs changed during admission.");
     observeArtifactRead(actor,workspaceId,roots);
     return {ids:new Set(roots.map(root=>root.id)),roots,heads:binding.heads};
-  });
+  };
+  return transaction ? capture(transaction) : prisma.$transaction(capture);
 }
 
 /** Directory originals share bounded canonical rows, live parents and epochs.
  * Only current local originals qualify; unsupported ancestry keeps the ordinary
  * per-record path. The caller's exact projections and final release remain bound. */
 export async function captureReadableDirectoryInputs<T extends {id: string}>(actor: AppActor,
-  workspaceId: string, kind: LineageKind, records: T[]) {
+  workspaceId: string, kind: LineageKind, records: T[], transaction?: Prisma.TransactionClient) {
   if (!LOCAL_DIRECTORY_KINDS.has(kind) || !records.length || records.length > 75) return null;
   const captured = await captureLocalCrmOriginalInputs(actor,workspaceId,
-    kind as "Circle" | "Role" | "RoleAssignment" | "Member" | "User", records);
+    kind as "Circle" | "Role" | "RoleAssignment" | "Member" | "User", records, transaction);
   if (!captured) return null;
   const admitted = records.filter(record => captured.ids.has(record.id));
   const proofs = new Map(captured.roots.map(root => [root.id,[root]]));

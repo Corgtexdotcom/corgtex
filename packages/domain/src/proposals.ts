@@ -2005,6 +2005,7 @@ export async function publishProposal(actor: AppActor, params: {
 export async function resolveProposal(actor: AppActor, params: ProducerLineageParams & {
   workspaceId: string;
   proposalId: string;
+  expectedProposalUpdatedAt?: string;
   outcome: ProposalResolutionOutcome;
   decisionMd: string;
   evidenceDocumentIds?: string[] | null;
@@ -2032,6 +2033,8 @@ export async function resolveProposal(actor: AppActor, params: ProducerLineagePa
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
+    invariant(params.expectedProposalUpdatedAt === undefined || proposal.updatedAt.toISOString() === params.expectedProposalUpdatedAt,
+      409, "SOURCE_CHANGED", "This proposal changed. Refresh and review it again.");
     invariant(proposal.status === "DRAFT" || proposal.status === "OPEN", 400, "INVALID_STATE", "Only draft or open proposals can be resolved.");
     if (proposal.status === "DRAFT") {
       await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });

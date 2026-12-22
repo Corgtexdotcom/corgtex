@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
 import * as lineage from "./source-lineage";
-import { recordApprovalDecision } from "./approvals";
+import { createObjection, listProposalDecisionStates, recordApprovalDecision } from "./approvals";
 import { publishProposal, submitProposal, resolveProposal, returnProposalToDraft } from "./proposals";
 import { meetingAgendaInputProjection, meetingTranscriptInputProjection } from "./meeting-intelligence-context";
 
@@ -72,6 +72,7 @@ it.each([false, true])("lets another member agree and adopt the published text a
     artifact: { kind: "Proposal", id: proposal.id }, content: proposal, origin: "HUMAN_ORIGINAL", inputs: [] }));
   const params = { workspaceId, proposalId: proposal.id };
   const { flowId } = await submitProposal(actor, params);
+  const first = await prisma.proposal.findUniqueOrThrow({ where: { id: proposal.id } });
   if (resubmit) {
     await returnProposalToDraft(actor, params);
     const closed = await prisma.approvalFlow.findUniqueOrThrow({ where: { id: flowId } });
@@ -82,10 +83,24 @@ it.each([false, true])("lets another member agree and adopt the published text a
   const flow = await prisma.approvalFlow.findUniqueOrThrow({ where: { id: flowId } });
   expect(flow).toMatchObject({ status: "ACTIVE", minApproverCount: resubmit ? 2 : 1 });
   expect(await lineage.readableArtifactIds(otherActor, workspaceId, "ApprovalFlow", [flow])).toEqual(new Set([flowId]));
-  await recordApprovalDecision(otherActor, { workspaceId, flowId, choice: "AGREE" });
+  const current = await prisma.proposal.findUniqueOrThrow({ where: { id: proposal.id } });
+  if (resubmit) {
+    const stale = { workspaceId, flowId, expectedProposalUpdatedAt: first.updatedAt.toISOString() };
+    await expect(recordApprovalDecision(otherActor, { ...stale, choice: "AGREE" })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    await expect(createObjection(otherActor, { ...stale, bodyMd: "Old window" })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    await expect(resolveProposal(otherActor, { ...params, ...stale, outcome: "ADOPTED", decisionMd: "Old draft" }))
+      .rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    expect(await prisma.approvalDecision.count({ where: { flowId } })).toBe(0);
+    expect(await prisma.objection.count({ where: { flowId } })).toBe(0);
+  }
+  const expectedProposalUpdatedAt = current.updatedAt.toISOString();
+  await recordApprovalDecision(otherActor, { workspaceId, flowId, choice: "AGREE", expectedProposalUpdatedAt });
   expect(await prisma.approvalDecision.findMany({ where: { flowId }, select: { choice: true } }))
     .toEqual([{ choice: "AGREE" }]);
-  await resolveProposal(otherActor, { ...params, outcome: "ADOPTED", decisionMd: "Approved for trial." });
+  const states = await listProposalDecisionStates(actor, { workspaceId, proposalIds: [proposal.id] });
+  expect(states.get(proposal.id)?.outcome.summary.agree).toBe(1);
+  expect(await prisma.approvalFlow.findUnique({ where: { id: flowId } })).toMatchObject({ status: "ACTIVE", resultJson: null });
+  await resolveProposal(otherActor, { ...params, expectedProposalUpdatedAt, outcome: "ADOPTED", decisionMd: "Approved for trial." });
   expect(await prisma.policyCorpus.findUnique({ where: { proposalId: proposal.id } }))
     .toMatchObject({ workspaceId, bodyMd: proposal.bodyMd });
 });
