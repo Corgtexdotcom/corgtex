@@ -61,6 +61,7 @@ export function Spending({ item, href, check, update, verify }: Props) {
           <p className={styles.muted} id={id + "-scope"}>{t("scope")}</p>
           {status && proposed !== null && (
             <output data-spending-result={status} ref={result} tabIndex={-1} htmlFor={id} aria-live="polite">
+              {item.quoteRevision && <b>{p("quoteNumber", { number: item.quoteRevision })}</b>}
               <span>{t(status, {
                 cost: money.format(proposed / 100), limit: money.format((item.ceilingCents ?? 0) / 100),
                 quoted: money.format((item.amountCents ?? 0) / 100), lead: item.lead ?? "",

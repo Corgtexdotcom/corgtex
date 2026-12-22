@@ -53,7 +53,7 @@ function Match({ item, base, check, update, verify }: MatchProps) {
       <dl>
         <div><dt>{p("source")}</dt><dd>{item.source}</dd></div>
         {item.method === "ADVICE" && item.ceilingCents !== undefined && (
-          <div><dt>{p("quoteLimit")}</dt>
+          <div><dt>{item.quoteRevision ? p("numberedLimit", { number: item.quoteRevision }) : p("quoteLimit")}</dt>
             <dd>{item.amountCents === undefined ? p("noQuote") : money.format(item.amountCents / 100)} / {money.format(item.ceilingCents / 100)}</dd>
           </div>
         )}

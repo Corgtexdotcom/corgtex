@@ -67,6 +67,28 @@ describe("practice handoff", () => {
     expect(render({ ...quote, advice: { A: "Trial only" } })).toContain('data-step="DECIDE"');
   });
 
+  it.each(["en", "es"] as const)("puts the replacement scope before advice, even at the same price in %s", locale => {
+    const board = exampleBoard({ method: "ADVICE", revision: 2, amountCents: 0, ceilingCents: 20000 }, "A");
+    const record = board.items[0];
+    const { now: at } = board;
+    const quote = { kind: "QUOTE", recurring: false, amountCents: 0 } as const;
+    record.version = 4;
+    record.events = [
+      { version: 1, actorId: "lead", at, step: { ...record.state, kind: "OPEN" } },
+      { version: 2, actorId: "lead", at, step: { ...quote, evidence: "Delivery" } },
+      { version: 3, actorId: "A", at, step: { kind: "ADVISE", evidence: "Send to office" } },
+      { version: 4, actorId: "lead", at, step: { ...quote, evidence: "Pickup only" } },
+    ];
+    const html = render({}, locale, "A", false, board);
+    const [summary, history] = html.split('data-handoff="history"');
+    const label = locale === "es" ? "Presupuesto" : "Quote";
+    expect(summary.split('data-step="ADVISE"')[0]).toContain("Pickup only");
+    expect(summary).toContain((locale === "es" ? es : en).practices.samePrice);
+    expect(summary).not.toMatch(/Send to office|Delivery/);
+    expect(history.split(label + " 1")).toHaveLength(3);
+    expect(history).toContain(label + " 2");
+  });
+
   it("offers a one-step claim only to named volunteers", () => {
     expect(render({ method: "SHIFT" })).not.toContain('data-step="CLAIM"');
     const html = render({ method: "SHIFT" }, "en", "A");

@@ -154,6 +154,12 @@ describe("searching current practices", () => {
       expect(item).toMatchObject({ signal: "ADVISE", amountCents: 27_000, ceilingCents: 30_000, applies: "FALLBACK" });
       expect(item).not.toHaveProperty("rule");
       expect(JSON.stringify(item)).not.toContain("Vendor reference");
+      expect(item.quoteRevision).toBe(1);
+      await step(partner, caseId, 2, { kind: "ADVISE", evidence: "First response" });
+      await step(owner, caseId, 3, { kind: "QUOTE", amountCents: 27_000, recurring: false, evidence: "New scope" });
+      const [replacement] = (await find(partner)).items;
+      expect(replacement).toMatchObject({ quoteRevision: 2, amountCents: 27_000, version: 4, signal: "ADVISE" });
+      expect(JSON.stringify(replacement)).not.toMatch(/Vendor reference|First response|New scope/);
     }));
 
   it("rechecks mandate epochs after reinstatement, including the person named as the lead", () =>
