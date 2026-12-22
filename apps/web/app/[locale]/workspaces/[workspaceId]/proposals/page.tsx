@@ -235,7 +235,7 @@ export default async function ProposalsPage({
             noteName="decisionMd"
             noteLabel={tWork("resolutionNote")}
             notePlaceholder={t("placeholderDecisionMd")}
-            hiddenFields={{ workspaceId, proposalId: proposal.id }}
+            hiddenFields={{ workspaceId, proposalId: proposal.id, expectedProposalUpdatedAt: proposal.updatedAt.toISOString() }}
             outcomeName="outcome"
             outcomeLabel={t("formResolutionOutcome")}
             outcomeOptions={[
@@ -285,7 +285,9 @@ export default async function ProposalsPage({
   function proposalControls(proposal: ProposalListItem) {
     if (proposal.archivedAt) return { hiddenTransitions: [], moreItems: [], primaryAction: null };
     const canManage = canManageProposal(proposal);
-    const canEditContent = (proposal.status === "DRAFT" || proposal.status === "OPEN") && canManage;
+    const review = decisionStates.get(proposal.id);
+    const reviewStarted = Boolean(review?.openObjections.length || review?.reviewers.some(reviewer => reviewer.choice));
+    const canEditContent = canManage && (proposal.status === "DRAFT" || (proposal.status === "OPEN" && !reviewStarted));
     const moreItems: ReactNode[] = [];
     const primaryMoveTarget: ProposalMoveStatus | null = canManage && proposal.status === "DRAFT"
       ? "OPEN"

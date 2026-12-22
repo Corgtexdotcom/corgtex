@@ -149,6 +149,7 @@ async function activateProposalApprovalFlow(tx: Prisma.TransactionClient, params
     workspaceId: params.workspaceId,
     subjectType: "PROPOSAL",
     subjectId: params.proposalId,
+    restartClearedProposal: true,
     policy: params.policy,
     createdByUserId: params.actor.kind === "user" ? params.actor.user.id : null,
   });
@@ -1275,6 +1276,18 @@ async function runUpdateProposalTransaction(
     const changedFields = changedDataFields(proposal as unknown as Record<string, unknown>, data)
       .filter((field) => contentFields.includes(field));
     if (changedFields.length > 0) {
+      if (proposal.status === "OPEN") {
+        // Votes and edits take the same proposal lock. Never carry an existing
+        // review onto new text. Return to draft is the explicit reset path.
+        const reviewed = await tx.approvalFlow.findFirst({
+          where: {
+            workspaceId: params.workspaceId, subjectType: "PROPOSAL", subjectId: proposal.id, status: "ACTIVE",
+            OR: [{ decisions: { some: {} } }, { objections: { some: { resolvedAt: null } } }],
+          },
+          select: { id: true },
+        });
+        invariant(!reviewed, 409, "VERSION_CONFLICT", "Review has started. Return the proposal to draft before editing it.");
+      }
       data.version = await recordWorkItemVersion(tx, actor, {
         workspaceId: params.workspaceId,
         entityType: "Proposal",
@@ -1524,8 +1537,6 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     workspaceId: params.workspaceId,
   });
 
-  const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL");
-
   return prisma.$transaction(async (tx) => {
     await acquireProposalAdvisoryLock(tx, params.proposalId);
 
@@ -1539,17 +1550,10 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     invariant(proposal.status === "DRAFT", 400, "INVALID_STATE", "Only draft proposals can be opened.");
     await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });
 
+    const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL", tx);
     const admission = await captureHumanArtifactInputAdvance({ tx, actor, workspaceId: params.workspaceId,
       artifact: { kind: "Proposal", id: proposal.id }, before: proposal });
     const openedAt = new Date();
-    const flow = await activateProposalApprovalFlow(tx, {
-      actor,
-      workspaceId: params.workspaceId,
-      proposalId: proposal.id,
-      policy,
-      openedAt,
-    });
-
     const openedProposal = await tx.proposal.update({
       where: { id: proposal.id },
       data: {
@@ -1561,6 +1565,16 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     });
     await advanceHumanArtifactInputLineage({ tx, actor, workspaceId: params.workspaceId,
       artifact: { kind: "Proposal", id: proposal.id }, before: proposal, after: openedProposal, admission });
+
+    // Pin the published proposal. Opening a private draft changes its permissions
+    // and would immediately invalidate a review captured before this transition.
+    const flow = await activateProposalApprovalFlow(tx, {
+      actor,
+      workspaceId: params.workspaceId,
+      proposalId: proposal.id,
+      policy,
+      openedAt,
+    });
 
     await recordProposalOpened(tx, actor, {
       workspaceId: params.workspaceId,
@@ -2003,6 +2017,7 @@ export async function publishProposal(actor: AppActor, params: {
 export async function resolveProposal(actor: AppActor, params: ProducerLineageParams & {
   workspaceId: string;
   proposalId: string;
+  expectedProposalUpdatedAt?: string;
   outcome: ProposalResolutionOutcome;
   decisionMd: string;
   evidenceDocumentIds?: string[] | null;
@@ -2030,6 +2045,8 @@ export async function resolveProposal(actor: AppActor, params: ProducerLineagePa
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
+    invariant(params.expectedProposalUpdatedAt === undefined || proposal.updatedAt.toISOString() === params.expectedProposalUpdatedAt,
+      409, "SOURCE_CHANGED", "This proposal changed. Refresh and review it again.");
     invariant(proposal.status === "DRAFT" || proposal.status === "OPEN", 400, "INVALID_STATE", "Only draft or open proposals can be resolved.");
     if (proposal.status === "DRAFT") {
       await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });

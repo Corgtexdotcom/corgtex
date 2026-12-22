@@ -15,7 +15,7 @@ import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 import { acquireConstitutionCorpusAdvisoryLock } from "./constitutions";
 import { humanMemberIdentityWhere } from "./member-identity";
 import { advanceHumanArtifactInputLineage, captureArtifactInputProof, captureArtifactInputSnapshotProof, currentArtifactInputRoots,
-  invalidateArtifactInputLineage, lineageContentFingerprint, preserveUnknownArtifactInputSnapshot, readableArtifactIds, recordArtifactInputLineage, captureArtifactPermissionEpochs, captureArtifactReadHeadObservation, captureReadableWorkItemInputs,
+  invalidateArtifactInputLineage, lineageContentFingerprint, preserveUnknownArtifactInputSnapshot, readableArtifactIds, recordArtifactInputLineage, captureArtifactPermissionEpochs, captureArtifactReadHeadObservation, captureReadableDirectoryInputs, captureReadableWorkItemInputs,
   mergeLineageInputRoot, withArtifactCountReleaseSnapshot, type LineageKind, type LineageRoot } from "./source-lineage";
 import { capturePermissionEpochs, isArtifactPermissionEpochProofCurrent } from "./source-permission-epochs";
 
@@ -203,6 +203,29 @@ async function loadFlow(tx: Prisma.TransactionClient, flowId: string) {
     include: { decisions: true, objections: { where: { resolvedAt: null } } } });
 }
 
+// Serialize the review with edits, withdrawal and resolution before loading its votes.
+async function loadReviewForUpdate(tx: Prisma.TransactionClient, params: {
+  workspaceId: string; flowId: string; expectedProposalUpdatedAt?: string;
+}) {
+  const subject = await tx.approvalFlow.findFirst({
+    where: { id: params.flowId, workspaceId: params.workspaceId, subjectType: "PROPOSAL" },
+    select: { subjectId: true },
+  });
+  invariant(subject || params.expectedProposalUpdatedAt === undefined,
+    404, "NOT_FOUND", "Proposal review not found.");
+  if (subject) {
+    await acquireWorkItemAdvisoryLock(tx, "Proposal", subject.subjectId);
+    const proposal = await tx.proposal.findFirst({
+      where: { id: subject.subjectId, workspaceId: params.workspaceId, status: "OPEN", archivedAt: null, isPrivate: false },
+      select: { updatedAt: true },
+    });
+    invariant(proposal && (params.expectedProposalUpdatedAt === undefined
+      || proposal.updatedAt.toISOString() === params.expectedProposalUpdatedAt),
+    409, "SOURCE_CHANGED", "This proposal changed. Refresh and review it again.");
+  }
+  return loadFlow(tx, params.flowId);
+}
+
 async function approvalInputsReadable(actor: AppActor, workspaceId: string, flow: { id: string; decisions?: Array<{ id: string; [key: string]: unknown }>; objections?: Array<{ id: string; [key: string]: unknown }>; [key: string]: unknown }, tx: Prisma.TransactionClient | typeof prisma = prisma) {
   const [flows, decisions, objections] = await Promise.all([
     readableArtifactIds(actor, workspaceId, "ApprovalFlow", [flow], tx),
@@ -213,23 +236,56 @@ async function approvalInputsReadable(actor: AppActor, workspaceId: string, flow
     && (flow.objections ?? []).every((row) => objections.has(row.id));
 }
 
-async function outcomeInputRoots(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow, approverIds: string[]) {
+// Match the canonical Member input used for lineage verification on both reads and votes.
+const reviewerInclude = { user: { select: { id: true, email: true, displayName: true } } } as const;
+
+const REVIEWER_PAGE_SIZE = 75;
+
+async function captureReviewers(actor: AppActor, workspaceId: string, page: ApprovalReadRow[], tx?: Prisma.TransactionClient) {
+  const batch = await captureReadableDirectoryInputs(actor, workspaceId, "Member", page, tx);
+  invariant(!batch || batch.records.length === page.length, 409, "SOURCE_CHANGED", "Approval reviewers are unavailable.");
+  return batch;
+}
+
+async function verifyOutcomeInputs(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow, approverIds: string[]) {
   const previous = await currentArtifactInputRoots(tx, flow.workspaceId, { kind: "ApprovalFlow", id: flow.id }, flow);
   invariant(previous, 409, "UNKNOWN_LINEAGE", "Approval inputs cannot be verified.");
-  const allMembers = await tx.member.findMany({ where: { workspaceId: flow.workspaceId, isActive: true, ...humanMemberIdentityWhere() }, include: { user: true } });
+  const allMembers = await tx.member.findMany({
+    where: { workspaceId: flow.workspaceId, isActive: true, ...humanMemberIdentityWhere() },
+    include: reviewerInclude,
+  });
   const authorUserId = await proposalAuthorUserIdForFlow(tx, flow);
   const members = allMembers.filter((row) => !authorUserId || row.userId !== authorUserId);
-  invariant(members.length === approverIds.length && members.every((row) => approverIds.includes(row.id)), 409, "SOURCE_CHANGED", "Approval reviewers changed during the decision.");
-  const inputs = [
-    ...members.map((row) => ({ kind: "Member" as const, id: row.id, snapshot: row })),
-    ...eligibleFlowDecisions(flow, approverIds).map((row) => ({ kind: "ApprovalDecision" as const, id: row.id, snapshot: row })),
-    ...flow.objections.map((row) => ({ kind: "Objection" as const, id: row.id, snapshot: row })),
-  ];
-  // The outcome replaces resultJson completely. Retain config/subject provenance,
-  // then recapture all current reviewers and review rows instead of carrying a
-  // superseded choice or resolved objection into the new result.
-  const base = previous.filter((root) => !["Member", "ApprovalDecision", "Objection"].includes(root.kind));
-  return [...base, ...await captureArtifactInputProof(actor, flow.workspaceId, inputs, tx)];
+  const eligible = new Set(approverIds);
+  invariant(members.length === eligible.size && members.every(row => eligible.has(row.id)),
+    409, "SOURCE_CHANGED", "Approval reviewers changed during the decision.");
+  const reviewers: LineageRoot[] = [];
+  const inputs = [];
+  for (let offset = 0; offset < members.length; offset += REVIEWER_PAGE_SIZE) {
+    const page = members.slice(offset, offset + REVIEWER_PAGE_SIZE);
+    const batch = await captureReviewers(actor, flow.workspaceId, page, tx);
+    if (batch) reviewers.push(...batch.roots);
+    else inputs.push(...page.map(row => ({ kind: "Member" as const, id: row.id, snapshot: row })));
+  }
+  inputs.push(
+    ...eligibleFlowDecisions(flow, approverIds).map(row => ({ kind: "ApprovalDecision" as const, id: row.id, snapshot: row })),
+    ...flow.objections.map(row => ({ kind: "Objection" as const, id: row.id, snapshot: row })),
+  );
+  const responses = await captureArtifactInputProof(actor, flow.workspaceId, inputs, tx);
+  const base = previous.filter(root => !["Member", "ApprovalDecision", "Objection"].includes(root.kind));
+  return { base, roots: [...base, ...reviewers, ...responses] };
+}
+
+async function liveReviewInputs(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow, approverIds: string[]) {
+  const { base, roots } = await verifyOutcomeInputs(tx, actor, flow, approverIds);
+  // Proposal votes are advisory. The UI calculates a live tally from proved
+  // choices and the current roster. Copying it to the flow would make every
+  // subsequent vote and manual resolution depend on every past reviewer.
+  if (flow.subjectType === "PROPOSAL") {
+    if (flow.resultJson != null) await writeFlowOutcome(tx, actor, flow, base, { resultJson: Prisma.DbNull });
+    return null;
+  }
+  return roots;
 }
 
 async function writeFlowOutcome(tx: Prisma.TransactionClient, actor: AppActor, flow: LoadedFlow,
@@ -468,8 +524,8 @@ async function finalizeApprovalFlow(tx: Prisma.TransactionClient, params: {
   ]);
 }
 
-export async function getApprovalPolicy(workspaceId: string, subjectType: string) {
-  const policy = await prisma.approvalPolicy.findUnique({
+export async function getApprovalPolicy(workspaceId: string, subjectType: string, db: Pick<Prisma.TransactionClient, "approvalPolicy"> = prisma) {
+  const policy = await db.approvalPolicy.findUnique({
     where: {
       workspaceId_subjectType: {
         workspaceId,
@@ -488,6 +544,7 @@ export async function ensureApprovalFlow(tx: Prisma.TransactionClient, params: {
   subjectType: string;
   subjectId: string;
   policy: ApprovalPolicy;
+  restartClearedProposal?: boolean;
   createdByUserId?: string | null;
 }) {
   const existing = await tx.approvalFlow.findUnique({
@@ -499,21 +556,31 @@ export async function ensureApprovalFlow(tx: Prisma.TransactionClient, params: {
     },
   });
 
-  if (existing) {
-    return existing;
-  }
+  if (existing && !params.restartClearedProposal) return existing;
 
-  const flow = await tx.approvalFlow.create({
-    data: {
-      workspaceId: params.workspaceId,
-      subjectType: params.subjectType,
-      subjectId: params.subjectId,
-      mode: params.policy.mode,
-      quorumPercent: params.policy.quorumPercent,
-      minApproverCount: params.policy.minApproverCount,
-      createdByUserId: params.createdByUserId ?? null,
-    },
-  });
+  const data = {
+    workspaceId: params.workspaceId,
+    subjectType: params.subjectType,
+    subjectId: params.subjectId,
+    mode: params.policy.mode,
+    quorumPercent: params.policy.quorumPercent,
+    minApproverCount: params.policy.minApproverCount,
+    createdByUserId: params.createdByUserId ?? null,
+  };
+
+  // Return to draft preserves history, clears votes and invalidates the old
+  // receipt. Start a new review from the current policy and published text.
+  if (existing) {
+    invariant(params.actor && params.subjectType === "PROPOSAL" && existing.workspaceId === params.workspaceId
+      && existing.status === "DRAFT" && !existing.openedAt && !existing.closesAt && !existing.closedAt && existing.resultJson === null,
+    409, "INVALID_STATE", "Only a cleared proposal review can be restarted.");
+  }
+  const flow = existing
+    ? await tx.approvalFlow.update({
+        where: { id: existing.id, status: "DRAFT", decisions: { none: {} }, objections: { none: {} } },
+        data,
+      })
+    : await tx.approvalFlow.create({ data });
   if (params.actor && ["PROPOSAL", "ACTION", "TENSION"].includes(params.subjectType)) {
     const roots = await approvalSubjectRoots(tx, params.actor, flow);
     await recordArtifactInputLineage({ tx, actor: params.actor, workspaceId: params.workspaceId,
@@ -547,18 +614,6 @@ async function captureApprovalRead(actor: AppActor, workspaceId: string,
   proposals: ApprovalReadRow[], flows: LoadedFlow[], members: ApprovalReadRow[] = []) {
   const proposalKeys = new Set(proposals.map(row => row.id));
   flows = flows.filter(flow => proposalKeys.has(flow.subjectId));
-  const groups: ApprovalReadGroup[] = [
-    { kind: "Member", rows: members, roots: [] },
-    { kind: "ApprovalFlow", rows: flows, roots: [] },
-    { kind: "ApprovalDecision", rows: flows.flatMap(flow => flow.decisions), roots: [] },
-    { kind: "Objection", rows: flows.flatMap(flow => flow.objections), roots: [] },
-  ];
-  for (const group of groups) for (let offset = 0; offset < group.rows.length; offset += 100) {
-    const roots = group.rows.slice(offset, offset + 100).map(row => ({kind: group.kind, id: row.id,
-      fingerprint: lineageContentFingerprint(group.kind, row)}));
-    const permissionEpochs = await prisma.$transaction(tx => captureArtifactPermissionEpochs(actor, workspaceId, roots, tx));
-    group.roots.push(...roots.map(root => ({...root, permissionEpochs})));
-  }
   const roots = new Map<string, LineageRoot>(), heads = new Map<string, string>();
   const add = (proof: readonly LineageRoot[], observed: ReadonlyMap<string, string>) => {
     for (const root of proof) {
@@ -570,6 +625,25 @@ async function captureApprovalRead(actor: AppActor, workspaceId: string,
       heads.set(key, stamp);
     }
   };
+  const fallback: ApprovalReadRow[] = [];
+  for (let offset = 0; offset < members.length; offset += REVIEWER_PAGE_SIZE) {
+    const page = members.slice(offset, offset + REVIEWER_PAGE_SIZE);
+    const observed = await captureArtifactReadHeadObservation(() => captureReviewers(actor, workspaceId, page));
+    if (observed.value) add(observed.value.roots, observed.heads);
+    else fallback.push(...page);
+  }
+  const groups: ApprovalReadGroup[] = [
+    { kind: "Member", rows: fallback, roots: [] },
+    { kind: "ApprovalFlow", rows: flows, roots: [] },
+    { kind: "ApprovalDecision", rows: flows.flatMap(flow => flow.decisions), roots: [] },
+    { kind: "Objection", rows: flows.flatMap(flow => flow.objections), roots: [] },
+  ];
+  for (const group of groups) for (let offset = 0; offset < group.rows.length; offset += 100) {
+    const roots = group.rows.slice(offset, offset + 100).map(row => ({kind: group.kind, id: row.id,
+      fingerprint: lineageContentFingerprint(group.kind, row)}));
+    const permissionEpochs = await prisma.$transaction(tx => captureArtifactPermissionEpochs(actor, workspaceId, roots, tx));
+    group.roots.push(...roots.map(root => ({...root, permissionEpochs})));
+  }
   const admitted = new Map<LineageKind, Set<string>>();
   const proposalIds = new Set<string>();
   for (let offset = 0; offset < proposals.length; offset += 100) {
@@ -599,11 +673,8 @@ async function captureApprovalRead(actor: AppActor, workspaceId: string,
       await requireWorkspaceMembership({actor, workspaceId, tx});
       await validate?.(tx);
       return value;
-    }, heads) };
+    }, heads, { directory: true }) };
 }
-
-const approvalMemberSnapshot = (member: Prisma.MemberGetPayload<{include: {user: true}}>) => ({...member,
-  user: member.user ? {id: member.user.id, email: member.user.email, displayName: member.user.displayName} : null});
 
 // A historical objection author need not still be an active member. Its label
 // remains governed by the objection proof; retain its own policy/head continuity
@@ -679,10 +750,10 @@ export async function listProposalDecisionStates(
     return new Map<string, ProposalDecisionState>();
   }
 
-  const [eligibleMembers, flows, proposals] = await Promise.all([
+  const [members, flows, proposals] = await Promise.all([
     prisma.member.findMany({
       where: { workspaceId: params.workspaceId, isActive: true, ...humanMemberIdentityWhere() },
-      include: { user: true },
+      include: reviewerInclude,
       orderBy: { joinedAt: "asc" },
     }),
     prisma.approvalFlow.findMany({
@@ -719,8 +790,7 @@ export async function listProposalDecisionStates(
     }),
   ]);
 
-  const members = eligibleMembers.map(approvalMemberSnapshot);
-  const userLabels = new Map(eligibleMembers.filter(member => member.user).map(member =>
+  const userLabels = new Map(members.filter(member => member.user).map(member =>
     [member.user!.id, {id: member.user!.id, displayName: member.user!.displayName, email: member.user!.email}]));
   for (const flow of flows) for (const objection of flow.objections) userLabels.set(objection.userId,
     {id: objection.userId, displayName: objection.user.displayName, email: objection.user.email});
@@ -737,7 +807,7 @@ export async function listProposalDecisionStates(
   for (const flow of flows) {
     if (!release.readableFlow(flow)) continue;
     const authorUserId = proposalAuthorById.get(flow.subjectId);
-    const reviewers = eligibleMembers
+    const reviewers = members
       .filter((member) => !authorUserId || member.userId !== authorUserId)
       .map((member) => ({
         memberId: member.id,
@@ -797,9 +867,9 @@ export async function listProposalDecisionStates(
   return release.finish(states, async tx => {
     const currentMembers = await tx.member.findMany({
       where: {workspaceId: params.workspaceId, isActive: true, ...humanMemberIdentityWhere()},
-      include: {user: true}, orderBy: {joinedAt: "asc"},
+      include: reviewerInclude, orderBy: {joinedAt: "asc"},
     });
-    invariant(JSON.stringify(currentMembers.map(approvalMemberSnapshot)) === JSON.stringify(members),
+    invariant(JSON.stringify(currentMembers) === JSON.stringify(members),
       409, "SOURCE_CHANGED", "Approval reviewers changed during collection.");
     const currentUsers = userIds.length ? await tx.user.findMany({where: {id: {in: userIds}},
       select: {id: true, displayName: true, email: true}}) : [];
@@ -905,6 +975,7 @@ export async function withdrawActiveApprovalFlowForSubject(tx: Prisma.Transactio
 
 export async function recordApprovalDecision(actor: AppActor, params: {
   workspaceId: string;
+  expectedProposalUpdatedAt?: string;
   flowId: string;
   choice: ApprovalDecisionChoice;
   rationale?: string | null;
@@ -918,7 +989,7 @@ export async function recordApprovalDecision(actor: AppActor, params: {
   const actorUserId = membership.userId;
 
   return prisma.$transaction(async (tx) => {
-    const current = await loadFlow(tx, params.flowId);
+    const current = await loadReviewForUpdate(tx, params);
 
     invariant(current && current.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Approval flow not found.");
     invariant(current.status === "ACTIVE", 400, "INVALID_STATE", "Approval flow is not active.");
@@ -969,12 +1040,10 @@ export async function recordApprovalDecision(actor: AppActor, params: {
       openObjections: flow.objections.length,
     });
 
-    const roots = await outcomeInputRoots(tx, actor, flow, approverIds);
+    const roots = await liveReviewInputs(tx, actor, flow, approverIds);
     let nextStatus: ApprovalFlowStatus = flow.status;
 
-    if (flow.subjectType === "PROPOSAL") {
-      await writeFlowOutcome(tx, actor, flow, roots, { resultJson: outcome as Prisma.InputJsonValue });
-    } else if (flow.mode !== "CONSENT") {
+    if (roots && flow.mode !== "CONSENT") {
       if (outcome.approved) {
         nextStatus = "APPROVED";
         await finalizeApprovalFlow(tx, {
@@ -1001,7 +1070,7 @@ export async function recordApprovalDecision(actor: AppActor, params: {
       } else {
         await writeFlowOutcome(tx, actor, flow, roots, { resultJson: outcome as Prisma.InputJsonValue });
       }
-    } else {
+    } else if (roots) {
       await writeFlowOutcome(tx, actor, flow, roots, { resultJson: outcome as Prisma.InputJsonValue });
     }
 
@@ -1046,6 +1115,7 @@ export async function recordApprovalDecision(actor: AppActor, params: {
 
 export async function createObjection(actor: AppActor, params: {
   workspaceId: string;
+  expectedProposalUpdatedAt?: string;
   flowId: string;
   bodyMd: string;
 }) {
@@ -1059,7 +1129,7 @@ export async function createObjection(actor: AppActor, params: {
   invariant(bodyMd.length > 0, 400, "INVALID_INPUT", "Objection body is required.");
 
   return prisma.$transaction(async (tx) => {
-    const flow = await loadFlow(tx, params.flowId);
+    const flow = await loadReviewForUpdate(tx, params);
 
     invariant(flow && flow.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Approval flow not found.");
     invariant(await approvalInputsReadable(actor, params.workspaceId, flow, tx), 409, "UNKNOWN_LINEAGE", "Approval inputs cannot be verified.");
@@ -1106,8 +1176,8 @@ export async function createObjection(actor: AppActor, params: {
       openObjections: refreshed.objections.length,
     });
 
-    const roots = await outcomeInputRoots(tx, actor, refreshed, approverIds);
-    await writeFlowOutcome(tx, actor, refreshed, roots, { resultJson: outcome as Prisma.InputJsonValue });
+    const roots = await liveReviewInputs(tx, actor, refreshed, approverIds);
+    if (roots) await writeFlowOutcome(tx, actor, refreshed, roots, { resultJson: outcome as Prisma.InputJsonValue });
 
     await tx.auditLog.create({
       data: {
@@ -1158,7 +1228,7 @@ export async function resolveObjection(actor: AppActor, params: {
   invariant(membership, 403, "FORBIDDEN", "Agents cannot resolve objections.");
 
   return prisma.$transaction(async (tx) => {
-    const flow = await loadFlow(tx, params.flowId);
+    const flow = await loadReviewForUpdate(tx, params);
 
     invariant(flow && flow.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Approval flow not found.");
     invariant(await approvalInputsReadable(actor, params.workspaceId, flow, tx), 409, "UNKNOWN_LINEAGE", "Approval inputs cannot be verified.");
@@ -1204,10 +1274,11 @@ export async function resolveObjection(actor: AppActor, params: {
       openObjections: refreshed.objections.length,
     });
 
-    const roots = await outcomeInputRoots(tx, actor, refreshed, approverIds);
-    roots.push(...await captureArtifactInputProof(actor, params.workspaceId,
-      [{ kind: "Objection", id: updatedObjection.id, snapshot: updatedObjection }], tx));
-    await writeFlowOutcome(tx, actor, refreshed, roots, { resultJson: outcome as Prisma.InputJsonValue });
+    const roots = await liveReviewInputs(tx, actor, refreshed, approverIds);
+    const resolvedRoots = await captureArtifactInputProof(actor, params.workspaceId,
+      [{ kind: "Objection", id: updatedObjection.id, snapshot: updatedObjection }], tx);
+    if (roots) roots.push(...resolvedRoots);
+    if (roots) await writeFlowOutcome(tx, actor, refreshed, roots, { resultJson: outcome as Prisma.InputJsonValue });
 
     await tx.auditLog.create({
       data: {
@@ -1285,7 +1356,7 @@ export async function finalizeExpiredApprovalFlows(batchSize = EXPIRING_FLOW_BAT
         openObjections: flow.objections.length,
       });
 
-      const roots = await outcomeInputRoots(tx, actor, flow, approverIds);
+      const { roots } = await verifyOutcomeInputs(tx, actor, flow, approverIds);
       await finalizeApprovalFlow(tx, {
         actor, roots, flow,
         nextStatus: outcome.approved ? "APPROVED" : "REJECTED",

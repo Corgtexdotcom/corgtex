@@ -182,7 +182,8 @@ export default async function ProposalDetailPage({
   const actorMemberId = deliberationTargets.actorMemberId;
   const actorCircleIds = new Set(deliberationTargets.actorCircleIds);
   const canManage = !isArchived && (actor.kind === "agent" || membership?.role === "ADMIN" || isAuthor);
-  const canEditContent = !isArchived && (proposal.status === "DRAFT" || proposal.status === "OPEN") && canManage;
+  const reviewStarted = Boolean(decisionState?.openObjections.length || decisionState?.reviewers.some(reviewer => reviewer.choice));
+  const canEditContent = canManage && (proposal.status === "DRAFT" || (proposal.status === "OPEN" && !reviewStarted));
   const canResolve = !isArchived && (actor.kind === "agent" || Boolean(membership));
   const canRequestAdvice = !isArchived && actor.kind === "user" && proposal.status === "OPEN" && !proposal.isPrivate && (isAuthor || isOwner || membership?.role === "ADMIN");
   const canManageEntry = (entry: (typeof deliberationEntries)[number]) => !isArchived && Boolean(
@@ -253,6 +254,7 @@ export default async function ProposalDetailPage({
         action={decideProposalApprovalAction}
         workspaceId={workspaceId}
         flowId={decisionState.flowId}
+        expectedProposalUpdatedAt={proposal.updatedAt.toISOString()}
         choice={choice}
         label={selected ? t("decisionSelected", { label }) : label}
         selected={selected}
@@ -359,6 +361,9 @@ export default async function ProposalDetailPage({
 
   return (
     <>
+      {resolvedSearch.reviewChanged === "1" && (
+        <div role="alert" className="form-message form-message-error">{t("reviewChanged")}</div>
+      )}
       <div className="nr-masthead nr-masthead-left mb-8">
         <p className="nr-meta nr-meta-flex mb-3">
           <span><Link href={listHref} className="nr-link-inherit">{t("backToProposals")}</Link></span>
@@ -610,6 +615,8 @@ export default async function ProposalDetailPage({
                       <form action={createProposalObjectionAction} className="nr-form-stack mt-3">
                         <input type="hidden" name="workspaceId" value={workspaceId} />
                         <input type="hidden" name="flowId" value={decisionState.flowId} />
+                        <input type="hidden" name="proposalId" value={proposal.id} />
+                        <input type="hidden" name="expectedProposalUpdatedAt" value={proposal.updatedAt.toISOString()} />
                         <label>
                           {t("decisionObjectionReason")}
                           <textarea name="bodyMd" rows={4} required />
@@ -674,6 +681,7 @@ export default async function ProposalDetailPage({
           )}
           {canManage && proposal.status === "OPEN" && (
             <div className="stack mb-8">
+              {reviewStarted && <p className="nr-decision-copy">{t("editAfterReview")}</p>}
               <form action={returnProposalToDraftAction} className="nr-form-stack">
                 <input type="hidden" name="workspaceId" value={workspaceId} />
                 <input type="hidden" name="proposalId" value={proposal.id} />
@@ -717,7 +725,7 @@ export default async function ProposalDetailPage({
                 noteName="decisionMd"
                 noteLabel={tWork("resolutionNote")}
                 notePlaceholder={t("placeholderDecisionMd")}
-                hiddenFields={{ workspaceId, proposalId: proposal.id }}
+                hiddenFields={{ workspaceId, proposalId: proposal.id, expectedProposalUpdatedAt: proposal.updatedAt.toISOString() }}
                 outcomeName="outcome"
                 outcomeLabel={t("formResolutionOutcome")}
                 outcomeOptions={[

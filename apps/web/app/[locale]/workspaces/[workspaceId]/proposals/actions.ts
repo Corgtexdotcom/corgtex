@@ -1,5 +1,7 @@
 "use server";
 
+import { redirect } from "next/navigation";
+import { z } from "zod";
 import { enforceDemoGuard } from "@/lib/demo-guard";
 import { requirePageActor } from "@/lib/auth";
 import { asString, asOptional, asOptionalInt, duplicateGuardFromFormData, refresh } from "../action-utils";
@@ -10,6 +12,7 @@ import {
   createProposalFromTension,
   createAdviceRequest,
   createObjection,
+  getProposal,
   recordApprovalDecision,
   reopenProposal,
   resolveProposal,
@@ -50,6 +53,23 @@ function proposalContentExpectedVersion(formData: FormData) {
   return PROPOSAL_CONTENT_FIELDS.some((field) => formData.has(field))
     ? expectedVersionFromForm(formData)
     : undefined;
+}
+
+function expectedProposalUpdatedAtFromForm(formData: FormData) {
+  const result = z.iso.datetime().safeParse(formData.get("expectedProposalUpdatedAt"));
+  if (!result.success) {
+    throw new AppError(400, "INVALID_INPUT", "Refresh the proposal before reviewing it.");
+  }
+  return result.data;
+}
+
+function redirectStaleReview(workspaceId: string, proposalId: string) {
+  redirect(`/workspaces/${encodeURIComponent(workspaceId)}/proposals/${encodeURIComponent(proposalId)}?reviewChanged=1`);
+}
+
+function handleReviewError(error: unknown, workspaceId: string, proposalId: string): never {
+  if (error instanceof AppError && error.code === "SOURCE_CHANGED") redirectStaleReview(workspaceId, proposalId);
+  throw error;
 }
 
 function expectedVersionFromForm(formData: FormData) {
@@ -216,6 +236,15 @@ export async function resolveProposalAction(formData: FormData) {
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
   const proposalId = asString(formData, "proposalId");
+  const expectedProposalUpdatedAt = expectedProposalUpdatedAtFromForm(formData);
+  const file = formData.get("evidenceFile");
+  // Avoid ingesting evidence from an already stale dialog. Resolution rechecks under the proposal lock.
+  if (file instanceof File && file.size > 0) {
+    const current = await getProposal(actor, { workspaceId, proposalId });
+    if (current.updatedAt.toISOString() !== expectedProposalUpdatedAt) {
+      redirectStaleReview(workspaceId, proposalId);
+    }
+  }
   const evidenceDocumentIds = await uploadWorkItemEvidenceDocument(actor, {
     workspaceId,
     formData,
@@ -226,10 +255,11 @@ export async function resolveProposalAction(formData: FormData) {
   await resolveProposal(actor, {
     workspaceId,
     proposalId,
+    expectedProposalUpdatedAt,
     outcome: asString(formData, "outcome") as "ADOPTED" | "NOT_ADOPTED" | "WITHDRAWN",
     decisionMd: asString(formData, "decisionMd"),
     evidenceDocumentIds,
-  });
+  }).catch((error: unknown) => handleReviewError(error, workspaceId, proposalId));
   refresh(workspaceId);
 }
 
@@ -262,13 +292,20 @@ export async function decideProposalApprovalAction(formData: FormData) {
 
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
-  await recordApprovalDecision(actor, {
-    workspaceId,
-    flowId: asString(formData, "flowId"),
-    choice: asString(formData, "choice") as "APPROVE" | "REJECT" | "ABSTAIN" | "AGREE" | "BLOCK",
-    rationale: asOptional(formData, "rationale"),
-  });
+  try {
+    await recordApprovalDecision(actor, {
+      workspaceId,
+      expectedProposalUpdatedAt: expectedProposalUpdatedAtFromForm(formData),
+      flowId: asString(formData, "flowId"),
+      choice: asString(formData, "choice") as "APPROVE" | "REJECT" | "ABSTAIN" | "AGREE" | "BLOCK",
+      rationale: asOptional(formData, "rationale"),
+    });
+  } catch (error) {
+    if (error instanceof AppError && error.code === "SOURCE_CHANGED") return { status: "changed" as const };
+    throw error;
+  }
   refresh(workspaceId);
+  return { status: "saved" as const };
 }
 
 export async function createProposalObjectionAction(formData: FormData) {
@@ -279,9 +316,10 @@ export async function createProposalObjectionAction(formData: FormData) {
   const workspaceId = asString(formData, "workspaceId");
   await createObjection(actor, {
     workspaceId,
+    expectedProposalUpdatedAt: expectedProposalUpdatedAtFromForm(formData),
     flowId: asString(formData, "flowId"),
     bodyMd: asString(formData, "bodyMd"),
-  });
+  }).catch((error: unknown) => handleReviewError(error, workspaceId, asString(formData, "proposalId")));
   refresh(workspaceId);
 }
 

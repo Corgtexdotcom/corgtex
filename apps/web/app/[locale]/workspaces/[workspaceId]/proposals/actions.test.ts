@@ -22,6 +22,9 @@ class MockAppError extends Error {
 
 const archiveProposal = vi.fn();
 const createAdviceRequest = vi.fn();
+const createObjection = vi.fn().mockResolvedValue({});
+const getProposal = vi.fn();
+const recordApprovalDecision = vi.fn();
 const createProposal = vi.fn();
 const createProposalFromTension = vi.fn();
 const enforceDemoGuard = vi.fn();
@@ -29,7 +32,11 @@ const postDeliberationEntry = vi.fn();
 const reopenProposal = vi.fn();
 const requirePageActor = vi.fn(async () => actor);
 const resolveDeliberationEntry = vi.fn();
-const resolveProposal = vi.fn();
+const resolveProposal = vi.fn().mockResolvedValue({});
+const uploadWorkItemEvidenceDocument = vi.fn().mockResolvedValue([]);
+const redirect = vi.fn(() => { throw new Error("NEXT_REDIRECT"); });
+vi.mock("next/navigation", () => ({ redirect }));
+vi.mock("../work-item-evidence-upload", () => ({ uploadWorkItemEvidenceDocument }));
 const returnProposalToDraft = vi.fn();
 const submitProposal = vi.fn();
 const updateDeliberationEntry = vi.fn();
@@ -48,6 +55,9 @@ vi.mock("@corgtex/domain", () => ({
   AppError: MockAppError,
   archiveProposal,
   createAdviceRequest,
+  createObjection,
+  getProposal,
+  recordApprovalDecision,
   createProposal,
   createProposalFromTension,
   postDeliberationEntry,
@@ -78,6 +88,61 @@ describe("proposal server actions", () => {
     formData.set("bodyMd", "Preserved draft");
     return formData;
   }
+
+  it.each([
+    ["decideProposalApprovalAction", recordApprovalDecision],
+    ["createProposalObjectionAction", createObjection],
+    ["resolveProposalAction", resolveProposal],
+  ] as const)("requires the rendered proposal revision for %s", async (name, writer) => {
+    const action = (await import("./actions"))[name];
+    const form = editForm();
+    form.set("flowId", "flow-1");
+    form.set("choice", "AGREE");
+    form.set("outcome", "ADOPTED");
+    form.set("decisionMd", "Try it for a week");
+    await expect(action(form)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(writer).not.toHaveBeenCalled();
+    const expectedProposalUpdatedAt = "2026-12-01T00:00:00.123Z";
+    form.set("expectedProposalUpdatedAt", expectedProposalUpdatedAt);
+    await action(form);
+    expect(writer).toHaveBeenCalledWith(actor, expect.objectContaining({ expectedProposalUpdatedAt }));
+  });
+
+  it("reports a changed review without failing the server action", async () => {
+    const { decideProposalApprovalAction } = await import("./actions");
+    const form = editForm();
+    form.set("flowId", "flow-1");
+    form.set("choice", "AGREE");
+    form.set("expectedProposalUpdatedAt", "2026-12-01T00:00:00.123Z");
+    recordApprovalDecision.mockRejectedValueOnce(new MockAppError(409, "SOURCE_CHANGED", "Refresh"));
+    await expect(decideProposalApprovalAction(form)).resolves.toEqual({ status: "changed" });
+  });
+
+  it("returns to the updated proposal without ingesting evidence from an outdated dialog", async () => {
+    const { resolveProposalAction } = await import("./actions");
+    const form = editForm();
+    form.set("expectedProposalUpdatedAt", "2026-12-01T00:00:00.123Z");
+    form.set("evidenceFile", new File(["Before the edit"], "review.txt"));
+    getProposal.mockResolvedValueOnce({ updatedAt: new Date("2026-12-02T00:00:00.123Z") });
+    await expect(resolveProposalAction(form)).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirect).toHaveBeenCalledWith("/workspaces/workspace-1/proposals/proposal-1?reviewChanged=1");
+    expect(uploadWorkItemEvidenceDocument).not.toHaveBeenCalled();
+    expect(resolveProposal).not.toHaveBeenCalled();
+  });
+
+  it("sends a rejected objection back to the latest text and preserves unrelated errors", async () => {
+    const { createProposalObjectionAction } = await import("./actions");
+    const form = editForm();
+    form.set("flowId", "flow-1");
+    form.set("expectedProposalUpdatedAt", "2026-12-01T00:00:00.123Z");
+    createObjection.mockRejectedValueOnce(new MockAppError(409, "SOURCE_CHANGED", "Changed"));
+    await expect(createProposalObjectionAction(form)).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirect).toHaveBeenCalledWith("/workspaces/workspace-1/proposals/proposal-1?reviewChanged=1");
+    const denied = new MockAppError(403, "FORBIDDEN", "Denied");
+    createObjection.mockRejectedValueOnce(denied);
+    await expect(createProposalObjectionAction(form)).rejects.toBe(denied);
+    expect(redirect).toHaveBeenCalledTimes(1);
+  });
 
   it("passes the exact rendered version and reports success only after revalidation", async () => {
     const { editProposalAction } = await import("./actions");
