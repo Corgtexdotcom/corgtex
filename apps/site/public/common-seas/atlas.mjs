@@ -820,6 +820,14 @@ function plate(i, active, home, owner, destination, compact) {
 }
 // A second map can exist in a selection dialog. Do not reuse document-global paint IDs.
 let serial = 0;
+export function portIsland(i) {
+  const id = "md-port-" + ++serial;
+  return `<svg class="cup-island ma-atlas" aria-hidden="true" viewBox="-181 -162 362 272">
+    <defs><path id="${id}-coast-${i}" d="${terrain[i]}"/></defs>
+    ${ground(i, false, id)}${illustrations[i]}
+  </svg>`;
+}
+
 export function atlas({
   home = 0,
   selected = 0,
