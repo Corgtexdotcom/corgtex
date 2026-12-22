@@ -449,7 +449,7 @@ async function main() {
     await phone.locator("button[data-queue]").click();
     await pick(second.id, "NORMAL").click();
     await task(phone, second.id).waitFor();
-    // A committed reply with a lost response must be checked on reload.
+    // A committed reply with a lost response must be checked on the same assignment.
     // Opening and closing Queue cannot make the same draft submittable again.
     await phone.route(endpoint, async route => {
       if (route.request().method() !== "POST") return route.fallback();
@@ -464,6 +464,13 @@ async function main() {
     assert.ok(await phone.locator("[data-queue]").isDisabled());
     assert.ok(await phone.locator("[data-submit-task]").isDisabled());
     assert.equal(await phone.locator("[data-queue-actions] button:enabled").count(), 0);
+    assert.deepEqual((await discussion(second.id)).map(entry => entry.bodyMd), ["I tested the web form."]);
+
+    await phone.locator("[data-check-task]").press("Enter");
+    await phone.locator("[data-task-focus] [role=alert]").waitFor({ state: "hidden" });
+    await task(phone, second.id).locator("summary").filter({ hasText: "I tested the web form." }).waitFor();
+    await compose(phone, "comment");
+    assert.equal(await message(phone).inputValue(), "");
     assert.deepEqual((await discussion(second.id)).map(entry => entry.bodyMd), ["I tested the web form."]);
 
     // New tasks arrive in due-date order. Use the same session and the real
@@ -540,9 +547,7 @@ async function main() {
     assert.equal((await currentBilling()).bodyMd, billing.bodyMd);
     const replacement = "Confirmed: Use the updated ledger for billing.";
     await reply(replacement);
-    await desktop.reload();
-    await desktop.locator("button[data-queue]").click();
-    await desktop.locator('[data-pick="' + billing.id + '"]').click();
+    await desktop.locator("[data-check-task]").press("Enter");
     await answered.waitFor();
     assert.equal(await message(desktop).inputValue(), "Use the updated ledger for billing.");
     const finalNote = "Use the updated ledger and verify renewal totals.";

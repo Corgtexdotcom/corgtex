@@ -9,7 +9,13 @@ const intlMiddleware = createMiddleware(routing);
 const AI_READINESS_REDIRECT = /^\/(?:(en|es)\/)?ai-readiness\/?$/;
 
 export default function middleware(request: NextRequest) {
-  // The self-contained English exercise has no locale, session or page layout.
+  // The game and exercise have their own English shells.
+  if (/^\/(?:en|es)\/game\/?$/.test(request.nextUrl.pathname)) {
+    const dest = request.nextUrl.clone();
+    dest.pathname = "/game";
+    return NextResponse.redirect(dest, 308);
+  }
+  if (request.nextUrl.pathname === "/game") return NextResponse.next();
   if (request.nextUrl.pathname === "/try") return NextResponse.next();
 
   const match = request.nextUrl.pathname.match(AI_READINESS_REDIRECT);
