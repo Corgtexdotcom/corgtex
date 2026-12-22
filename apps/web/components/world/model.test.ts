@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -20,6 +20,31 @@ function organization(): Data {
 }
 
 describe("shared world navigation", () => {
+  it("links only a role's own and explicitly shared circle stages, prioritizing server held totals", () => {
+    const data = organization();
+    const role = data.roles[0];
+    data.flows = [{ id: "f", title: "Factory", output: "Cartons", unit: "items", canReceive: true,
+      stages: [
+        { name: "Packing", circleId: role.circleId, roleId: role.id },
+        { name: "Inspection", circleId: role.circleId, roleId: role.id },
+        { name: "Shared intake", circleId: role.circleId },
+        { name: "Other role", circleId: role.circleId, roleId: "other" },
+        { name: "Other circle", circleId: "other", roleId: role.id },
+        { name: "Unassigned" },
+      ],
+      totals: { received: 100, inProgress: 100, shipped: 0, scrap: 0,
+        stages: [0, 2, 1, 4, 5, 6].map(held => ({ held, active: 0, units: 10 })) },
+    }];
+    expect(data.batches).toEqual([]);
+    expect(roleStages(data.flows, role, "Packing")).toEqual([
+      { kind: "stage", id: "f", stage: 1, name: "Factory", detail: "Inspection · 2 held", question: true },
+      { kind: "stage", id: "f", stage: 2, name: "Factory", detail: "Shared intake · 1 held · Shared by Packing · any role", question: true },
+      { kind: "stage", id: "f", stage: 0, name: "Factory", detail: "Packing", question: false },
+    ]);
+    expect(roleStages([], role, "Packing")).toEqual([]);
+    expect(roleStages(data.flows, { ...role, circleId: "missing" }, "Missing")).toEqual([]);
+  });
+
   it("rechecks the directory only for a change of people responsible for the selected stage", () => {
     const [role, other] = organization().roles;
     const roles = [{ ...role, memberIds: ["a", "b"] }, { ...other, circleId: role.circleId, memberIds: ["b", "c"] }];

@@ -183,7 +183,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           return;
         }
         const expired = Date.now() - fullRead.current > 180000;
-        const updateRoutes = place.kind !== "room" && Date.now() - lastOperations.current > 20000;
+        const showsStages = focus.kind === "role" || focus.kind === "circle";
+        const updateRoutes = (place.kind !== "room" || showsStages) && Date.now() - lastOperations.current > 20000;
         const updateAgent = watchAgent && Date.now() - last > 5500;
         // A new chat must not replace the page of history someone is reading.
         const incoming = !pages.before && signal.event !== seen.current;
@@ -250,6 +251,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     const prior = path.findIndex(f => matches(f, next));
     const trail = ["receive", "create"].includes(focus.kind) ? path.slice(0, -1) : path;
     navigate(prior === -1 ? [...trail, next] : path.slice(0, prior + 1));
+  }
+  async function pageWork(next: Pages) {
+    const target = panel.current;
+    if (await refresh(next, "operations") && target && target.contains(document.activeElement)) {
+      target.focus({ preventScroll: true });
+      target.scrollTop = 0;
+      target.scrollIntoView({ block: "nearest" });
+    }
   }
   function back() {
     if (q) setTerm("");
@@ -371,11 +380,15 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
             older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
           <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
-            go("home"); void refresh({ ...first, flowPage });
+            if (focus.kind === "role" || focus.kind === "circle") void pageWork({ ...first, flowPage });
+            else { go("home"); void refresh({ ...first, flowPage }); }
           }} />
           <Pager label="Batches" page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
-            if (place.kind === "factory") go("flow", place.id);
-            void refresh({ ...pages, batchPage });
+            if (focus.kind === "stage") void pageWork({ ...pages, batchPage });
+            else {
+              if (place.kind === "factory") go("flow", place.id);
+              void refresh({ ...pages, batchPage });
+            }
           }} />
         </>}
       </aside>

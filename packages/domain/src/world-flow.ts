@@ -77,6 +77,7 @@ export type WorldBatch = WorldBatchState & {
   // Original order and receipt links are projected from the ledger, not editable batch state.
   expectedUnits?: number;
   sourceBatchId?: string;
+  latestReceiptBatchId?: string;
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {
