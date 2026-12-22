@@ -16,11 +16,11 @@ beforeEach(truncateAllTables);
 
 it("delivers a large review invitation in the normal transaction with independent recipient and shared source proofs", async () => {
   const { id: workspaceId } = await prisma.workspace.create({ data: { name: "Harvest Basket", slug: randomUUID() } });
-  const users = await prisma.user.createManyAndReturn({ data: Array.from({ length: 134 }, (_, i) => ({
+  const users = await prisma.user.createManyAndReturn({ data: Array.from({ length: 135 }, (_, i) => ({
     email: `${randomUUID()}@example.test`, displayName: `Member ${i}`, passwordHash: "synthetic",
   })) });
-  const [author, muted, inactive, system, ...recipients] = users;
-  await prisma.user.updateMany({ where: { id: { in: [system.id, recipients[0].id] } }, data: { displayName: null } });
+  const [author, muted, inactive, system, unnamed, ...recipients] = users;
+  await prisma.user.update({ where: { id: unnamed.id }, data: { displayName: null } });
   await prisma.member.createMany({ data: users.map(user => ({
     workspaceId, userId: user.id, isActive: user.id !== inactive.id, kind: user.id === system.id ? "SYSTEM" : "HUMAN",
   } as const)) });

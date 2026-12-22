@@ -32,7 +32,7 @@ describe("member identity classification", () => {
     expect(systemMemberIdentityWhere()).toMatchObject({
       OR: expect.arrayContaining([
         { kind: "SYSTEM" },
-        { user: { displayName: { not: null, endsWith: " System", mode: "insensitive" } } },
+        { user: { displayName: { endsWith: " System", mode: "insensitive" } } },
       ]),
     });
     expect(humanMemberIdentityWhere()).toMatchObject({

@@ -94,7 +94,11 @@ it.each([false, true])("lets another member agree and adopt the published text a
     expect(await prisma.objection.count({ where: { flowId } })).toBe(0);
   }
   const expectedProposalUpdatedAt = current.updatedAt.toISOString();
-  await recordApprovalDecision(otherActor, { workspaceId, flowId, choice: "AGREE", expectedProposalUpdatedAt });
+  // As in Actions and Practices, a reviewer needs a named human profile.
+  const vote = { workspaceId, flowId, choice: "AGREE" as const, expectedProposalUpdatedAt };
+  await expect(recordApprovalDecision(otherActor, vote)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await prisma.user.update({ where: { id: otherActor.user.id }, data: { displayName: "Routes reviewer" } });
+  await recordApprovalDecision(otherActor, vote);
   expect(await prisma.approvalDecision.findMany({ where: { flowId }, select: { choice: true } }))
     .toEqual([{ choice: "AGREE" }]);
   await expect(updateProposal(actor, { ...params, expectedVersion: current.version, bodyMd: "Replace with a full year." }))
