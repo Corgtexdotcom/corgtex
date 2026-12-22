@@ -10,7 +10,7 @@ function organization(): Data {
   }));
   return {
     accessRevision: "test", workspace: { id: "w", name: "Team" }, viewer: { ...people[0], admin: true }, people, circles,
-    roles: circles.map((c, i) => ({ id: "r" + i, circleId: c.id, name: "Role " + i, purpose: "", accountabilities: [],
+    roles: circles.map((c, i) => ({ id: "r" + i, circleId: c.id, name: "Role " + i, revision: "test", purpose: "", accountabilities: [],
       memberIds: people.slice(i * 50, (i + 1) * 50).map(p => p.id) })),
     actions: people.map((p, i) => ({ id: "a" + i, title: "Task " + i, circleId: "c" + Math.floor(i / 50),
       version: 1, updatedAt: new Date(0).toISOString(), due: null, status: "OPEN", assigneeId: p.id, canComplete: !i })),

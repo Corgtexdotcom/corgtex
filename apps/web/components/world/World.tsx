@@ -62,6 +62,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
   const results = useMemo(() => index.find(q), [index, q]);
+  const watchedRole = focus.kind === "role" ? data.roles.find(role => role.id === focus.id) : undefined;
   const watchedEvent = focus.kind === "person" ? data.inbox.items.find(item => personId(item, data) === focus.id)?.id : undefined;
   const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
     focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
@@ -148,6 +149,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       try {
         const query = new URLSearchParams({ signal: "1" });
         if (watchedEvent) query.set("watch", watchedEvent);
+        if (watchedRole) {
+          query.set("circleId", watchedRole.circleId);
+          query.set("roleId", watchedRole.id);
+        }
         const response = await fetch(api + "?" + query, { cache: "no-store", signal: abort });
         if (abort.aborted) return;
         if ([401, 403, 404].includes(response.status)) { setDenied(true); return; }
@@ -157,6 +162,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         if (signal.memberId !== me || signal.workspaceId !== initial.workspace.id ||
           signal.accessRevision !== initial.accessRevision) { setDenied(true); return; }
         if (opening) return;
+        if (watchedRole && signal.roleRevision !== undefined && signal.roleRevision !== watchedRole.revision) {
+          // Drop the superseded mandate and its search results even if the
+          // replacement directory fails. Preserve the selection for retry.
+          setData(previous => ({ ...previous, roles: previous.roles.filter(role => role.id !== watchedRole.id) }));
+          setOpening(true);
+          await refresh(pages);
+          return;
+        }
         if (watchedEvent && signal.watchExpired) {
           // The peer may no longer be in the directory. Drop the old thread,
           // including its draft and history cursor, before fetching fresh data.
@@ -185,8 +198,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           if (await refresh(pages, part) && incoming && !abort.aborted) seen.current = signal.event;
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
-    }, focus.kind === "person" || watchAgent ? 4000 : 12000);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent, watchHandoffs]);
+    }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);

@@ -22,6 +22,31 @@ function actionRevision(a: Data["actions"][number]) {
   return { actionId: a.id, expectedVersion: a.version, expectedUpdatedAt: a.updatedAt };
 }
 
+function RoleHolders({ entries, go }: { entries: Entry[]; go: PanelProps["go"] }) {
+  const [text, setText] = useState("");
+  const query = text.trim().toLocaleLowerCase();
+  const matches = entries.filter(entry => entry.name.toLocaleLowerCase().includes(query));
+  return <>
+    <h3>Current role holders</h3>
+    {entries.length > 4 && <label>Find a role holder
+      <input type="search" value={text} placeholder="Search by name"
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && text) {
+            event.preventDefault();
+            event.stopPropagation();
+            setText("");
+          }
+        }} />
+    </label>}
+    {entries.length > 4 && <small role="status">{query
+      ? `Showing ${matches.length} of ${entries.length} visible role holders`
+      : count(entries.length, "visible role holder")}</small>}
+    <Rows key={query} entries={matches} go={go} size={4}
+      empty={<small>{query ? "No role holders match your search. Try another name or clear the search." : "No visible role holders."}</small>} />
+  </>;
+}
+
 function Start({ data, index, go, base, focusEnabled }: Props) {
   const questions = index.directory.filter(e => e.question);
   const holds = index.batches.filter(e => e.question);
@@ -334,14 +359,13 @@ export function Inspector(props: Props) {
       const role = data.roles.find(r => r.id === focus.id);
       if (!role) return <p>Role unavailable.</p>;
       const place = index.circles.find(c => c.id === role.circleId);
+      const memberIds = new Set(role.memberIds);
       return <><small className={s.eyebrow}>Role</small><h2>{role.name}</h2>
         {role.purpose && <p>{role.purpose}</p>}
         {!!role.accountabilities.length && <div className={s.block}><h3>Responsible for</h3>
           <ul className={s.remit}>{role.accountabilities.map((item, i) => <li key={i}>{item}</li>)}</ul>
         </div>}
-        <h3>Current role holders</h3>
-        <Rows entries={index.directory.filter(e => e.kind === "person" && role.memberIds.includes(e.id))} go={go} size={4}
-          empty={<small>No visible role holders.</small>} />
+        <RoleHolders key={role.revision} entries={index.directory.filter(e => e.kind === "person" && memberIds.has(e.id))} go={go} />
         {place && <Line entry={place} go={go} />}
         <RecordLink base={base} path={"/roles/" + encodeURIComponent(role.id)} name="Open role" /></>;
     }

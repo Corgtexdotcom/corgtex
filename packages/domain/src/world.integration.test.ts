@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, createActionChecklistItem } from "./actions";
+import { reassignRole } from "./roles";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { canOpenWorld } from "./world-directory";
@@ -29,6 +30,38 @@ describe("workspace world transport", () => {
     } })).rejects.toMatchObject({ status: 404 });
     vi.stubEnv("CORGTEX_WORLD", "1");
     expect((await worldInboxSignal(partner.actor, workspaceId)).event).toBeNull();
+  });
+
+  it("signals only a visible role's revision through transfer, expiry and loss of visibility", async () => {
+    const [{ workspaceId, owner, partner, admin, observer }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+    const directory = () => readWorld(observer.actor, workspaceId);
+    const original = (await directory()).roles.find(role => role.memberIds.includes(owner.memberId))!;
+    const selection = { circleId: original.circleId, roleId: original.id };
+    const signal = () => worldInboxSignal(observer.actor, workspaceId, undefined, selection);
+    const first = await signal();
+    expect(first.roleRevision).toBe(original.revision);
+    expect(JSON.stringify(first)).not.toContain(owner.memberId);
+    expect(JSON.stringify(first)).not.toContain(original.name);
+    expect((await worldInboxSignal(other.owner.actor, other.workspaceId, undefined, selection)).roleRevision).toBeNull();
+    expect((await worldInboxSignal(observer.actor, workspaceId, undefined, { ...selection, circleId: randomUUID() })).roleRevision).toBeNull();
+    await expect(worldInboxSignal(observer.actor, workspaceId, undefined, { circleId: original.circleId }))
+      .rejects.toMatchObject({ status: 400 });
+
+    const expiresAt = new Date(Date.now() + 60_000);
+    await reassignRole(admin.actor, { workspaceId, roleId: original.id,
+      fromMemberId: owner.memberId, toMemberId: partner.memberId, expiresAt });
+    const cover = await signal();
+    expect(cover.event).toBe(first.event);
+    expect(cover.roleRevision).not.toBe(original.revision);
+    expect(cover.roleRevision).toBe((await directory()).roles.find(role => role.id === original.id)?.revision);
+    vi.useFakeTimers({ toFake: ["Date"], now: expiresAt });
+    try {
+      const expired = await signal();
+      expect(expired.roleRevision).not.toBe(cover.roleRevision);
+      const role = (await directory()).roles.find(row => row.id === original.id)!;
+      expect(expired.roleRevision).toBe(role.revision);
+      expect(role.memberIds).not.toContain(partner.memberId);
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps a selected delivery available on the full view and operations refresh after receipt", async () => {
