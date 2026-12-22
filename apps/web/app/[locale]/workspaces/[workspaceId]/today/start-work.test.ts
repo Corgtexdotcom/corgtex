@@ -50,7 +50,7 @@ describe.each(["en", "es"] as const)("start work in %s", locale => {
   it.each(methods)("offers the %s form with examples and no invented authority", preset => {
     expect(start({})).toContain(base + "/practices?start=" + preset);
     const form = render(createElement(NewPractice, {
-      workspaceId: full.workspaceId, preset,
+      workspaceId: full.workspaceId, preset, onDenied: vi.fn(),
       board: { memberId: "me", isAdmin: true, members: [{ id: "me", name: "Ari" }, { id: "you", name: "Bee" }],
         page: 1, hasMore: false, items: [], now: "2026-12-14T12:00:00.000Z" },
     }));

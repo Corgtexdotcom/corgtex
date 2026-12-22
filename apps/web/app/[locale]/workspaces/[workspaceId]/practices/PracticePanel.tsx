@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
@@ -130,7 +130,17 @@ function History({ record, focused, person, cost, date }: Lookup & { record: Pra
   );
 }
 
-function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...lookup }: Panel & Lookup & {
+function ConflictNotice({ children }: { children: ReactNode }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView({ block: "center" });
+  }, []);
+  return <p className={styles.notice} role="status" tabIndex={-1} ref={notice}>{children}</p>;
+}
+
+function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDenied, onConflict, updated, ...lookup }: Panel & Lookup & {
+  onDenied: () => void; onConflict: () => void; updated: boolean;
   record: PracticeRecord; busy: Tool | null; onUse: (tool: Tool) => void;
 }) {
   const t = useTranslations("practices");
@@ -145,7 +155,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
   const active = phase === "ACTIVE";
   const open = phase === "OPEN";
   const link = `?case=${encodeURIComponent(caseId)}`;
-  const [stale, setStale] = useState(false);
+  const [stale, setStale] = useState<"expired" | "conflict">();
 
   // Do not continue showing a trial as effective on a tab that stayed open past expiry.
   useEffect(() => {
@@ -157,7 +167,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
       const delay = deadline - Date.now();
       if (delay > 0) timer = setTimeout(check, Math.min(delay, 2_147_000_000));
       else {
-        setStale(true);
+        setStale("expired");
         router.refresh();
       }
     };
@@ -165,7 +175,12 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
     return () => clearTimeout(timer);
   }, [active, endsAt, now, open, phase, router]);
 
-  if (stale) return <p role="alert">{t("refreshing")} <a className="nr-link" href={link}>{t("reload")}</a></p>;
+  if (stale) return (
+    <p role="alert">
+      {t(stale === "expired" ? "refreshing" : "errors.VERSION_CONFLICT")}{" "}
+      <a className="nr-link" href={link}>{t("reload")}</a>
+    </p>
+  );
 
   return (
     <article className={styles.card} data-method={method} data-case-id={caseId} data-version={version} data-phase={phase} data-ready={ready}>
@@ -180,6 +195,12 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
         <p className={styles.meta}>{t("revision", { number: state.revision })} · {t("ends")} <time dateTime={endsAt}>{date(endsAt)}</time></p>
       </header>
       <div className={styles.body}>
+        {updated && (
+          <ConflictNotice>
+            {method === "SHIFT" && active && state.ownerId
+              ? t("covered", { name: person(state.ownerId) }) : t("updated")}
+          </ConflictNotice>
+        )}
         <div className={styles.summary}>
           <div className={styles.situation}>
             <h3>{active ? t("now") : open ? t("proposed") : t("previousTerms")}</h3>
@@ -208,7 +229,14 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, ...loo
         </div>
         {method === "BALLOT" && <VotePreview state={state} />}
         <Participants record={record} person={person} />
-        {actions.length > 0 && <PracticeControls record={record} workspaceId={workspaceId} actions={actions} />}
+        {actions.length > 0 && (
+          <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
+            onConflict={() => {
+              setStale("conflict");
+              onConflict();
+              router.refresh();
+            }} />
+        )}
         <History record={record} focused={focused} {...lookup} />
         <div className={styles.tools}>
           {focused ? (
@@ -238,6 +266,24 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
+  const [denied, setDenied] = useState(false);
+  // Announce only the render requested by the conflict. Later foreground checks
+  // must not pull focus out of another record's draft.
+  const conflict = useRef<string | null>(null);
+  const [notice, setNotice] = useState<{ caseId: string; source: PracticeBoard }>();
+  useEffect(() => {
+    const caseId = conflict.current;
+    conflict.current = null;
+    setNotice(caseId ? { caseId, source: board } : undefined);
+  }, [board]);
+  const updatedId = notice?.source === board ? notice.caseId : undefined;
+
+  function discardBoard() {
+    pending.current?.abort();
+    pending.current = null;
+    setDenied(true);
+  }
+
   // A fresh server render supersedes the old check. Keep the panel mounted
   // so only a changed case/version loses its controls, not unrelated drafts.
   const [check, setCheck] = useState<{
@@ -295,9 +341,9 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
     };
   }, [verify]);
 
-  if (current?.result.status === "revoked") return (
+  if (denied || current?.result.status === "revoked") return (
     <p className="form-message form-message-error" role="alert">
-      {t("stale")} <a className="nr-link" href={query}>{t("reload")}</a>
+      {t(denied ? "accessChanged" : "stale")} <a className="nr-link" href={query}>{t("reload")}</a>
     </p>
   );
   const dates = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
@@ -328,13 +374,21 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
         {t("checkedAt")} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))} UTC</time>
         <span className={styles.printNote}> {t("printNote")}</span>
       </p>
-      {board.isAdmin && !focused && <NewPractice board={board} workspaceId={workspaceId} preset={preset} />}
+      {updatedId && !board.items.some(record => record.caseId === updatedId) && (
+        <ConflictNotice>
+          {t("offPage")}{" "}
+          <a className="nr-link" href={`?case=${encodeURIComponent(updatedId)}`}>{t("openUpdated")}</a>
+        </ConflictNotice>
+      )}
+      {board.isAdmin && !focused && <NewPractice onDenied={discardBoard} board={board} workspaceId={workspaceId} preset={preset} />}
       {board.items.length === 0 && (board.page > 1
         ? <p className="muted">{t("last")}</p>
         : <WorkspaceEmptyState title={t("empty")} description={t("emptyDetail")} />)}
       {board.items.map(record => (
         <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
           record={record} board={board} focused={focused} workspaceId={workspaceId}
+          onDenied={discardBoard} onConflict={() => { conflict.current = record.caseId; }}
+          updated={updatedId === record.caseId}
           busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
       ))}
       {!focused && (board.page > 1 || board.hasMore) && (

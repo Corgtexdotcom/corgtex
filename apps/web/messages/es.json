@@ -267,6 +267,11 @@
     },
     "saving": "Guardando…",
     "retry": "Reintentar la misma solicitud",
+    "updated": "El registro cambió. No se guardó tu respuesta. Revisa las condiciones actuales.",
+    "covered": "{name} cubre este turno. No se guardó tu respuesta.",
+    "offPage": "El registro cambió y pasó a otra página. No se guardó tu respuesta.",
+    "openUpdated": "Abrir el registro actualizado",
+    "accessChanged": "No se pudo confirmar el acceso a este registro. Vuelve a cargar la página para verificarlo.",
     "errors": {
       "INVALID_INPUT": "Revisa los campos, los participantes y la fecha de finalización futura. Usa hasta dos decimales para los euros.",
       "FORBIDDEN": "Tú o una de las personas designadas ya no pueden realizar este paso.",
