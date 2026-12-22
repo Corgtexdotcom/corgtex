@@ -22,7 +22,7 @@ describe("Focus delivery", () => {
     }));
     vi.stubGlobal("fetch", fetch);
     expect(await read()).toEqual({
-      label: "Oak A", supplier: "Forest", flow: "Mill", stage: "Intake", roleId: "receiver",
+      label: "Oak A", direction: "inbound", supplier: "Forest", flow: "Mill", stage: "Intake", roleId: "receiver",
       remaining: 12, received: 20, unit: "logs", eta: delivery.eta,
     });
     expect(fetch).toHaveBeenCalledWith(
@@ -30,6 +30,26 @@ describe("Focus delivery", () => {
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
     expect((await read())?.received).toBeUndefined();
+  });
+
+  it("shows the active dispatch even on a former inbound order and clears it on confirmation or reassignment", async () => {
+    const trip = { ...delivery, direction: "outbound", destination: "Lakeside" };
+    const selected = {
+      ...batch, status: "shipped", delivery: trip, dispatchEta: "2026-12-24T04:30:00.000Z", received: 20,
+    };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    for (const selectedBatch of [selected, { ...selected, canAct: false },
+      { ...selected, delivery: { ...trip, arrivedAt: trip.eta } }, { ...selected, delivery }]) {
+      fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch } }));
+    }
+    expect(await read()).toEqual({
+      label: "Oak A", direction: "outbound", flow: "Mill", stage: "Intake", roleId: "receiver",
+      shipped: 12, unit: "logs", destination: trip.destination, eta: trip.eta, dispatchEta: selected.dispatchEta,
+    });
+    expect(await read()).toBeNull();
+    expect(await read()).toBeNull();
+    expect(await read()).toBeNull();
   });
 
   it("clears the view on reassignment, completion, mismatched identity or loss of access", async () => {

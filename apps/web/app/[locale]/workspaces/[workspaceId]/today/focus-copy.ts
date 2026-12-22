@@ -1,7 +1,9 @@
 const en = {
   delivery: {
-    title: "Incoming delivery", world: "Back to delivery in World", loading: "Checking the delivery…",
-    gone: "This delivery is no longer awaiting your receipt.",
+    title: "Delivery", inbound: "Incoming delivery", outbound: "Outgoing delivery",
+    world: "Back to delivery in World", loading: "Checking the delivery…",
+    gone: "This delivery is no longer awaiting your confirmation.",
+    shipped: "In transit", destination: "Destination", dispatchEta: "ETA at dispatch",
     unavailable: "We couldn’t check this delivery.", retry: "Check again",
     remaining: "Still to receive", received: "Received so far", supplier: "Supplier",
     eta: "Expected arrival", stage: "Stage", role: "Responsible role", viewRole: "View role",
@@ -67,8 +69,10 @@ const en = {
 
 const es: typeof en = {
   delivery: {
-    title: "Entrega pendiente", world: "Volver a la entrega en Mundo", loading: "Comprobando la entrega…",
-    gone: "Ya no tienes pendiente la recepción de esta entrega.",
+    title: "Entrega", inbound: "Entrega pendiente", outbound: "Envío al cliente",
+    world: "Volver a la entrega en Mundo", loading: "Comprobando la entrega…",
+    gone: "Ya no tienes pendiente la confirmación de esta entrega.",
+    shipped: "En tránsito", destination: "Destino", dispatchEta: "Llegada prevista al despachar",
     unavailable: "No pudimos comprobar esta entrega.", retry: "Volver a comprobar",
     remaining: "Por recibir", received: "Recibido hasta ahora", supplier: "Proveedor",
     eta: "Llegada prevista", stage: "Etapa", role: "Rol responsable", viewRole: "Ver rol",

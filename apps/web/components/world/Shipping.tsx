@@ -147,7 +147,10 @@ export function Shipment(props: TripProps) {
       {active && <progress className={css.progress} max={1} value={now && deliveryProgress(batch, now)}
         aria-label="Estimated journey progress" />}
       <small>Departed · <Time value={trip.departedAt} /></small>
-      {trip.arrivedAt ? <strong>{inbound ? "Received" : "Delivered"} · <Time value={trip.arrivedAt} /></strong>
+      {!inbound && batch.dispatchEta && batch.dispatchEta !== trip.eta &&
+        <small>ETA at dispatch · <Time value={batch.dispatchEta} /></small>}
+      {!inbound && trip.arrivedAt && <small>Last ETA · <Time value={trip.eta} /></small>}
+      {trip.arrivedAt ? <strong>{inbound ? "Received" : "Delivery confirmed"} · <Time value={trip.arrivedAt} /></strong>
         : <strong className={late ? css.late : undefined}>
           {late ? "ETA passed" : "Expected"} · <Time value={trip.eta} />
         </strong>}
@@ -177,7 +180,7 @@ export function Shipment(props: TripProps) {
         <button type="button" className={s.link} disabled={busy} onClick={() => setEditing("eta")}>Change ETA</button>
       </div>
     )}
-    {inbound && active && batch.canAct && base && focusEnabled &&
+    {active && batch.canAct && base && focusEnabled &&
       <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>}
     {focus.kind === "delivery" ?
       <button type="button" className={inbound && !active ? s.primary : s.link} onClick={() => go("batch", batch.id)}>
