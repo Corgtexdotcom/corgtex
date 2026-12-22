@@ -149,6 +149,7 @@ async function activateProposalApprovalFlow(tx: Prisma.TransactionClient, params
     workspaceId: params.workspaceId,
     subjectType: "PROPOSAL",
     subjectId: params.proposalId,
+    restartClearedProposal: true,
     policy: params.policy,
     createdByUserId: params.actor.kind === "user" ? params.actor.user.id : null,
   });
@@ -1542,14 +1543,6 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     const admission = await captureHumanArtifactInputAdvance({ tx, actor, workspaceId: params.workspaceId,
       artifact: { kind: "Proposal", id: proposal.id }, before: proposal });
     const openedAt = new Date();
-    const flow = await activateProposalApprovalFlow(tx, {
-      actor,
-      workspaceId: params.workspaceId,
-      proposalId: proposal.id,
-      policy,
-      openedAt,
-    });
-
     const openedProposal = await tx.proposal.update({
       where: { id: proposal.id },
       data: {
@@ -1561,6 +1554,16 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     });
     await advanceHumanArtifactInputLineage({ tx, actor, workspaceId: params.workspaceId,
       artifact: { kind: "Proposal", id: proposal.id }, before: proposal, after: openedProposal, admission });
+
+    // Pin the published proposal. Opening a private draft changes its permissions
+    // and would immediately invalidate a review captured before this transition.
+    const flow = await activateProposalApprovalFlow(tx, {
+      actor,
+      workspaceId: params.workspaceId,
+      proposalId: proposal.id,
+      policy,
+      openedAt,
+    });
 
     await recordProposalOpened(tx, actor, {
       workspaceId: params.workspaceId,

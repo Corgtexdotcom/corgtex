@@ -488,6 +488,7 @@ export async function ensureApprovalFlow(tx: Prisma.TransactionClient, params: {
   subjectType: string;
   subjectId: string;
   policy: ApprovalPolicy;
+  restartClearedProposal?: boolean;
   createdByUserId?: string | null;
 }) {
   const existing = await tx.approvalFlow.findUnique({
@@ -499,21 +500,31 @@ export async function ensureApprovalFlow(tx: Prisma.TransactionClient, params: {
     },
   });
 
-  if (existing) {
-    return existing;
-  }
+  if (existing && !params.restartClearedProposal) return existing;
 
-  const flow = await tx.approvalFlow.create({
-    data: {
-      workspaceId: params.workspaceId,
-      subjectType: params.subjectType,
-      subjectId: params.subjectId,
-      mode: params.policy.mode,
-      quorumPercent: params.policy.quorumPercent,
-      minApproverCount: params.policy.minApproverCount,
-      createdByUserId: params.createdByUserId ?? null,
-    },
-  });
+  const data = {
+    workspaceId: params.workspaceId,
+    subjectType: params.subjectType,
+    subjectId: params.subjectId,
+    mode: params.policy.mode,
+    quorumPercent: params.policy.quorumPercent,
+    minApproverCount: params.policy.minApproverCount,
+    createdByUserId: params.createdByUserId ?? null,
+  };
+
+  // Return to draft preserves history, clears votes and invalidates the old
+  // receipt. Start a new review from the current policy and published text.
+  if (existing) {
+    invariant(params.actor && params.subjectType === "PROPOSAL" && existing.workspaceId === params.workspaceId
+      && existing.status === "DRAFT" && !existing.openedAt && !existing.closesAt && !existing.closedAt && existing.resultJson === null,
+    409, "INVALID_STATE", "Only a cleared proposal review can be restarted.");
+  }
+  const flow = existing
+    ? await tx.approvalFlow.update({
+        where: { id: existing.id, status: "DRAFT", decisions: { none: {} }, objections: { none: {} } },
+        data,
+      })
+    : await tx.approvalFlow.create({ data });
   if (params.actor && ["PROPOSAL", "ACTION", "TENSION"].includes(params.subjectType)) {
     const roots = await approvalSubjectRoots(tx, params.actor, flow);
     await recordArtifactInputLineage({ tx, actor: params.actor, workspaceId: params.workspaceId,
