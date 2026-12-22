@@ -1,3 +1,4 @@
+import { cupView, playCup } from "./port-cup.mjs";
 import {
   decision,
   cities,
@@ -528,6 +529,14 @@ export function act(w, id, a) {
   requireRule(a && typeof a === "object" && !Array.isArray(a), "Choose a company action.");
   const i = a.index ?? 0;
   switch (a.type) {
+    case "cup": {
+      const result = playCup(w, c, a);
+      if (!result) return "Pitch played.";
+      const title = result.won ? "Port Cup victory" : "Port Cup result";
+      const summary = `${result.claimed.length} ports secured, +${result.payout} credits.${result.unlocked ? " Sprints now cost one hour." : ""}`;
+      record(c, w, 2, title, summary);
+      return summary;
+    }
     case "challenge":
       return negotiatePersonalOrder(w, c, a);
     case "express": {
@@ -1025,6 +1034,7 @@ export function snapshot(w, me) {
     ? {
         ...c,
         challenge: challengeView(w, c),
+        cup: cupView(w, c),
         subscribers: undefined,
         plans: c.lines.map((l) => {
           const p = decision(w, c, l, hours, budget);

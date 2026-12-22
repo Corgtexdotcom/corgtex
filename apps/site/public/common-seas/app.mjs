@@ -1,3 +1,4 @@
+import { cupBoard } from "./cup-board.mjs";
 import { atlas } from "./atlas.mjs";
 import { city } from "./city.mjs";
 import { icons } from "./icons.mjs";
@@ -211,6 +212,27 @@ function surprise() {
   draft.idea = pick(ideas.filter((x) => x !== draft.idea));
   render();
 }
+function cupLabel() {
+  const { result, opponent, turn } = c.cup;
+  if (result) return "Port Cup · " + (result.won ? "Victory" : "Results") + " · +" + result.payout;
+  return (turn ? "Resume against " : "Play against ") + opponent.name;
+}
+function openCup() {
+  const { result, turn } = c.cup;
+  let title = "Win two ports";
+  if (result) title = !result.won ? "Rival takes the cup" : result.claimed.length === 3 ? "Clean sweep!" : "The cup is yours!";
+  sheet(
+    title,
+    "Port Cup · Day " + w.day + (result ? " · Final" : " · Play " + (turn + 1) + " of 3"),
+    cupBoard(c.cup, state.shared, c.challenge?.status === "open"),
+    "cup",
+  );
+  // Replacing a dialog's contents removes the focused play. Announce the next round.
+  const heading = el("heading");
+  heading.tabIndex = -1;
+  heading.setAttribute("aria-label", el("sheet").querySelector(".eyebrow").textContent + ". " + title);
+  heading.focus({ preventScroll: true });
+}
 function challengeCard() {
   const job = c.challenge;
   if (!job) return "";
@@ -261,7 +283,8 @@ function celebrate(oldRank, before, beforeRep) {
    ${line("Cash", fmt(before) + " → " + fmt(c.cash), mark("+" + (c.rep - beforeRep) + " reputation"))}
    ${line("League position", "#" + oldRank + " → #" + myRank() + " of " + w.firms.length, mark(places > 0 ? "Up " + places : "Holding steady", "gold"))}
    <p>${capacity(c) - c.used} hours left today. What should the team do with them?</p>
-   ${b("Compare team strategies", "policy", "Users", "primary wide")}
+   ${!c.cup.result ? b(cupLabel(), "cup", "Trophy", "primary wide") : ""}
+   ${b("Compare team strategies", "policy", "Users", "btn wide")}
    ${state.shared ? b("Challenge a friend", "people", "UserRoundPlus", "btn wide") : b("See today’s results", "advance", "ArrowRight", "btn wide")}
    ${b("Back to my company", "nav:Today", "", "bare")}</div>`,
     "won",
@@ -384,7 +407,7 @@ async function poll() {
     loading = false;
   }
 }
-async function send(action) {
+async function send(action, next) {
   if (busy) return;
   const oldRank = c ? myRank() : 0,
     before = c?.cash,
@@ -400,6 +423,11 @@ async function send(action) {
     unsure = null;
     closeSheet();
     apply(data, true);
+    if (c && (action.type === "cup" || next === "cup")) {
+      openCup();
+      if (action.type === "cup" && c.cup.result?.won) confetti();
+      return;
+    }
     if (action.type === "challenge" && action.decision !== "walk") {
       if (action.decision === "lock") {
         celebrate(oldRank, before, beforeRep);
@@ -468,6 +496,13 @@ function renderTop() {
   if (!state.shared) {
     el("mast").querySelector(".clock small").textContent = "Practice · Your pace";
     el("mast").querySelector(".season").textContent = "Practice";
+  }
+  if (c && page === "Today" && c.cup.turn && !c.cup.result) {
+    el("mast").insertAdjacentHTML("beforeend", b("Resume Port Cup · Play " + (c.cup.turn + 1) + " of 3", "cup", "Trophy", "cup-quick"));
+  }
+  if (!c && !state.shared && !state.storageNotice) {
+    el("mast").insertAdjacentHTML("beforeend", `<button class="cup-quick" type="button" data-a="quickCup">
+      <span>${icon("Trophy")}</span><span><b>Play the Port Cup</b><small>Start as Swift Sail · Courier service</small></span>${icon("ArrowRight")}</button>`);
   }
   clock();
 }
@@ -592,6 +627,11 @@ function today() {
    .join("")}</div>
  ${!state.shared ? b("Close day " + w.day + " & see results", "advance", "ArrowRight", "dark wide") : ""}
  ${rival() ? b("Trade with " + rival().name, "firm:" + rival().id, "Handshake", "btn wide") : ""}
+ <section class="cup-invite">
+   <div class="eyebrow">${icon("Flag")} Port Cup · ${c.cup.flags.length}/5 flags</div>
+   <p>${c.cup.result ? (w.day === 60 ? "Final match of the season." : "Another match opens after the daily close.") : "Win two ports in three plays. Earn up to 35 credits."}</p>
+   ${b(cupLabel(), "cup", "Trophy", "dark wide")}
+ </section>
  ${challengeCard()}
  ${state.shared ? '<div class="wrap">' + b("Invite a rival", "people", "UserRoundPlus", "bare") + b("Save recovery code", "backup", "", "bare") + "</div>" : ""}
  ${c.cash < 85 ? b("Get 200 emergency credits", "rescue", "LifeBuoy", "warn wide") : ""}
@@ -949,6 +989,7 @@ function rules() {
  ${line(frame().theme, "Sales levy " + frame().tax + "% · ceiling " + Math.round(frame().cap * 100) + "% of base prices")}
  <p>${frame().pressure}</p></div>
  <h3>How to win</h3><p>Compete for individual or alliance honours. Each sale earns up to two points for work, plus two for regular sales where all demand is met. Reputation and tender wins add points. At the close, net profit adds up to one per unit sold, excluding wholesale markups. Losses count against you. Emergency credit costs 90 points. The top five members contribute to each alliance.</p>
+ <h3>Port Cup</h3><p>Back one teammate per play. Beat the rival’s total at two of three ports to win. Ties go to the rival. Each port pays 5 credits, a win adds 8 and a sweep adds another 12. A sprint trades work hours for two extra points at the first listed port. Win all five flags across matches to halve that cost. Unfinished matches expire at the daily close.</p>
  <h3>What carries over?</h3><p>The top five companies and the winning alliance enter the hall of fame. When the bell rings on day 60, money, routes, trade offers and companies reset for everyone. Open a fresh company under the next set of rules.</p>
  ${epochs.map((e, i) => line(e.year + " · " + e.name, e.theme, i === w.regime ? mark("Live") : i === (w.regime + 1) % 3 ? mark("Next", "gold") : "")).join("")}
  ${b("Hall of fame", "archive", "Trophy", "btn wide")}</div>`,
@@ -977,7 +1018,7 @@ function visit(i) {
     if (phone()) el("panel").scrollIntoView();
   }
 }
-function handle(a) {
+function handle(a, button) {
   const [key, word, other] = a.split(":"),
     i = Number(word);
   switch (key) {
@@ -1010,6 +1051,19 @@ function handle(a) {
       return send({ type: "advance" });
     case "surprise":
       return surprise();
+    case "quickCup":
+      if (!c && !state.shared) return send({ type: "found", name: "Swift Sail", line: infer("Courier service"), home: draft.home, style: draft.style }, "cup");
+      return;
+    case "cup":
+      return openCup();
+    case "pitch":
+      return send({
+        type: "cup", pick: i, turn: Number(other), day: Number(button.dataset.day),
+        sprint: Number(el("sprint").checked),
+      });
+    case "nextCup":
+      if (w.day !== Number(button.dataset.day)) return openCup();
+      return send({ type: "advance" }, "cup");
     case "bargain":
       return bargain();
     case "deal":
@@ -1224,7 +1278,7 @@ document.addEventListener("click", (e) => {
     node = e.target.closest("[data-city],[data-place]");
   if (button) {
     if (button.dataset.a === "express") el("sheet").dataset.jobDay = w.day;
-    handle(button.dataset.a);
+    handle(button.dataset.a, button);
   } else if (node) onMap(node);
 });
 document.addEventListener("keydown", (e) => {

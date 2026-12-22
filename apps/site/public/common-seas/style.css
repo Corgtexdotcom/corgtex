@@ -1435,3 +1435,168 @@ a.primary {
     justify-content: center;
   }
 }
+
+/* Port Cup */
+.cup-quick, .cup-key, .cup-picks, .cup-intent, .cup-prize, .cup-flags {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cup-quick {
+  background: #ffd372;
+  color: #163846;
+  text-align: left;
+  box-shadow: 0 4px 0 #b77023;
+  border-radius: 14px;
+  padding: 10px 16px;
+}
+.cup-quick:hover { background: #ffdf91; transform: translateY(-2px); }
+.cup-quick b { font: bold 21px var(--serif); letter-spacing: -.5px; }
+.cup-quick small { color: #5b431f; font-size: 12px; }
+.cup-quick span:first-child {
+  display: grid;
+  place-items: center;
+  background: #fff0bc;
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+}
+.cup-quick span:first-child svg { width: 24px; height: 24px; }
+#mast:has(.cup-quick) .mast-info { margin-left: auto; }
+.cup-invite { background: #fff1ca; border-radius: 14px; padding: 14px; }
+.cup-invite p { margin: 6px 0 12px; }
+.cup-invite .eyebrow { display: flex; align-items: center; gap: 5px; color: #764114; }
+
+dialog:has(.cup) { width: min(570px, 95vw); padding: 19px 22px; max-height: 96dvh; }
+dialog:has(.cup) .modalhead { margin-bottom: 4px; }
+dialog:has(.cup) #heading { outline: 0; }
+.cup { display: grid; gap: 10px; }
+.cup-arena {
+  padding: 10px 12px 12px;
+  color: white;
+  background: radial-gradient(ellipse at 50% 100%, #36b6ac, transparent 65%),
+    linear-gradient(165deg, #0e4256, #127f97 80%);
+  border-radius: 15px;
+  overflow: hidden;
+}
+.cup-key { padding: 0 4px; font-size: 13px; font-weight: 750; }
+.cup-key span { display: inline-flex; align-items: center; gap: 6px; }
+.cup-key svg { fill: #89f1c7; color: #89f1c7; }
+.cup-key span:last-child svg { fill: #ffae91; color: #ffae91; }
+.cup-ports { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; }
+.cup-port { text-align: center; min-width: 0; position: relative; }
+.cup-water { position: relative; }
+.cup-island { display: block; width: 100%; margin: 0 auto; max-height: 100px; }
+.cup-port b { display: block; font-size: 14px; text-shadow: 0 1px 3px #163341; }
+.cup-score {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 3px 1px;
+  margin-top: 5px;
+  border-radius: 10px 10px 0 0;
+  background: #fffdf4;
+  color: #4a676c;
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+}
+.cup-score strong { color: #006657; font-weight: 800; }
+.cup-score strong:last-child { color: #a3391b; }
+.cup-status { background: #173e50; display: block; font-weight: 700; font-size: 12px; line-height: 1.8; border-radius: 0 0 10px 10px; }
+.cup-status svg { width: 12px; height: 12px; fill: currentColor; margin-bottom: 2px; transform-origin: bottom left; animation: fly-flag .48s ease-out; }
+@keyframes fly-flag { from { transform: scale(.3) rotate(-35deg); } 70% { transform: scale(1.2) rotate(10deg); } }
+.ours .cup-status { background: #9ff2c5; color: #004638; }
+.theirs .cup-status { background: #ffc4aa; color: #6b2817; }
+.cup-pop {
+  position: absolute; top: 22%; left: 8%;
+  border-radius: 12px; background: #a8f3c5; color: #003d39;
+  padding: 3px 7px; font-size: 16px; font-weight: 800;
+  pointer-events: none;
+  opacity: 0;
+  animation: cup-rise 1.3s ease-out;
+}
+.cup-pop.rival { background: #ffb294; color: #65210f; left: auto; right: 8%; }
+@keyframes cup-rise {
+  from { opacity: 0; transform: translateY(16px) scale(.75); }
+  22%,75% { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-15px); }
+}
+.cup-intent, .cup-prize {
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: #ffebe0;
+  color: #923618;
+  justify-content: flex-start;
+}
+.cup-intent span { display: block; font-weight: 720; }
+.cup-intent b { font-size: 12px; font-weight: 550; }
+.cup-intent svg, .cup-prize svg { width: 28px; height: 28px; flex-shrink: 0; }
+.cup-boost {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  border: 1px solid #d8dace;
+  padding: 6px 11px;
+  border-radius: 30px;
+  background: #f7f6ed;
+  font-size: 13px;
+}
+.cup-boost:has(:checked) { background: #ffe5a8; border-color: #cf841e; }
+.cup-boost:focus-within { outline: 3px solid #ed812a; outline-offset: 2px; }
+.cup-boost input { min-height: 0; padding: 0; width: 17px; height: 17px; margin: 0 6px 0 0; accent-color: #006657; }
+.cup-plays { display: grid; gap: 7px; }
+.cup-play {
+  border-radius: 13px;
+  padding: 8px 13px;
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 11px;
+  background: #fff;
+  border: 1px solid #c6d9d3;
+  box-shadow: 0 2px 0 #e1e9e3;
+}
+.cup-play:hover, .cup-play:focus-visible { background: #e1f6ec; border-color: var(--teal); }
+.cup-play strong { font-size: 16px; color: #00584f; }
+.cup-play svg:last-child { margin-left: auto; color: var(--teal); }
+.cup-powered, .cup:has(#sprint:checked) .cup-base { display: none; }
+.cup:has(#sprint:checked) .cup-powered { display: block; color: #81471b; }
+.cup-prize { background: #fff1c4; color: #754215; padding-block: 16px; }
+.cup-prize strong { font: bold 24px var(--serif); }
+.cup-tally { font-weight: bold; text-align: center; }
+.cup-flags { padding-top: 9px; border-top: 1px solid #d5e2db; font-size: 13px; }
+.cup-flags > span { display: flex; gap: 3px; color: #607977; }
+.cup-collection summary { cursor: pointer; list-style: none; }
+.cup-collection summary::-webkit-details-marker { display: none; }
+.cup-collection p { margin-top: 6px; font-size: 13px; }
+.cup-pennant svg { width: 14px; height: 14px; margin: 0 3px 3px 0; color: #ffdc80; fill: currentColor; }
+.cup-flags .raised svg { fill: var(--teal); color: var(--teal); }
+
+@media(max-width: 1110px) {
+  #mast:has(.cup-quick) { display: grid; grid-template-columns: 1fr auto; }
+  .cup-quick { grid-column: 1 / -1; width: 100%; justify-content: center; }
+}
+@media(max-width: 560px) {
+  dialog:has(.cup) { padding: 15px; }
+  .cup-quick { justify-content: space-between; padding: 9px 12px; }
+  .cup { gap: 8px; }
+  .cup-arena { padding: 8px; }
+  .cup-score { font-size: 18px; gap: 6px; }
+  .cup-play { padding: 7px 9px; gap: 9px; }
+  .cup-play strong { font-size: 14px; }
+  .cup-play .portrait { width: 36px; height: 36px; }
+  .cup-flags { flex-wrap: wrap; gap: 5px; }
+  .cup-flags svg { width: 15px; }
+  .cup-flags small { font-size: 11px; }
+  .cup-port b { font-size: 13px; }
+}
+@media(max-width: 360px) {
+  .cup-play svg:last-child { display: none; }
+  .cup-flags { justify-content: center; }
+  .cup-picks { font-size: 13px; }
+  .cup-boost { padding: 5px 7px; }
+  .cup-quick b { font-size: 18px; }
+  .cup-quick small { font-size: 11px; }
+}
