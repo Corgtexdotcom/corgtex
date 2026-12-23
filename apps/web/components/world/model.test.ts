@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireOffer, roleStages, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -160,6 +160,20 @@ function freight() {
 }
 
 describe("company map", () => {
+  it("withdraws a superseded load from the map, selection and search until a fresh read", () => {
+    const { data, incoming, outgoing } = freight();
+    data.selectedBatch = incoming;
+    const pending = retireBatch(data, incoming.id);
+    expect(pending.selectedBatch).toBeNull();
+    expect(pending.batches).toEqual([]);
+    expect(pending.deliveries).toEqual([outgoing]);
+    const index = makeIndex(pending);
+    expect(index.company.records.has(incoming.id)).toBe(false);
+    expect(index.find(incoming.label)).toEqual([]);
+    expect(index.company.records.get(outgoing.id)).toBe(outgoing);
+    expect(retireBatch(data, outgoing.id).selectedBatch).toBe(incoming);
+  });
+
   it("collapses the same supplier, makes both endpoints searchable and traces an off-page shipment", () => {
     const { data, outgoing } = freight();
     const index = makeIndex(data);

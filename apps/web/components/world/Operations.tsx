@@ -305,7 +305,7 @@ function BatchDetails(props: BatchProps) {
   const closed = !transit && (batch.status === "shipped" || batch.status === "rejected");
   if (props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
     <small className={s.eyebrow}>Inbound · Received</small>
-    <h2>{batch.label}</h2>
+    <h2 tabIndex={-1}>{batch.label}</h2>
     <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
     <Shipment {...props} />
     <ReceiptLinks {...props} />
@@ -314,7 +314,7 @@ function BatchDetails(props: BatchProps) {
   return <>
     <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
       : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
-    <h2>{batch.label}</h2>
+    <h2 tabIndex={-1}>{batch.label}</h2>
     {batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
       ? <p>{count(batch.expectedUnits - batch.units)} of {count(batch.expectedUnits)} {flow.unit} received · <strong>{count(batch.units)} still due</strong></p>
       : batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
