@@ -123,7 +123,7 @@ vi.mock("./source-lineage", async () => ({
   advanceArchivedArtifactEnvelopeLineage: vi.fn().mockResolvedValue(false),
   isArtifactInputProofReadable: vi.fn().mockResolvedValue(true),
   withArtifactCountReleaseSnapshot: vi.fn(async (_actor, _workspaceId, _roots, _remote, finish) => finish({})),
-  advanceHumanArtifactInputLineage: vi.fn(),
+  advanceHumanArtifactInputLineage: vi.fn().mockResolvedValue(true),
   captureHumanArtifactInputAdvance: vi.fn(),
   captureArtifactInputProof: lineageReadMocks.capture,
   captureArtifactInputSnapshotProof: vi.fn().mockResolvedValue([]),
@@ -2584,13 +2584,13 @@ describe("submitProposal event payload", () => {
     });
 
     expect(requireWorkspaceMembership).toHaveBeenCalledWith({ actor, workspaceId: "ws-1" });
-    expect((prisma as any).approvalFlow.update).toHaveBeenCalledWith(expect.objectContaining({
+    expect(prisma.approvalFlow.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "flow-1" },
-      data: expect.objectContaining({
-        status: "ACTIVE",
-        closesAt: null,
-        closedAt: null,
-      }),
+      data: expect.objectContaining({ status: "DRAFT", openedAt: null, closesAt: null, closedAt: null }),
+    }));
+    expect(prisma.approvalFlow.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { id: "flow-1" },
+      data: expect.objectContaining({ status: "ACTIVE", openedAt: expect.any(Date), closesAt: null }),
     }));
     expect((prisma as any).policyCorpus.deleteMany).toHaveBeenCalledWith({ where: { proposalId: "p-1" } });
     expectCorpusLockBefore(vi.mocked((prisma as any).policyCorpus.deleteMany));
