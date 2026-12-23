@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireOffer, roleStages, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -272,9 +272,13 @@ describe("handoff revalidation", () => {
     expect(data.inbox.items).toHaveLength(2);
     const separate = { ...pending, id: "third", recipientId: "2", actionId: "a2" };
     data.inbox.items.push(separate);
-    const removed = retireOffer(data, pending.id, "conversation");
+    const prior = { ...pending, id: "previous", status: "declined" as const };
+    data.inbox.items.push(prior);
+    const hiddenTask = retireOffer(data, pending.id, "task");
+    expect(hiddenTask.inbox.items).toEqual([other, separate]);
+    expect(hiddenTask.actions).toEqual(data.actions.slice(1));
+    const removed = forgetConversation(data, "1");
     expect(removed.inbox).toEqual({ items: [separate], peerId: null, nextBefore: null });
-    expect(removed.actions).toEqual(data.actions.slice(1));
   });
 
   it("distinguishes task changes from paging and message order", () => {
