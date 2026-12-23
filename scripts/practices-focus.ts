@@ -226,7 +226,8 @@ async function main() {
     await desktop.emulateMedia({ media: null });
 
     // Only simulate availability and the model response. The task, draft and queue use the real app.
-    const taskUrl = (id: string) => origin + "/api/workspaces/" + workspaceId + "/focus/" + id;
+    const queueUrl = origin + "/api/workspaces/" + workspaceId + "/focus";
+    const taskUrl = (id: string) => queueUrl + "/" + id;
     const endpoint = taskUrl(second.id);
     const suggestion = renderFocusSuggestion({
       issue: "choice", quote: "the web form", alternative: "the app",
@@ -431,7 +432,13 @@ async function main() {
     const note = "The client portal now shows onboarding calls ending at 16:00 UTC.";
     await message(phone).fill(note);
     await capture(phone, "06-complete-es");
-    await submit(phone, "complete");
+    // Completion advances the queue. A lost read should confirm the write
+    // without offering to reopen the assignment that just closed.
+    await phone.route(queueUrl, route => route.abort("internetdisconnected"), { times: 1 });
+    await phone.locator("[data-submit-task]").press("Enter");
+    await phone.locator('[data-focus-notice="saved"]').waitFor();
+    assert.equal(await phone.locator("[data-check-task], [data-focus-task]").count(), 0);
+    await phone.locator("[data-task-focus] [role=alert] a:focus").press("Enter");
     await task(phone, second.id).waitFor();
     const completed = await action();
     assert.equal(completed.status, "COMPLETED");
@@ -505,7 +512,15 @@ async function main() {
     assert.equal(await checklist.locator("[data-replies]").count(), 0);
     assert.ok(await checklist.locator("[data-open-reply]").isVisible());
     await capture(desktop, "12-checklist");
-    await checklist.locator("[data-submit-task]").click();
+    // The first step commits, but its follow-up read is interrupted. A queue
+    // reload would lose the skipped task order and reopen the client portal.
+    await desktop.route(queueUrl, route => route.abort("internetdisconnected"), { times: 1 });
+    await checklist.locator("[data-submit-task]").press("Enter");
+    const retryStep = desktop.locator("[data-check-task]:focus");
+    await retryStep.waitFor();
+    assert.ok(await desktop.locator('[data-focus-notice="saved"]').isVisible());
+    assert.equal(await desktop.locator("[data-focus-task]").count(), 0);
+    await desktop.keyboard.press("Enter");
     await checklist.getByText(steps[1]).first().waitFor();
     const savedSteps = await prisma.actionChecklistItem.findMany({
       where: { workspaceId, actionId: setup.id }, orderBy: { sortOrder: "asc" },

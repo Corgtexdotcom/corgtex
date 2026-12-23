@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { orderTasks, placeTask, selectTask, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
+import { loadQueue, orderTasks, placeTask, selectTask, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 
 const now = "2026-12-14T10:30:00.000Z";
 const card = (id: string, placement: Placement = "NORMAL", remindAt: string | null = null): FocusItem =>
@@ -18,8 +18,21 @@ describe("Focus order", () => {
     const { order, item } = selectTask(tasks, skipped);
     expect(item?.id).toBe("first");
     expect(order.groups.SKIPPED.map(row => row.id)).toEqual(["linked"]);
-    expect(() => selectTask(tasks, skipped, "missing")).toThrow("stale");
-    expect(() => selectTask(tasks, skipped, "first", "stale revision")).toThrow("stale");
+  });
+
+  it("rechecks a revised assignment by id and stops if it leaves the queue", () => {
+    const tasks = queue([card("first"), card("selected")]);
+    const skipped = new Map<string, string>();
+    expect(() => selectTask(tasks, skipped, "selected", "older")).toThrow("stale");
+    expect(selectTask(tasks, skipped, "selected").item).toBe(tasks.items[1]);
+    tasks.items.pop();
+    expect(() => selectTask(tasks, skipped, "selected", now)).toThrow("removed");
+    expect(() => selectTask(tasks, skipped, "selected")).toThrow("removed");
+  });
+
+  it.each([401, 403, 404, 503])("distinguishes an access denial from an interrupted queue read (%i)", async status => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+    await expect(loadQueue("work", new AbortController().signal)).rejects.toThrow(status === 503 ? "unknown" : "unavailable");
   });
 
   it.each([401, 403, 404])("withdraws the card on a %i placement response", async status => {

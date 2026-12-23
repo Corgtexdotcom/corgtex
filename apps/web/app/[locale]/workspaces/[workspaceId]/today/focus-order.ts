@@ -40,9 +40,8 @@ export function orderTasks(queue: FocusQueue, skipped: ReadonlyMap<string, strin
 export function selectTask(queue: FocusQueue, skipped: ReadonlyMap<string, string>, id?: string, expectedUpdatedAt?: string) {
   const order = orderTasks(queue, skipped);
   const item = id ? queue.items.find(task => task.id === id) : order.active[0];
-  if (id && (!item || (expectedUpdatedAt !== undefined && item.updatedAt !== expectedUpdatedAt))) {
-    throw new Error("stale");
-  }
+  if (id && !item) throw new Error("removed");
+  if (id && expectedUpdatedAt !== undefined && item?.updatedAt !== expectedUpdatedAt) throw new Error("stale");
   return { order, item };
 }
 
@@ -52,7 +51,8 @@ export function queueEndpoint(workspaceId: string) {
 
 export async function loadQueue(workspaceId: string, signal: AbortSignal): Promise<FocusQueue> {
   const response = await fetch(queueEndpoint(workspaceId), { cache: "no-store", redirect: "error", signal });
-  if (!response.ok) throw new Error("unavailable");
+  if ([401, 403, 404].includes(response.status)) throw new Error("unavailable");
+  if (!response.ok) throw new Error("unknown");
   return response.json();
 }
 
