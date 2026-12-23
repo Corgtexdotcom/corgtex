@@ -2,7 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentStatus, count, dueFirst, entryKey, handoffDirectory, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, incomingHandoffs, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { watchVisiblePage } from "./revalidate";
@@ -13,6 +13,7 @@ type Props = PanelProps & {
   api: string; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
   chooseColleague: (open: boolean) => void;
+  loadingInbox: boolean;
   directoryStatus: "ready" | "checking" | "failed";
   invalidateTask: (reason: "access" | "task") => void;
 };
@@ -53,11 +54,11 @@ function RoleHolders({ entries, go }: { entries: Entry[]; go: PanelProps["go"] }
 function Start({ data, index, go, base, focusEnabled }: Props) {
   const questions = index.directory.filter(e => e.question);
   const holds = index.batches.filter(e => e.question);
-  const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
-  const attention = [...offers.map(m => ({
-    kind: "person", id: m.senderId, name: m.actionTitle ?? "Handoff", detail: index.people.get(m.senderId) + " offered a handoff",
-  })), ...questions.map(e => ({ ...e, name: e.name + " has a question", detail: "Review draft" })),
-  ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] }))];
+  const attention = [
+    ...incomingHandoffs(data, index.people),
+    ...questions.map(e => ({ ...e, name: e.name + " has a question", detail: "Review draft" })),
+    ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] })),
+  ];
   const recent = data.inbox.items.at(-1);
   return <>
     <div className={s.stack}>
@@ -95,7 +96,14 @@ function Start({ data, index, go, base, focusEnabled }: Props) {
   </>;
 }
 
-function Message({ item, data, index, send, busy, go, base }: Props & { item: Item }) {
+function Message({ item, data, index, send, busy, go, base, selected }: Props & { item: Item; selected?: boolean }) {
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected && document.activeElement === document.body) {
+      card.current?.focus({ preventScroll: true });
+      card.current?.scrollIntoView({ block: "center" });
+    }
+  }, [selected]);
   const sent = item.senderId === data.viewer.id;
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
   const task = item.actionId && data.actions.find(a => a.id === item.actionId && a.updatedAt === item.actionUpdatedAt);
@@ -103,7 +111,9 @@ function Message({ item, data, index, send, busy, go, base }: Props & { item: It
   const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
   const answer = (kind: string) => send({ kind, offerId: item.id },
     kind === "ACCEPT" ? "Task transferred to you" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
-  return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}>
+  return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}
+    ref={card} tabIndex={selected ? -1 : undefined} data-selected={selected || undefined}
+    role={item.actionTitle ? "group" : undefined} aria-label={item.actionTitle ?? undefined}>
     <small>{sent ? "You" : data.people.find(p => p.id === item.senderId)?.name} · <time dateTime={item.createdAt}>
       {new Date(item.createdAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" })} UTC</time></small>
     {result && <strong>{result}{item.status && " · " + item.status}</strong>}
@@ -140,9 +150,8 @@ function Conversation(props: Props) {
   const [draft, setDraft] = useState("");
   const [more, setMore] = useState(false);
   const action = data.actions.find(a => a.id === taskId && a.canComplete);
-  const messages = data.inbox.items.filter(m => personId(m, data) === peer).reverse();
-  const pending = messages.filter(m => m.status === "pending");
-  const regular = messages.filter(m => m.status !== "pending");
+  const handoffId = props.history ? undefined : focus.handoffId;
+  const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (taskId !== null && !action) return;
@@ -152,6 +161,9 @@ function Conversation(props: Props) {
     if (result) { setDraft(""); setTaskId(null); }
   }
   return <>
+    {selected ? <Message key={selected.id} {...props} item={selected} selected /> :
+      handoffId && !props.loadingInbox && <p role="status">The selected handoff is no longer in this view.</p>}
+    {handoffId && pending.length > 0 && <h3>Other handoffs</h3>}
     {pending.map(m => <Message key={m.id} {...props} item={m} />)}
     {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
     <form onSubmit={submit}>
@@ -172,7 +184,7 @@ function Conversation(props: Props) {
           !!index.mine.length && <button type="button" onClick={() => setTaskId("")}><ArrowRightLeft size={15} />Hand over</button>}
       </div>
     </form>
-    {(regular.length > 1 || data.inbox.nextBefore || props.history) && <>
+    {!props.loadingInbox && (regular.length > 1 || data.inbox.nextBefore || props.history) && <>
       {regular.length > 1 && <button className={s.link} onClick={() => setMore(!more)}>{more ? "Hide history" : "Conversation history"}</button>}
       {more && regular.slice(1).map(m => <Message key={m.id} {...props} item={m} />)}
       <History {...props} />
@@ -430,14 +442,17 @@ export function Inspector(props: Props) {
       return <Agent key={JSON.stringify([agent.runId, agent.stepId])} agent={agent} {...props} />;
     }
     case "inbox": {
+      const offers = incomingHandoffs(data, index.people);
       const latest = new Map<string, Entry>();
       for (const m of data.inbox.items.slice().reverse()) {
         const id = personId(m, data);
         const entry = index.byKey.get(entryKey({ kind: "person", id }));
         if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || "Handoff").slice(0, 85) });
       }
-      return <><h2>Messages</h2><Rows entries={[...latest.values()]} go={go} empty={<p>No conversations yet.</p>} />
-        <History {...props} />
+      return <><h2>Messages</h2>
+        {offers.length > 0 && <><h3>Handoffs for you</h3><Rows entries={offers} go={go} size={4} /><h3>Conversations</h3></>}
+        {!props.loadingInbox && <><Rows entries={[...latest.values()]} go={go} empty={<p>No conversations yet.</p>} />
+          <History {...props} /></>}
         <div className={s.divider}><h3>New conversation</h3>
           <Rows entries={index.directory.filter(e => e.kind === "person" && e.id !== data.viewer.id)} go={go} size={6} />
         </div></>;

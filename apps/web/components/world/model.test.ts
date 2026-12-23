@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, forgetConversation, handoffDirectory, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
+import { changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -324,6 +324,32 @@ describe("handoff revalidation", () => {
   const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionUpdatedAt: "v1" } as const;
   const reply = { ...open, id: "reply" };
   const hidden = { id: open.id, actionId: null, actionStatus: null, actionUpdatedAt: null };
+
+  it("keeps two decisions from the same colleague distinct through selection and acceptance", () => {
+    const data = organization();
+    const first = { ...open, senderId: "1", recipientId: "0", actionTitle: "Pickup", kind: "OFFER",
+      body: "East gate", status: "pending", createdAt: "v1", offerId: null } as const;
+    const second = { ...first, id: "bike", actionId: "delivery", actionTitle: "Cargo bike" };
+    const outgoing = { ...first, id: "out", senderId: "0", recipientId: "2" };
+    data.inbox.items = [first, second, outgoing];
+    const entries = incomingHandoffs(data, makeIndex(data).people);
+    expect(entries.map(entryKey)).toEqual(["handoff/offer/", "handoff/bike/"]);
+    expect(conversationItems(data, "1", first.id)).toEqual({ selected: first, pending: [second], regular: [] });
+    expect(conversationItems(data, "2", first.id).selected).toBeUndefined();
+    const accepted = { ...outgoing, recipientId: "1", id: "answer", kind: "ACCEPT", status: null, offerId: first.id } as const;
+    data.inbox.items = [second, accepted];
+    expect(conversationItems(data, "1", first.id)).toEqual({ selected: accepted, pending: [second], regular: [] });
+    data.inbox.items = [second];
+    expect(conversationItems(data, "1", first.id).selected).toBeUndefined();
+  });
+
+  it("rechecks a vanished pin only on the same latest inbox page", () => {
+    const pin = { ...open, status: "pending" } as const;
+    expect(changedHandoffs([pin], [], true)).toEqual(new Set(["report"]));
+    expect(changedHandoffs([pin], [], false)).toEqual(new Set());
+    expect(changedHandoffs([{ ...pin, status: "accepted" }], [], true)).toEqual(new Set());
+    expect(changedHandoffs([pin], [pin], true)).toEqual(new Set());
+  });
 
   it("retires only the resolved offer and drops an uncertain assignment until the directory returns", () => {
     const data = organization();

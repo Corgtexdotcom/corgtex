@@ -27,7 +27,11 @@ function focusRecovery(target: HTMLElement | null) {
 }
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
-  const [data, setData] = useState(initial);
+  const [snapshot, setData] = useState(initial);
+  const [loadingInbox, setLoadingInbox] = useState(false);
+  const data = useMemo(() => loadingInbox
+    ? { ...snapshot, inbox: { items: [], nextBefore: null, peerId: null } }
+    : snapshot, [snapshot, loadingInbox]);
   const [opening, setOpening] = useState(mapOnly);
   const [path, setPath] = useState<Focus[]>(() => {
     if (actionId) return [home, { kind: "task", id: actionId }];
@@ -49,6 +53,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
+  const returnOffer = useRef<string | undefined>(undefined);
   const retryButton = useRef<HTMLButtonElement>(null);
   const recoveringBatchId = useRef<string | undefined>(undefined);
   const recovering = useRef<{ offerId: string; peerId: string } | undefined>(undefined);
@@ -59,7 +64,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const directoryRoles = useRef(initial.roles);
   const lastOperations = useRef(0);
   const fullRead = useRef(0);
-  const inboxItems = useRef(initial.inbox.items);
+  const lastPage = useRef<{ inbox: Data["inbox"]; before?: string }>({ inbox: initial.inbox });
   const lastInbox = useRef(0);
   const seen = useRef(initial.inbox.items.at(-1)?.id ?? null);
   const retry = useRef<{ payload: string; requestId: string } | null>(null);
@@ -87,6 +92,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
 
   const leaveConversation = useCallback((peerId: string) => {
     recovering.current = undefined;
+    setLoadingInbox(false);
     setData(previous => forgetConversation(previous, peerId));
     setPath([home]);
     setOffer(undefined);
@@ -148,9 +154,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       // An unrelated poll cannot clear a failed read or an unconfirmed write.
       setNotice(previous => previous?.stale && (!partial || previous.failedPart === part) ? undefined : previous);
       if (patch.inbox) {
-        const changed = partial && changedHandoffs(inboxItems.current, patch.inbox.items);
+        const prior = lastPage.current;
+        const sameLatest = !next.before && !prior.before && patch.inbox.peerId === prior.inbox.peerId;
+        const changed = partial && changedHandoffs(prior.inbox.items, patch.inbox.items, sameLatest);
         lastInbox.current = Date.now();
-        inboxItems.current = patch.inbox.items;
+        lastPage.current = { inbox: patch.inbox, before: next.before };
+        setLoadingInbox(false);
         if (!next.before && !next.peerId) seen.current = patch.inbox.items.at(-1)?.id ?? null;
         if (changed && changed.size) {
           // Remove superseded rows immediately, even if restoring the current
@@ -185,6 +194,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     recoveringBatchId.current = pendingBatch?.id;
   }, [notice?.handoff, pendingBatch, focus.id]);
   useEffect(() => {
+    const id = returnOffer.current;
+    if (!id || loadingInbox) return;
+    returnOffer.current = undefined;
+    focusRecovery(panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(id)}"]`) ?? panel.current);
+  }, [focus, loadingInbox]);
+  useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
     return () => clearTimeout(timer);
@@ -195,6 +210,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     let last = Date.now();
     return watchVisiblePage(async (abort, foreground) => {
       if (request.current || sending.current) return;
+      if (foreground && loadingInbox) {
+        await refresh(pages, "inbox");
+        return;
+      }
       // A role can rotate without an inbox event. Keep the search, but
       // recheck its recipients when the person returns to choose one.
       if (foreground && choosing) {
@@ -252,16 +271,25 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing, loadingInbox]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);
     else if (!request.current && !sending.current) void refresh(pages);
   }, [pages, refresh]);
 
+  function openInboxPage(next: Pages) {
+    // Back and Refresh must target the requested conversation even if the
+    // previous read is still running or this one fails.
+    setPages(next);
+    setLoadingInbox(true);
+    void refresh(next, "inbox");
+  }
   function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
+    returnOffer.current = nextPath.length < path.length && (next.kind === "home" || next.kind === "inbox")
+      ? focus.handoffId : undefined;
     if (next.kind !== "person" || next.id !== recovering.current?.peerId) recovering.current = undefined;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
     selectedStage.current = next.kind === "stage" ? next : undefined;
@@ -295,10 +323,16 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         content.scrollIntoView({ block: "start" });
       }
     }
-    const peerId = next.kind === "person" && next.id !== me && (pages.peerId || data.inbox.nextBefore) ? next.id : undefined;
-    if (pages.before || pages.peerId !== peerId) void refresh({ ...pages, before: undefined, peerId }, "inbox");
+    const peerId = next.kind === "person" && next.id !== me && (pages.peerId || pages.before || data.inbox.nextBefore || loadingInbox)
+      ? next.id : undefined;
+    if (pages.before || pages.peerId !== peerId) openInboxPage({ ...pages, before: undefined, peerId });
   }
   function go(kind: string, id = "", stage?: number) {
+    if (kind === "handoff") {
+      const item = data.inbox.items.find(m => m.id === id && m.recipientId === me && m.status === "pending");
+      if (item) navigate([...path, { kind: "person", id: item.senderId, handoffId: item.id }]);
+      return;
+    }
     const next = { kind, id, stage };
     if (kind === "home") return navigate([home]);
     const prior = path.findIndex(f => matches(f, next));
@@ -497,6 +531,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       </div>
       <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+        {loadingInbox && ["home", "inbox", "person"].includes(focus.kind) && (reading
+          ? <small role="status">Checking messages and handoffs…</small>
+          : <button disabled={busy} onClick={() => refresh(pages, "inbox")}><RefreshCw size={16} />Retry messages and handoffs</button>)}
         {notice?.handoff && <div className={s.warning}>
           <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
           <button ref={retryButton} aria-disabled={reading || busy} onClick={refreshHandoff}>
@@ -528,8 +565,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
               navigate([...path, { kind: "person", id }], focus.id);
               requestAnimationFrame(() => focusRecovery(panel.current?.querySelector("h2") ?? panel.current));
             }}
-            history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
-            older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
+            loadingInbox={loadingInbox} history={!!pages.before} latest={() => openInboxPage({ ...pages, before: undefined })}
+            older={() => { if (data.inbox.nextBefore) openInboxPage({ ...pages, before: data.inbox.nextBefore }); }} />
           <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
             if (focus.kind === "role" || focus.kind === "circle") void pageWork({ ...first, flowPage });
             else { go("home"); void refresh({ ...first, flowPage }); }

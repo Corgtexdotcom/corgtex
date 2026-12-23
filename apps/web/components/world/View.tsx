@@ -8,7 +8,7 @@ import s from "./world.module.css";
 
 function Glyph({ kind }: { kind: string }) {
   const Icon = ({ agent: Bot, task: CheckSquare, circle: Building2, flow: Factory, batch: Package, stage: Box,
-    delivery: Truck, supplier: Warehouse, customer: MapPin, person: UserRound, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
+    delivery: Truck, supplier: Warehouse, customer: MapPin, person: UserRound, handoff: ArrowRightLeft, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
   return <Icon size={17} aria-hidden />;
 }
 
@@ -20,7 +20,8 @@ export function Badge({ entry }: { entry: Entry }) {
 export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
   const due = entry.due && new Date(entry.due);
   const overdue = due && due.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10);
-  return <button className={s.item} data-kind={entry.kind} aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
+  return <button className={s.item} data-kind={entry.kind} data-offer={entry.kind === "handoff" ? entry.id : undefined}
+    aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}
       {due && <small className={overdue ? s.overdue : undefined}>
