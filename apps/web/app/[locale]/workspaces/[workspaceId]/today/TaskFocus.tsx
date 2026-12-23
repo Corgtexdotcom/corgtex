@@ -15,7 +15,7 @@ import styles from "./focus.module.css";
 type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
-type TaskCheck = { id: string; submittedDiscussion?: string; saved?: boolean };
+type TaskCheck = { id: string; submittedDiscussion?: string };
 type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted"; check?: TaskCheck };
 type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
@@ -51,7 +51,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   const [panel, setPanel] = useState<Panel>("card");
   // Private drafts live only for this pass and the exact assigned revision.
   const [drafts, setDrafts] = useState<Record<string, FocusDraft>>({});
-  const [notice, setNotice] = useState<Outcome>();
+  const [notice, setNotice] = useState<Outcome | "saved">();
   const [error, setError] = useState<FocusError>();
   const [busy, setBusy] = useState(false);
   const skipped = useRef(new Map<string, string>());
@@ -96,7 +96,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     reading.current = controller;
     const timer = setTimeout(() => controller.abort(), 20_000);
     // An explicit task survives a failed read. Advancing the queue passes no id.
-    const check = recheck ?? (id ? { id, saved: Boolean(outcome) } : undefined);
+    const check = recheck ?? (id ? { id } : undefined);
     if (!background) setBusy(true);
     try {
       const queue = await loadQueue(workspaceId, controller.signal);
@@ -140,7 +140,9 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
       setDrafts({});
       setSnapshot(undefined);
       setPanel("card");
-      setNotice(undefined);
+      // A confirmed write stays confirmed even if we advanced past its task.
+      // Retrying a read carries that receipt forward. Skips are local only.
+      if (!recheck) setNotice(outcome && outcome !== "skip" ? "saved" : undefined);
       const code = reason instanceof Error ? reason.message : "unknown";
       if (code === "removed" || code === "unavailable") setError({ code });
       else if (check) setError({ code: code === "stale" ? "stale" : "interrupted", check });
@@ -285,8 +287,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     <div role="status" className={styles.notice} data-focus-notice={!busy ? notice : undefined}>
       {busy ? (writing.current ? t.saving : t.loading) : notice && t.notice[notice]}
     </div>
-    {error && <p role="alert" className="form-message form-message-error">
-      {error.check?.saved && t.saved + " "}{t[error.code]}{" "}
+    {error && <p role="alert" className="form-message form-message-error">{t[error.code]}{" "}
       {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
         onClick={() => void refresh({ recheck: error.check })}>{t.check}</button> :
         error.code !== "invalid" && <a href={base + "/today?focus=1"}>{error.code === "removed" ? t.mine : t.retry}</a>}

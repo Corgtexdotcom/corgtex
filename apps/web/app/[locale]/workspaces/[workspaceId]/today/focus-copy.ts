@@ -15,7 +15,6 @@ const en = {
   unavailable: "Your tasks could not be confirmed. Reload to check your access.",
   stale: "This task has changed. Review the latest version before continuing.",
   interrupted: "We couldn’t load the latest version of this task.",
-  saved: "Your change was saved.",
   invalid: "Check the fields and try again.",
   unknown: "We couldn't confirm the change. Check the task before trying again.",
   open: "Open", progress: "In progress", due: "Due", late: "Overdue", returns: "Returns",
@@ -59,6 +58,7 @@ const en = {
   message: "Your reply", placeholder: "Type your reply…",
   result: "What did you finish?", title: "Task title", notes: "Notes", date: "Due date (UTC)",
   notice: {
+    saved: "Your change was saved.",
     note: "Added to task notes.",
     step: "Step checked off. The task is still open.",
     question: "Question posted to the discussion.", call: "Call proposed in the discussion. No meeting booked.",
@@ -86,7 +86,6 @@ const es: typeof en = {
   unavailable: "No pudimos verificar tus tareas. Recarga para comprobar tu acceso.",
   stale: "La tarea ha cambiado. Revisa la última versión antes de continuar.",
   interrupted: "No pudimos cargar la última versión de esta tarea.",
-  saved: "Se guardó tu cambio.",
   invalid: "Revisa los campos y vuelve a intentarlo.",
   unknown: "No pudimos confirmar el cambio. Revisa la tarea antes de volver a intentarlo.",
   open: "Abierta", progress: "En curso", due: "Vence", late: "Vencida", returns: "Vuelve",
@@ -130,6 +129,7 @@ const es: typeof en = {
   message: "Tu respuesta", placeholder: "Escribe tu respuesta…",
   result: "¿Qué has terminado?", title: "Título de la tarea", notes: "Notas", date: "Fecha límite (UTC)",
   notice: {
+    saved: "Se guardó tu cambio.",
     note: "Nota añadida a la tarea.",
     step: "Paso marcado. La tarea sigue abierta.",
     question: "Pregunta publicada en la conversación.", call: "Llamada propuesta. No se reservó ninguna reunión.",
