@@ -20,8 +20,8 @@ type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
 
 // Default focus scrolling can leave a button behind the fixed mobile navigation.
-function focusRecovery(target: HTMLElement | null) {
-  if (!target || document.activeElement !== document.body) return;
+function focusRecovery(target: HTMLElement | null, from?: HTMLElement | null) {
+  if (!target || (document.activeElement !== document.body && document.activeElement !== from)) return;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
 }
@@ -53,6 +53,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const returnOffer = useRef<string | undefined>(undefined);
   const retryButton = useRef<HTMLButtonElement>(null);
   const recoveringBatchId = useRef<string | undefined>(undefined);
@@ -84,7 +85,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const q = term.trim().toLowerCase();
   const results = useMemo(() => index.find(q), [index, q]);
   const watchedRole = focus.kind === "role" ? data.roles.find(role => role.id === focus.id) : undefined;
-  const watchedEvent = focus.kind === "person" ? data.inbox.items.find(item => personId(item, data) === focus.id)?.id : undefined;
+  const watchedEvent = focus.kind === "person" ? snapshot.inbox.items.find(item => personId(item, snapshot) === focus.id)?.id : undefined;
   const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
     focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
     || (focus.kind === "home" && item.status === "pending")));
@@ -109,7 +110,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     try {
       const query = new URLSearchParams();
       const recovery = !part ? recovering.current : undefined;
-      if (recovery) query.set("watch", recovery.offerId);
+      // History may be hidden during retry. Keep checking the last visible
+      // conversation before re-enabling its draft for this member ID.
+      const watch = recovery?.offerId ?? (next.peerId && (!part || part === "inbox")
+        ? lastPage.current.inbox.items.find(item => personId(item, initial) === next.peerId)?.id : undefined);
+      if (watch) query.set("watch", watch);
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
       if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
@@ -178,7 +183,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
     }
-  }, [api, me, initial.workspace.id, initial.accessRevision, leaveConversation]);
+  }, [api, me, initial, leaveConversation]);
 
   useEffect(() => {
     if (mapOnly) void refresh(start);
@@ -197,7 +202,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     const id = returnOffer.current;
     if (!id || loadingInbox) return;
     returnOffer.current = undefined;
-    focusRecovery(panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(id)}"]`) ?? panel.current);
+    const target = panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(id)}"]`);
+    focusRecovery(target ?? panel.current, backButton.current);
   }, [focus, loadingInbox]);
   useEffect(() => {
     if (!notice || notice.error) return;
@@ -530,7 +536,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
             fallback={() => { setFlat(true); setNotice({ text: "3D is unavailable here. You can keep working in List." }); }} />}
       </div>
       <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
-        {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+        {focus.kind !== "home" && <button ref={backButton} className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
         {loadingInbox && ["home", "inbox", "person"].includes(focus.kind) && (reading
           ? <small role="status">Checking messages and handoffs…</small>
           : <button disabled={busy} onClick={() => refresh(pages, "inbox")}><RefreshCw size={16} />Retry messages and handoffs</button>)}

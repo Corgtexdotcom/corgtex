@@ -154,7 +154,7 @@ function Conversation(props: Props) {
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (taskId !== null && !action) return;
+    if (props.loadingInbox || (taskId !== null && !action)) return;
     const text = { recipientId: peer, body: draft.trim() };
     const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
       action ? "Handoff offered. You own it until accepted." : "Message sent");
@@ -177,7 +177,7 @@ function Conversation(props: Props) {
       <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000}
         placeholder={taskId !== null ? "Add a handoff note…" : "Write a private message…"} required={taskId === null} />
       <div className={s.row}>
-        <button className={s.primary} disabled={busy || (taskId !== null ? !action : !draft.trim())}>
+        <button className={s.primary} disabled={busy || props.loadingInbox || (taskId !== null ? !action : !draft.trim())}>
           <Send size={15} />{taskId !== null ? "Offer task" : "Send"}
         </button>
         {taskId !== null ? <button type="button" onClick={() => setTaskId(null)}>Cancel</button> :

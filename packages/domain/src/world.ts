@@ -32,6 +32,13 @@ function accessRevision(workspaceId: string, access: Awaited<ReturnType<typeof r
   return createHash("sha256").update(JSON.stringify([workspaceId, access])).digest("hex");
 }
 
+// A peer can rejoin with the same ID while the original private thread expires.
+// The event must still be live even if it's outside the requested page.
+async function requireConversation(workspaceId: string, access: Awaited<ReturnType<typeof requireWorldAccess>>, watch: string) {
+  invariant(access.access.members !== "none" && !(await readInboxSignal(workspaceId, access.memberId, watch)).watchExpired,
+    404, "NOT_FOUND", "Conversation unavailable.");
+}
+
 // The server is the only source of visible IDs. A URL may select a page or
 // narrow a thread, but cannot add a member, role or circle to this projection.
 export async function readWorld(actor: AppActor, workspaceId: string, options: unknown = {}) {
@@ -51,12 +58,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(isDeepStrictEqual(permissions, access) && access.memberId === directory.viewer.id, 409, "SOURCE_CHANGED", "Membership changed.");
-  // A peer can rejoin with the same ID while the original private thread expires.
-  // A recovery read must still refer to a live event, even outside this inbox page.
-  if (watch) {
-    invariant(access.access.members !== "none" && !(await readInboxSignal(workspaceId, access.memberId, watch)).watchExpired,
-      404, "NOT_FOUND", "Conversation unavailable.");
-  }
+  if (watch) await requireConversation(workspaceId, access, watch);
   const inbox = {
     items: (messages?.items ?? []).filter(m => members.has(m.senderId) && members.has(m.recipientId)),
     nextBefore: messages?.nextBefore ?? null,
@@ -95,7 +97,7 @@ const updateQuery = query.extend({
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch } = parsed.data;
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   async function update(): Promise<Partial<WorldSnapshot>> {
@@ -128,6 +130,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
   }
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");
+  if (part === "inbox" && watch) await requireConversation(workspaceId, access, watch);
   return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes, owners };
 }
 
