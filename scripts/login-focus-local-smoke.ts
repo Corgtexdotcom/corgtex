@@ -160,7 +160,11 @@ async function exercise(browser: Browser, origin: string, screen: typeof screens
     }, { id: second.id, before });
     assert.equal(await page.locator("button[data-queue]").getAttribute("aria-expanded"), "true");
     await capture("returned-reminder");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-focus-task="' + second.id + '"] [data-dismiss-reminder]').click();
+    await page.locator("[data-focus-notice=NORMAL]").waitFor();
     stage = label + " restore from backlog";
+    await page.locator("button[data-queue]").click();
     await page.locator('[data-pick="' + first.id + '"][data-placement=BACKLOG]').click();
     await move("NORMAL");
     stage = label + " Actions and Focus";
