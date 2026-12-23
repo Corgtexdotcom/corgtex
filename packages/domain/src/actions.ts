@@ -516,6 +516,7 @@ async function readAction(actor: AppActor, params: {
   workspaceId: string;
   actionId: string;
   includeArchived?: boolean;
+  includeTaskProposal?: boolean;
 }) {
   const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
   const action = await prisma.action.findFirst({
@@ -560,12 +561,19 @@ async function readAction(actor: AppActor, params: {
     actor, workspaceId: params.workspaceId, kind: "Proposal", records: action.proposal ? [action.proposal] : [],
   }));
   release.add(proposals.roots);
-  const visibleProposalIds = new Set(proposals.records.map(row => row.id));
+  const [proposal] = proposals.records;
+  // Only the authorized task detail needs the current published revision.
+  // Never copy decision text or a private draft onto a task.
+  const taskProposal = proposal && proposal.workspaceId === params.workspaceId && !proposal.archivedAt &&
+    !proposal.isPrivate && proposal.status !== "DRAFT" ? {
+      id: proposal.id, title: proposal.title, version: proposal.version,
+      state: proposal.status === "OPEN" ? proposal.status : proposal.resolutionOutcome ?? proposal.status,
+    } : null;
   return release.finish({
     ...(await redactActionJoins([action], release))[0],
-    proposalId: action.proposal && visibleProposalIds.has(action.proposal.id) ? action.proposalId : null,
-    proposal: action.proposal && visibleProposalIds.has(action.proposal.id)
-      ? { id: action.proposal.id, title: action.proposal.title } : null,
+    proposalId: proposal?.id ?? null,
+    proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
+    ...(params.includeTaskProposal && { taskProposal }),
   });
 }
 

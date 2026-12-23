@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
+import { TaskProposal } from "@/components/TaskProposal";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
@@ -295,6 +296,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             active={hold !== "REMIND" && hold !== "BACKLOG"} onMove={move}/>
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
+        {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
         <TaskNotes detail={current.detail} t={t}/>
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}

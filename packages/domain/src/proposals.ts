@@ -475,7 +475,11 @@ async function readableProposalRelations<T extends {
     return result;
   }
   const tensions = await relations("Tension", window.tensions.filter(row => row.proposalId === proposal.id), row => ({id: row.id, title: row.title, status: row.status}));
-  const actions = await relations("Action", window.actions.filter(row => row.proposalId === proposal.id), row => ({id: row.id, title: row.title, status: row.status}));
+  const actions = await relations("Action", window.actions.filter(row => row.proposalId === proposal.id), row => ({
+    id: row.id, title: row.title, status: row.status,
+    outstanding: !row.archivedAt && !row.duplicateOfActionId && !row.isPrivate &&
+      (row.status === "OPEN" || row.status === "IN_PROGRESS"),
+  }));
   const requests = await relations("AdviceRequest", window.requests.filter(row => row.process.proposalId === proposal.id), row => ({status: row.status}));
   const relationWindow = {scope: "WINDOW" as const, actionsComplete: window.actions.length < 200,
     tensionsComplete: window.tensions.length < 200, adviceRequestsComplete: window.requests.length < 200,

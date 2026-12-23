@@ -1,3 +1,4 @@
+import type { WorldTask } from "@corgtex/domain";
 import { queueEndpoint } from "./focus-order";
 
 export type FocusDetail = {
@@ -5,6 +6,7 @@ export type FocusDetail = {
   version: number;
   updatedAt: string;
   body: string | null;
+  proposal?: WorldTask["proposal"];
   canEdit: boolean;
   canDiscuss: boolean;
   canSuggest: boolean;

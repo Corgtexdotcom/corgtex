@@ -183,15 +183,15 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
   const viewer = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
-  async function active() {
-    const record = await getAction(actor, { workspaceId, actionId });
+  async function active(includeTaskProposal = false) {
+    const record = await getAction(actor, { workspaceId, actionId, includeTaskProposal });
     invariant(!record.isPrivate && !record.archivedAt && !record.duplicateOfActionId &&
       (record.status === "OPEN" || record.status === "IN_PROGRESS"), 404, "NOT_FOUND", "Task unavailable.");
     return record;
   }
   const before = await active();
   const items = await listActionChecklistItems(actor, { workspaceId, actionId });
-  const current = await active();
+  const current = await active(viewer.canReadProposals);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(current.version === before.version && current.updatedAt.getTime() === before.updatedAt.getTime() &&
     isDeepStrictEqual(viewer, access),
@@ -200,6 +200,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   return {
     memberId: viewer.memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer),
     id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
+    proposal: current.taskProposal ?? null,
     body: current.bodyMd, total: items.length, done: items.filter(i => i.completedAt).length,
     next: pending ? { id: pending.id, title: pending.title } : null,
     stepsEnabled: process.env.CORGTEX_MEMBER_HOME === "1" && current.assigneeMemberId === viewer.memberId,

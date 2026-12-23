@@ -1,4 +1,5 @@
 import type { WorldTask } from "@corgtex/domain";
+import { TaskProposal } from "../TaskProposal";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
 import { agentStatus, count, dueFirst, entryKey, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
@@ -240,6 +241,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   return <>
     <small className={s.eyebrow}>{task.status === "OPEN" ? "Open task" : "In progress"}</small>
     <h2>{task.title}</h2>
+    {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}
     {!!current?.total && <div className={s.block}>

@@ -93,6 +93,9 @@ describe("proposal server actions", () => {
     ["decideProposalApprovalAction", recordApprovalDecision],
     ["createProposalObjectionAction", createObjection],
     ["resolveProposalAction", resolveProposal],
+    ["submitProposalAction", submitProposal],
+    ["returnProposalToDraftAction", returnProposalToDraft],
+    ["reopenProposalAction", reopenProposal],
   ] as const)("requires the rendered proposal revision for %s", async (name, writer) => {
     const action = (await import("./actions"))[name];
     const form = editForm();
@@ -106,6 +109,18 @@ describe("proposal server actions", () => {
     form.set("expectedProposalUpdatedAt", expectedProposalUpdatedAt);
     await action(form);
     expect(writer).toHaveBeenCalledWith(actor, expect.objectContaining({ expectedProposalUpdatedAt }));
+  });
+
+  it("separates an unverifiable review from a changed one and clears the notice after a successful retry", async () => {
+    const { reopenProposalAction } = await import("./actions");
+    const form = editForm();
+    form.set("expectedProposalUpdatedAt", "2026-12-01T00:00:00.123Z");
+    reopenProposal.mockRejectedValueOnce(new MockAppError(409, "UNKNOWN_LINEAGE", "Details withheld"));
+    await expect(reopenProposalAction(form)).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirect).toHaveBeenLastCalledWith("/workspaces/workspace-1/proposals/proposal-1?reviewUnavailable=1");
+    form.set("reviewRetry", "1");
+    await expect(reopenProposalAction(form)).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirect).toHaveBeenLastCalledWith("/workspaces/workspace-1/proposals/proposal-1");
   });
 
   it("reports a changed review without failing the server action", async () => {

@@ -6,8 +6,8 @@ import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
 import { captureReadableDigestInputs } from "./digest-lineage";
 import { invariant } from "./errors";
-import { resolveSingleModuleAccess } from "./module-access";
-import { getModuleByKey } from "./modules";
+import { gatherModuleAccessContext } from "./module-access";
+import { getModuleManifests, resolveAllModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
 import { lineageContentFingerprint, readableArtifactIds } from "./source-lineage";
 import { readableWorkItemPage, readWorkItemListSnapshot } from "./work-item-readable-page";
@@ -38,11 +38,11 @@ export async function requireFocusMember(actor: AppActor, workspaceId: string, d
     403, "FORBIDDEN", "Active human membership required.");
   // Navigation 'read' is the default for all roles. The shared action and
   // discussion writers enforce their own mutation policies independently.
-  const actions = getModuleByKey("actions");
-  invariant(actions && await resolveSingleModuleAccess({
-    workspaceId, memberId: member.id, role: member.role, module: actions, db,
-  }) !== "none", 403, "FORBIDDEN", "Work is unavailable.");
-  return { id: member.id, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo" };
+  const context = await gatherModuleAccessContext({ workspaceId, memberId: member.id, role: member.role, db });
+  const access = resolveAllModuleAccess(context, getModuleManifests());
+  invariant((access.actions ?? "none") !== "none", 403, "FORBIDDEN", "Work is unavailable.");
+  return { id: member.id, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo",
+    canReadProposals: (access.proposals ?? "none") !== "none" };
 }
 
 function assignedWork(workspaceId: string, memberId: string): Prisma.ActionWhereInput {
