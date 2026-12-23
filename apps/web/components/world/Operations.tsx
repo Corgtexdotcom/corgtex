@@ -288,6 +288,7 @@ function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link 
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<number>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
   const page = receiptPage && batch.receipts?.page === receiptPage ? batch.receipts : undefined;
   async function change(number?: number) {
     if (!changeReceipts || loading || busy) return;
@@ -296,10 +297,11 @@ function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link 
     const ok = await changeReceipts(number);
     setLoading(false);
     setFailed(ok ? undefined : number);
-    if (ok && number) requestAnimationFrame(() => {
+    if (number) requestAnimationFrame(() => {
       if (document.activeElement !== trigger && document.activeElement !== document.body) return;
-      heading.current?.focus({ preventScroll: true });
-      heading.current?.scrollIntoView({ block: "center", behavior: "instant" });
+      const target = ok ? heading.current : retry.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center", behavior: "instant" });
     });
   }
   return <div className={s.receipts}>
@@ -309,7 +311,7 @@ function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link 
     {loading && <small role="status">Checking receipts…</small>}
     {failed && <div className={s.warning}>
       <span role="alert">Couldn’t load receipts for page {failed}.</span>
-      <button aria-disabled={loading || busy} onClick={() => change(failed)}>Retry receipts</button>
+      <button ref={retry} aria-disabled={loading || busy} onClick={() => change(failed)}>Retry receipts</button>
     </div>}
     {page && <>
       <h3 ref={heading} tabIndex={-1}>Partial receipts · Page {page.page}</h3>

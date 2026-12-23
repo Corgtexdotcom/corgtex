@@ -111,6 +111,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     request.current = control;
     setReading(true);
     if (!part) setDirectoryReady(false);
+    // A background response may arrive after Hide or a move to another
+    // delivery. Only a deliberate receipt selection can open that list.
+    const commitPages = () => setPages(current => current.receipts === next.receipts
+      ? next : { ...next, receipts: current.receipts });
     try {
       const query = new URLSearchParams();
       const recovery = !part ? recovering.current : undefined;
@@ -178,12 +182,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           // Remove superseded rows immediately, even if restoring the current
           // directory fails. Keep the conversation mounted and its draft intact.
           setData(previous => ({ ...previous, ...patch, actions: previous.actions.filter(a => !changed.has(a.id)) }));
-          setPages(next);
+          commitPages();
           return refresh(next);
         }
       }
       setData(previous => ({ ...previous, ...patch }));
-      setPages(next);
+      commitPages();
       return true;
     } catch {
       if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, failedPart: part, text: "Couldn’t refresh. Your view may be out of date." });
@@ -361,6 +365,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       target.scrollTop = 0;
       target.scrollIntoView({ block: "nearest" });
     }
+  }
+  async function changeReceipts(page?: number) {
+    const receipts = page ? { batchId: focus.id, page } : undefined;
+    if (receipts && (!await refresh({ ...pages, receipts }, "operations") || selectedBatch.current !== focus.id)) return false;
+    setPages(current => ({ ...current, receipts }));
+    return true;
   }
   function back() {
     if (q) setTerm("");
@@ -572,11 +582,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
             receiptPage={pages.receipts?.batchId === focus.id ? pages.receipts.page : undefined}
-            changeReceipts={async page => {
-              if (page) return refresh({ ...pages, receipts: { batchId: focus.id, page } }, "operations");
-              setPages({ ...pages, receipts: undefined });
-              return true;
-            }}
+            changeReceipts={changeReceipts}
             offer={offer} returnOffer={returnOffer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}
             chooseColleague={open => {
               setOffer(open ? focus.id : undefined);
