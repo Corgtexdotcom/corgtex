@@ -93,13 +93,15 @@ function Start({ data, index, go, base, focusEnabled }: Props) {
   </>;
 }
 
-function Message({ item, data, send, busy, go, base }: Props & { item: Item }) {
+function Message({ item, data, index, send, busy, go, base }: Props & { item: Item }) {
   const sent = item.senderId === data.viewer.id;
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
+  const task = item.actionId && data.actions.find(a => a.id === item.actionId && a.updatedAt === item.actionUpdatedAt);
+  const owner = task && task.assigneeId && index.people.get(task.assigneeId);
   const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
   const answer = (kind: string) => send({ kind, offerId: item.id },
     kind === "ACCEPT" ? "Task transferred to you" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
-  return <div className={sent ? s.outgoing : s.bubble}>
+  return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}>
     <small>{sent ? "You" : data.people.find(p => p.id === item.senderId)?.name} · <time dateTime={item.createdAt}>
       {new Date(item.createdAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" })} UTC</time></small>
     {result && <strong>{result}{item.status && " · " + item.status}</strong>}
@@ -108,9 +110,10 @@ function Message({ item, data, send, busy, go, base }: Props & { item: Item }) {
       <strong className={s.finished}><Check size={15} aria-hidden /> Task completed</strong>
       {base && <a href={base + "/actions/" + encodeURIComponent(item.actionId) + "#completion"}
         aria-label={`View outcome for ${item.actionTitle}`}>View outcome <ArrowUpRight size={14} aria-hidden /></a>}
-    </> : item.actionId && data.actions.some(a => a.id === item.actionId)
-      ? <button className={s.link} onClick={() => go("task", item.actionId!)}>{item.actionTitle}<ChevronRight size={14} /></button>
+    </> : task
+      ? <button className={s.link} onClick={() => go("task", task.id)}>{item.actionTitle}<ChevronRight size={14} /></button>
       : item.actionTitle && <span>{item.actionTitle}</span>}
+    {owner && item.status !== "pending" && <small>{task.assigneeId === data.viewer.id ? "Assigned to you" : "Assigned to " + owner}</small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.status === "pending" && (sent ?
       <button disabled={busy} onClick={() => answer("WITHDRAW")}>Withdraw offer</button> :

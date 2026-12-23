@@ -7,7 +7,7 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, sceneAt,
+  changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireOffer, sceneAt,
   type Data, type Focus, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -17,7 +17,7 @@ type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part };
+type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
@@ -40,6 +40,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
+  const retryHandoff = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
   const selectedBatch = useRef(initial.selectedBatch?.id);
@@ -137,6 +138,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     else lastOperations.current = fullRead.current = Date.now();
     return () => request.current?.abort();
   }, [mapOnly, refresh, start]);
+  useEffect(() => {
+    if (notice?.handoff && document.activeElement === document.body) retryHandoff.current?.focus();
+  }, [notice?.handoff]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -266,6 +270,21 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     if (q) setTerm("");
     else if (path.length > 1) navigate(path.slice(0, -1));
   }
+  function recoverHandoff(offerId: string, text: string, assignmentChanged: boolean) {
+    setData(previous => retireOffer(previous, offerId, assignmentChanged));
+    // The next visibility check needs the directory as well as the inbox.
+    fullRead.current = 0;
+    setNotice({ handoff: offerId, error: true, stale: true, text });
+  }
+  async function refreshHandoff() {
+    const offerId = notice?.handoff;
+    if (!offerId || reading || busy || !await refresh(pages)) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const target = panel.current?.querySelector<HTMLElement>(`[data-handoff="${CSS.escape(offerId)}"] :is(button,a)`);
+      (target ?? panel.current)?.focus();
+    });
+  }
   const send: PanelProps["send"] = async (command, success) => {
     if (sending.current) return null;
     sending.current = true;
@@ -280,11 +299,22 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
       });
       const result = await response.json();
+      const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
+        if (offerId && needsRefresh && !refreshed) {
+          if (response.status === 403 || response.status === 404 || result.error?.code === "OFFER_STALE") {
+            setDenied(true);
+            return null;
+          }
+          if (["OFFER_CLOSED", "VERSION_CONFLICT"].includes(result.error?.code)) {
+            recoverHandoff(offerId, "This offer is no longer available. Your response wasn’t saved.", true);
+            return null;
+          }
+        }
         // A denied reply can mean lost access. Never keep a private draft on an unverified screen.
         if (changed && !refreshed) {
           setDenied(true);
@@ -301,6 +331,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
+      if (!refreshed && offerId) {
+        recoverHandoff(offerId, success + ".", kind === "ACCEPT");
+        return result;
+      }
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
@@ -369,6 +403,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       </div>
       <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+        {notice?.handoff && <div className={s.warning}>
+          <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
+          <button ref={retryHandoff} aria-disabled={reading || busy} onClick={refreshHandoff}>
+            <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh handoff"}
+          </button>
+        </div>}
         {opening ? <div className={s.stack}>
           <h2>{place.name}</h2>
           {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
@@ -395,7 +435,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </>}
       </aside>
     </div>
-    {notice && <div className={s.toast} role={notice.error ? "alert" : "status"}>
+    {notice && !notice.handoff && <div className={s.toast} role={notice.error ? "alert" : "status"}>
       {notice.text}<button aria-label="Dismiss" onClick={() => setNotice(undefined)}><X size={16} /></button>
     </div>}
   </div>;

@@ -44,6 +44,18 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[]) {
   return changed;
 }
 
+// A decision receipt settles the invitation, but it isn't a fresh assignment.
+// Keep other offers intact and don't guess who owns a task that may have moved.
+export function retireOffer(data: Data, offerId: string, assignmentChanged: boolean): Data {
+  const offer = data.inbox.items.find(item => item.id === offerId && item.status === "pending");
+  if (!offer) return data;
+  return {
+    ...data,
+    inbox: { ...data.inbox, items: data.inbox.items.filter(item => item.id !== offerId) },
+    actions: assignmentChanged ? data.actions.filter(action => action.id !== offer.actionId) : data.actions,
+  };
+}
+
 export type Focus = { kind: string; id: string; stage?: number };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {

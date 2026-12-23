@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, roleStages, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -252,6 +252,25 @@ describe("handoff revalidation", () => {
   const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionUpdatedAt: "v1" } as const;
   const reply = { ...open, id: "reply" };
   const hidden = { id: open.id, actionId: null, actionStatus: null, actionUpdatedAt: null };
+
+  it("retires only the resolved offer and drops an uncertain assignment until the directory returns", () => {
+    const data = organization();
+    const pending = {
+      ...open, actionId: "a0", actionTitle: "Task 0", senderId: "0", recipientId: "1",
+      kind: "OFFER", status: "pending", createdAt: "v1", body: "First", offerId: null,
+    } as const;
+    const other = { ...pending, id: "second", actionId: "a1", actionTitle: "Task 1" };
+    data.inbox.items = [pending, other];
+    const closed = retireOffer(data, pending.id, true);
+    expect(closed.inbox.items).toEqual([other]);
+    expect(closed.actions).toEqual(data.actions.slice(1));
+    expect(makeIndex(closed).mine).toHaveLength(0);
+    expect(retireOffer(closed, pending.id, true)).toBe(closed);
+    const withdrawn = retireOffer(data, pending.id, false);
+    expect(withdrawn.inbox.items).toEqual([other]);
+    expect(withdrawn.actions).toBe(data.actions);
+    expect(data.inbox.items).toHaveLength(2);
+  });
 
   it("distinguishes task changes from paging and message order", () => {
     expect(changedHandoffs([open, reply], [reply, open])).toEqual(new Set());
