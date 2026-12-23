@@ -343,6 +343,19 @@ describe("handoff revalidation", () => {
     expect(conversationItems(data, "1", first.id).selected).toBeUndefined();
   });
 
+  it("distinguishes identical titles, including two empty notes sent in the same minute", () => {
+    const data = organization();
+    const pickup = { ...open, kind: "OFFER", senderId: "1", recipientId: "0", actionTitle: "Pickup",
+      status: "pending", createdAt: "2026-12-23T21:15:00Z", offerId: null } as const;
+    data.inbox.items = ["East gate", "West gate", "", ""].map((body, i) => ({
+      ...pickup, body, id: "offer" + i, actionId: "task" + i,
+    }));
+    const details = incomingHandoffs(data, makeIndex(data).people).map(e => e.detail);
+    expect(details[0]).toContain("East gate");
+    expect(details[1]).toContain("West gate");
+    expect(new Set(details).size).toBe(4);
+  });
+
   it("rechecks a vanished pin only on the same latest inbox page", () => {
     const pin = { ...open, status: "pending" } as const;
     expect(changedHandoffs([pin], [], true)).toEqual(new Set(["report"]));

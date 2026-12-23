@@ -32,15 +32,18 @@ export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]
   </button>;
 }
 
-export function Rows({ entries, go, focus, empty, size = 12 }: {
-  entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number;
+export function Rows({ entries, go, focus, empty, size = 12, revealOffer }: {
+  entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number; revealOffer?: string;
 }) {
   const [limit, setLimit] = useState(size);
   if (!entries.length) return empty ?? null;
+  // Reveal the page containing the returning selection before restoring focus.
+  const target = revealOffer ? entries.findIndex(e => e.kind === "handoff" && e.id === revealOffer) : -1;
+  const visible = Math.max(limit, Math.ceil((target + 1) / size) * size);
   return <div className={s.rows}>
-    {entries.slice(0, limit).map(e => <Line key={entryKey(e)} entry={e} go={go}
+    {entries.slice(0, visible).map(e => <Line key={entryKey(e)} entry={e} go={go}
       active={focus && matches(focus, e)} />)}
-    {entries.length > limit && <button className={s.link} onClick={() => setLimit(n => n + size)}>Show more</button>}
+    {entries.length > visible && <button className={s.link} onClick={() => setLimit(visible + size)}>Show more</button>}
   </div>;
 }
 

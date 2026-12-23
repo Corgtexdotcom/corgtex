@@ -14,6 +14,7 @@ type Props = PanelProps & {
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
   chooseColleague: (open: boolean) => void;
   loadingInbox: boolean;
+  returnOffer?: string;
   directoryStatus: "ready" | "checking" | "failed";
   invalidateTask: (reason: "access" | "task") => void;
 };
@@ -51,7 +52,7 @@ function RoleHolders({ entries, go }: { entries: Entry[]; go: PanelProps["go"] }
   </>;
 }
 
-function Start({ data, index, go, base, focusEnabled }: Props) {
+function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
   const questions = index.directory.filter(e => e.question);
   const holds = index.batches.filter(e => e.question);
   const attention = [
@@ -64,7 +65,7 @@ function Start({ data, index, go, base, focusEnabled }: Props) {
     <div className={s.stack}>
       <small className={s.eyebrow}>Your workspace</small>
       <h2>{attention.length ? "Needs your attention" : "Your work"}</h2>
-      {attention.length > 0 && <Rows entries={attention} go={go} size={4} />}
+      {attention.length > 0 && <Rows entries={attention} go={go} size={4} revealOffer={returnOffer} />}
     </div>
     <InTransit index={index} go={go} />
     <div className={s.divider}>
@@ -450,7 +451,8 @@ export function Inspector(props: Props) {
         if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || "Handoff").slice(0, 85) });
       }
       return <><h2>Messages</h2>
-        {offers.length > 0 && <><h3>Handoffs for you</h3><Rows entries={offers} go={go} size={4} /><h3>Conversations</h3></>}
+        {offers.length > 0 && <><h3>Handoffs for you</h3>
+          <Rows entries={offers} go={go} size={4} revealOffer={props.returnOffer} /><h3>Conversations</h3></>}
         {!props.loadingInbox && <><Rows entries={[...latest.values()]} go={go} empty={<p>No conversations yet.</p>} />
           <History {...props} /></>}
         <div className={s.divider}><h3>New conversation</h3>

@@ -54,7 +54,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
-  const returnOffer = useRef<string | undefined>(undefined);
+  const [returnOffer, setReturnOffer] = useState<string>();
   const retryButton = useRef<HTMLButtonElement>(null);
   const recoveringBatchId = useRef<string | undefined>(undefined);
   const recovering = useRef<{ offerId: string; peerId: string } | undefined>(undefined);
@@ -93,6 +93,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
 
   const leaveConversation = useCallback((peerId: string) => {
     recovering.current = undefined;
+    setReturnOffer(undefined);
     setLoadingInbox(false);
     setData(previous => forgetConversation(previous, peerId));
     setPath([home]);
@@ -199,12 +200,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     recoveringBatchId.current = pendingBatch?.id;
   }, [notice?.handoff, pendingBatch, focus.id]);
   useEffect(() => {
-    const id = returnOffer.current;
-    if (!id || loadingInbox) return;
-    returnOffer.current = undefined;
-    const target = panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(id)}"]`);
+    if (!returnOffer || loadingInbox) return;
+    const target = panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(returnOffer)}"]`);
     focusRecovery(target ?? panel.current, backButton.current);
-  }, [focus, loadingInbox]);
+  }, [returnOffer, loadingInbox]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -287,6 +286,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   function openInboxPage(next: Pages) {
     // Back and Refresh must target the requested conversation even if the
     // previous read is still running or this one fails.
+    if (next.before) setReturnOffer(undefined);
     setPages(next);
     setLoadingInbox(true);
     void refresh(next, "inbox");
@@ -294,8 +294,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
-    returnOffer.current = nextPath.length < path.length && (next.kind === "home" || next.kind === "inbox")
-      ? focus.handoffId : undefined;
+    setReturnOffer(nextPath.length < path.length && (next.kind === "home" || next.kind === "inbox")
+      ? focus.handoffId : undefined);
     if (next.kind !== "person" || next.id !== recovering.current?.peerId) recovering.current = undefined;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
     selectedStage.current = next.kind === "stage" ? next : undefined;
@@ -562,7 +562,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
-            offer={offer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}
+            offer={offer} returnOffer={returnOffer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}
             chooseColleague={open => {
               setOffer(open ? focus.id : undefined);
               if (open && (!directoryReady || Date.now() - fullRead.current > 20000)) void refresh(pages);

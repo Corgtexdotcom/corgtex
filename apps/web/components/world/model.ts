@@ -63,9 +63,25 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[], sameLat
 }
 
 export function incomingHandoffs(data: Data, people: Map<string, string>): Entry[] {
-  return data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id).map(m => ({
-    kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail: people.get(m.senderId) + " offered a handoff",
-  }));
+  const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
+  const label = (m: Message) => JSON.stringify([people.get(m.senderId), m.actionTitle ?? "Handoff"]);
+  const counts = new Map<string, number>();
+  for (const item of offers) {
+    const key = label(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return offers.map((m, i) => {
+    let detail = people.get(m.senderId) + " offered a handoff";
+    if ((counts.get(label(m)) ?? 0) > 1) {
+      const note = m.body.trim();
+      const preview = note.length > 80 ? note.slice(0, 80) + "…" : note;
+      const sent = new Date(m.createdAt).toLocaleString("en", {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC",
+      });
+      detail = [people.get(m.senderId), "Offer " + (i + 1), sent + " UTC", preview].filter(Boolean).join(" · ");
+    }
+    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail };
+  });
 }
 
 // Prefer the decision when the original offer has fallen outside recent history.
