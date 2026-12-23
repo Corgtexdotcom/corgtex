@@ -19,9 +19,9 @@ type BatchProps = RouteProps & { batch: Batch };
 const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const status = { incoming: "Inbound", active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
 const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";
-function statusLabel(flow: Flow, batch: Batch) {
+function statusLabel(flow: Flow, batch: Pick<Batch, "status" | "delivery">) {
   if (batch.status === "shipped" && flow.finish === "complete") return "Completed";
-  if (inTransit(batch)) return batch.status === "incoming" ? "Inbound · On the way" : "Outbound · On the way";
+  if (batch.delivery && !batch.delivery.arrivedAt) return batch.status === "incoming" ? "Inbound · On the way" : "Outbound · On the way";
   if (batch.delivery?.direction === "outbound" && batch.delivery.arrivedAt) return "Delivered";
   return status[batch.status];
 }
@@ -284,11 +284,61 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
   </form>;
 }
 
-function ReceiptLinks({ batch, flow, base, flowPage = 1 }: BatchProps) {
+function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link }: BatchProps & { link: (id: string) => string }) {
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState<number>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const page = receiptPage && batch.receipts?.page === receiptPage ? batch.receipts : undefined;
+  async function change(number?: number) {
+    if (!changeReceipts || loading || busy) return;
+    const trigger = document.activeElement;
+    setLoading(true);
+    const ok = await changeReceipts(number);
+    setLoading(false);
+    setFailed(ok ? undefined : number);
+    if (number) requestAnimationFrame(() => {
+      if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+      const target = ok ? heading.current : retry.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+  }
+  return <div className={s.receipts}>
+    <button aria-expanded={!!page} aria-disabled={loading || busy} onClick={() => change(page ? undefined : 1)}>
+      {page ? "Hide partial receipts" : "View partial receipts"}
+    </button>
+    {loading && <small role="status">Checking receipts…</small>}
+    {failed && <div className={s.warning}>
+      <span role="alert">Couldn’t load receipts for page {failed}.</span>
+      <button ref={retry} aria-disabled={loading || busy} onClick={() => change(failed)}>Retry receipts</button>
+    </div>}
+    {page && <>
+      <h3 ref={heading} tabIndex={-1}>Partial receipts · Page {page.page}</h3>
+      {page.items.map(item => <a key={item.id} href={link(item.id)}>
+        <span className={s.grow}>{item.label}
+          <small><time dateTime={item.at}>{when.format(new Date(item.at))}</time> · {count(item.received)} {flow.unit} received</small>
+          <strong data-loss={!!item.scrap || undefined}>{statusLabel(flow, item)}{item.scrap > 0 && ` · ${count(item.scrap)} lost`}</strong>
+        </span>
+        <ChevronRight size={16} />
+      </a>)}
+      <div className={s.row}>
+        {page.page > 1 && <button aria-disabled={loading || busy} onClick={() => change(page.page - 1)}>Previous receipts</button>}
+        {page.more && <button aria-disabled={loading || busy} onClick={() => change(page.page + 1)}>Next receipts</button>}
+      </div>
+    </>}
+  </div>;
+}
+
+function ReceiptLinks(props: BatchProps) {
+  const { batch, flow, base, flowPage = 1 } = props;
   const link = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
   if (batch.sourceBatchId && base) return <a href={link(batch.sourceBatchId)}>View source delivery</a>;
   const last = batch.latestReceiptBatchId;
-  const stock = last && base && <a href={link(last)}>Open received stock</a>;
+  const stock = last && base && <>
+    <a href={link(last)}>Open received stock</a>
+    {props.changeReceipts && <PartialReceipts {...props} link={link} />}
+  </>;
   if (batch.status === "incoming" || !batch.expectedUnits || batch.expectedUnits <= batch.received) return stock ?? null;
   return <div className={s.block}>
     <small className={s.eyebrow}>Inbound · {batch.supplier}</small>
