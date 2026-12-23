@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
@@ -17,7 +17,7 @@ type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
 type TaskCheck = { id: string; submittedDiscussion?: string };
 type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed"; check?: TaskCheck };
-type Refresh = { id?: string; outcome?: Outcome; checkUpdated?: string; recheck?: TaskCheck };
+type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
 
@@ -59,6 +59,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   const writing = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const queueFocus = useRef<string | undefined>(undefined);
   const current = snapshot?.current;
   const selected = current?.item.id;
   const updated = current?.item.updatedAt;
@@ -70,13 +71,24 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     });
   }
 
-  const refresh = useCallback(async ({ id, outcome, checkUpdated, recheck }: Refresh = {}) => {
+  // A returned reminder moves between sections, replacing its button. Restore
+  // by assignment only if the browser lost focus during that render.
+  useLayoutEffect(() => {
+    const id = queueFocus.current;
+    queueFocus.current = undefined;
+    if (!id || document.activeElement !== document.body) return;
+    const row = viewport.current?.querySelector<HTMLElement>('[data-pick="' + CSS.escape(id) + '"]');
+    const target = row ?? heading.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [snapshot]);
+
+  const refresh = useCallback(async ({ id, outcome, background, checkUpdated, recheck }: Refresh = {}) => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
     const timer = setTimeout(() => controller.abort(), 20_000);
-    const silent = checkUpdated !== undefined;
-    if (!silent) setBusy(true);
+    if (!background) setBusy(true);
     try {
       const queue = await loadQueue(workspaceId, controller.signal);
       if (recheck && !queue.items.some(task => task.id === recheck.id)) throw new Error("removed");
@@ -104,13 +116,17 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
         }
         return retained;
       });
-      setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
-      if (!silent) {
+      if (background) {
+        queueFocus.current = viewport.current?.querySelector<HTMLElement>("[data-pick]:focus")?.dataset.pick;
+        if (!queue.items.length) setPanel("card");
+        if (!id) setNotice(undefined);
+      } else {
         setError(undefined);
         setNotice(outcome);
         setPanel("card");
         if (outcome || id || recheck) focusCard();
       }
+      setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
     } catch (reason) {
       if (reading.current !== controller) return;
       setDrafts({});
@@ -150,7 +166,8 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     const check = () => {
       if (document.hidden || writing.current || reading.current) return;
       if (error?.check) void refresh({ recheck: error.check });
-      else void refresh({ id: selected, checkUpdated: updated });
+      // A pass with only parked tasks has no selected revision to check.
+      else void refresh({ background: true, id: selected, checkUpdated: updated });
     };
     const restore = (e: PageTransitionEvent) => { if (e.persisted) check(); };
     window.addEventListener("focus", check);
@@ -266,7 +283,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     </p>}
     {snapshot && <fieldset className={styles.surface} disabled={busy || error?.code === "unknown"}>
       {panel === "queue" && groups ? <div className={styles.list}>
-        <h1>{t.mine}</h1>
+        <h1 ref={heading} tabIndex={-1}>{t.mine}</h1>
         {(Object.keys(groups) as Array<keyof typeof groups>).map(group => groups[group].length > 0 &&
           <section key={group}>
             <h2>{t.groups[group]} · {groups[group].length}</h2>

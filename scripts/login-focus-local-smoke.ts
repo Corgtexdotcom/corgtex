@@ -143,7 +143,24 @@ async function exercise(browser: Browser, origin: string, screen: typeof screens
     await move("REMIND");
     await move("BACKLOG");
     await page.locator("button[data-queue]").click();
-    await page.locator('[data-pick="' + second.id + '"][data-placement=REMIND]').waitFor();
+    stage = label + " return to an all-parked queue";
+    const reminder = page.locator('[data-pick="' + second.id + '"][data-placement=REMIND]');
+    await reminder.focus();
+    const before = await reminder.innerText();
+    // Advance only this fixture's reminder. The changed row text proves that
+    // the background read and the move between sections have both rendered.
+    await prisma.actionFocus.update({
+      where: { workspaceId_memberId_actionId: { workspaceId, memberId, actionId: second.id } },
+      data: { remindAt: new Date(Date.now() - 1000) },
+    });
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await page.waitForFunction(({ id, before }) => {
+      const row = document.querySelector<HTMLElement>('[data-pick="' + id + '"]');
+      return row && row.innerText !== before && row === document.activeElement;
+    }, { id: second.id, before });
+    assert.equal(await page.locator("button[data-queue]").getAttribute("aria-expanded"), "true");
+    await capture("returned-reminder");
+    stage = label + " restore from backlog";
     await page.locator('[data-pick="' + first.id + '"][data-placement=BACKLOG]').click();
     await move("NORMAL");
     stage = label + " Actions and Focus";
