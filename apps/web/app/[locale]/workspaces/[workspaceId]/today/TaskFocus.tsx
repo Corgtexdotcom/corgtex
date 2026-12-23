@@ -15,8 +15,8 @@ import styles from "./focus.module.css";
 type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
-type TaskCheck = { id: string; submittedDiscussion?: string };
-type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed"; check?: TaskCheck };
+type TaskCheck = { id: string; submittedDiscussion?: string; saved?: boolean };
+type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted"; check?: TaskCheck };
 type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
@@ -83,16 +83,24 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     target?.scrollIntoView({ block: "center", behavior: "instant" });
   }, [snapshot]);
 
+  useLayoutEffect(() => {
+    if (!error || busy || document.activeElement !== document.body) return;
+    const retry = viewport.current?.querySelector<HTMLElement>("[data-check-task], [role=alert] a");
+    retry?.focus({ preventScroll: true });
+    retry?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [error, busy]);
+
   const refresh = useCallback(async ({ id, outcome, background, checkUpdated, recheck }: Refresh = {}) => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
     const timer = setTimeout(() => controller.abort(), 20_000);
+    // An explicit task survives a failed read. Advancing the queue passes no id.
+    const check = recheck ?? (id ? { id, saved: Boolean(outcome) } : undefined);
     if (!background) setBusy(true);
     try {
       const queue = await loadQueue(workspaceId, controller.signal);
-      if (recheck && !queue.items.some(task => task.id === recheck.id)) throw new Error("removed");
-      const { order, item } = selectTask(queue, skipped.current, recheck?.id ?? id, checkUpdated);
+      const { order, item } = selectTask(queue, skipped.current, check?.id, checkUpdated);
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
@@ -133,8 +141,10 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
       setSnapshot(undefined);
       setPanel("card");
       setNotice(undefined);
-      const code = reason instanceof Error ? reason.message : "unavailable";
-      setError(code === "removed" || code === "stale" ? { code } : { code: "unavailable", check: recheck });
+      const code = reason instanceof Error ? reason.message : "unknown";
+      if (code === "removed" || code === "unavailable") setError({ code });
+      else if (check) setError({ code: code === "stale" ? "stale" : "interrupted", check });
+      else setError({ code: "unavailable" });
     } finally {
       clearTimeout(timer);
       if (reading.current === controller) {
@@ -275,10 +285,11 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
     <div role="status" className={styles.notice} data-focus-notice={!busy ? notice : undefined}>
       {busy ? (writing.current ? t.saving : t.loading) : notice && t.notice[notice]}
     </div>
-    {error && <p role="alert" className="form-message form-message-error">{t[error.code]}{" "}
+    {error && <p role="alert" className="form-message form-message-error">
+      {error.check?.saved && t.saved + " "}{t[error.code]}{" "}
       {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
         onClick={() => void refresh({ recheck: error.check })}>{t.check}</button> :
-        error.code !== "invalid" && <a href={base + "/today?focus=1"}>{t.retry}</a>}
+        error.code !== "invalid" && <a href={base + "/today?focus=1"}>{error.code === "removed" ? t.mine : t.retry}</a>}
       {error.code === "unavailable" && <ChooseWorkspace />}
     </p>}
     {snapshot && <fieldset className={styles.surface} disabled={busy || error?.code === "unknown"}>

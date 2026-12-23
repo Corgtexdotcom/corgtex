@@ -505,7 +505,15 @@ async function main() {
     assert.equal(await checklist.locator("[data-replies]").count(), 0);
     assert.ok(await checklist.locator("[data-open-reply]").isVisible());
     await capture(desktop, "12-checklist");
-    await checklist.locator("[data-submit-task]").click();
+    // The first step commits, but its follow-up read is interrupted. A queue
+    // reload would lose the skipped task order and reopen the client portal.
+    await desktop.route(origin + "/api/workspaces/" + workspaceId + "/focus",
+      route => route.abort("internetdisconnected"), { times: 1 });
+    await checklist.locator("[data-submit-task]").press("Enter");
+    const retryStep = desktop.locator("[data-check-task]:focus");
+    await retryStep.waitFor();
+    assert.equal(await desktop.locator("[data-focus-task]").count(), 0);
+    await desktop.keyboard.press("Enter");
     await checklist.getByText(steps[1]).first().waitFor();
     const savedSteps = await prisma.actionChecklistItem.findMany({
       where: { workspaceId, actionId: setup.id }, orderBy: { sortOrder: "asc" },
