@@ -28,6 +28,17 @@ export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"
   return known.size !== owners.memberIds.length || owners.memberIds.some(id => !known.has(id));
 }
 
+// The same batch can appear on the factory floor, on a truck and in an
+// off-page selection. A write receipt cannot replace any of those records.
+export function retireBatch(data: Data, id: string): Data {
+  return {
+    ...data,
+    batches: data.batches.filter(batch => batch.id !== id),
+    deliveries: data.deliveries?.filter(batch => batch.id !== id),
+    selectedBatch: data.selectedBatch?.id === id ? null : data.selectedBatch,
+  };
+}
+
 // Paging can replace the entire conversation. Only compare events that
 // survived both authorized reads, never infer a withdrawal from a page edge.
 type Handoff = Pick<Data["inbox"]["items"][number], "id" | "actionId" | "actionStatus" | "actionUpdatedAt">;

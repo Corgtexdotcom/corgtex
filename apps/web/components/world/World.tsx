@@ -7,7 +7,7 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireOffer, sceneAt,
+  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt,
   type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -20,7 +20,7 @@ type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
 
 // Default focus scrolling can leave a button behind the fixed mobile navigation.
-function focusHandoff(target: HTMLElement | null) {
+function focusRecovery(target: HTMLElement | null) {
   if (!target || document.activeElement !== document.body) return;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
@@ -43,11 +43,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [taskRefresh, setTaskRefresh] = useState(0);
   const [denied, setDenied] = useState(false);
   const [notice, setNotice] = useState<Notice>();
+  const [batchRecovery, setBatchRecovery] = useState<{ id: string; label?: string; text: string }>();
   const start = useMemo(() => ({ ...first, flowPage }), [flowPage]);
   const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
-  const retryHandoff = useRef<HTMLButtonElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const recoveringBatchId = useRef<string | undefined>(undefined);
   const recovering = useRef<{ offerId: string; peerId: string } | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -63,6 +65,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const search = useRef<HTMLInputElement>(null);
   const me = initial.viewer.id;
   const focus = path[path.length - 1];
+  const pendingBatch = (focus.kind === "batch" || focus.kind === "delivery") && batchRecovery?.id === focus.id
+    ? batchRecovery : undefined;
   const index = useMemo(() => makeIndex(data, opening), [data, opening]);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
   const company = place.kind === "campus" && !place.id ? companyView(index.company, focus) : null;
@@ -127,7 +131,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       // Only a changed roster needs a full read, including the new owners’ profiles.
       if (partial && ownersChanged(directoryRoles.current, fresh.owners)) return await refresh(next);
       const patch = partial ? fresh.changes : fresh;
-      if (patch.flows) lastOperations.current = Date.now();
+      if (patch.flows) {
+        lastOperations.current = Date.now();
+        setBatchRecovery(undefined);
+      }
       if (!partial) {
         recovering.current = undefined;
         fullRead.current = Date.now();
@@ -166,8 +173,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     return () => request.current?.abort();
   }, [mapOnly, refresh, start]);
   useEffect(() => {
-    if (notice?.handoff) focusHandoff(retryHandoff.current);
-  }, [notice?.handoff]);
+    if (notice?.handoff || pendingBatch) focusRecovery(retryButton.current);
+    // A background read can restore the batch before someone presses Refresh.
+    else if (recoveringBatchId.current === focus.id) {
+      focusRecovery(panel.current?.querySelector<HTMLElement>("h2") ?? panel.current);
+    }
+    recoveringBatchId.current = pendingBatch?.id;
+  }, [notice?.handoff, pendingBatch, focus.id]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -309,8 +321,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     if (!offerId || reading || busy || !await refresh(pages)) return;
     requestAnimationFrame(() => {
       const target = panel.current?.querySelector<HTMLElement>(`[data-handoff="${CSS.escape(offerId)}"] :is(button,a)`);
-      focusHandoff(target ?? panel.current);
+      focusRecovery(target ?? panel.current);
     });
+  }
+  function recoverBatch(id: string, text: string, label?: string) {
+    setData(previous => retireBatch(previous, id));
+    setNotice(undefined);
+    setBatchRecovery({ id, text, label });
   }
   const send: PanelProps["send"] = async (command, success) => {
     if (sending.current) return null;
@@ -327,6 +344,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       });
       const result = await response.json();
       const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
+      const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
         const code = result.error?.code;
@@ -342,6 +360,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
+        if (batchId && needsRefresh && !refreshed) {
+          recoverBatch(batchId, result.error?.message || "The batch or your access changed.");
+          return null;
+        }
         if (offerId && !refreshed && ["OFFER_CLOSED", "VERSION_CONFLICT", "HANDOFF_TASK_UNAVAILABLE"].includes(code)) {
           recoverHandoff(offerId, "This offer is no longer available. Your response wasn’t saved.",
             code === "HANDOFF_TASK_UNAVAILABLE" ? "task" : "assignment");
@@ -357,12 +379,18 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           : result.error?.message || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
+      if (batchId && (result?.batchId !== batchId || typeof command.version !== "number"
+        || result.version !== command.version + 1)) throw Error();
       retry.current = null;
       const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: ["expect", "receive", "arrive"].includes(kind) ? 1 : pages.batchPage };
       const part = kind.startsWith("AGENT_") ? "agents" :
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
+      if (!refreshed && batchId) {
+        recoverBatch(batchId, success + ".", index.company.records.get(batchId)?.label);
+        return result;
+      }
       if (!refreshed && offerId) {
         recoverHandoff(offerId, success + ".", kind === "ACCEPT" ? "assignment" : "offer");
         return result;
@@ -437,11 +465,18 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
         {notice?.handoff && <div className={s.warning}>
           <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
-          <button ref={retryHandoff} aria-disabled={reading || busy} onClick={refreshHandoff}>
+          <button ref={retryButton} aria-disabled={reading || busy} onClick={refreshHandoff}>
             <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh handoff"}
           </button>
         </div>}
-        {opening ? <div className={s.stack}>
+        {pendingBatch ? <div className={s.warning}>
+          {pendingBatch.label && <h2>{pendingBatch.label}</h2>}
+          <span role="alert">{pendingBatch.text} {notice?.error ? "Still unable to load this batch." : "Couldn’t load the latest batch."}</span>
+          <button ref={retryButton} aria-disabled={reading || busy}
+            onClick={() => { if (!reading && !busy) void refresh(pages, "operations"); }}>
+            <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh batch"}
+          </button>
+        </div> : opening ? <div className={s.stack}>
           <h2>{place.name}</h2>
           {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
             <p role="alert">The directory couldn’t load.</p>
@@ -467,7 +502,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </>}
       </aside>
     </div>
-    {notice && !notice.handoff && <div className={s.toast} role={notice.error ? "alert" : "status"}>
+    {notice && !notice.handoff && !pendingBatch && <div className={s.toast} role={notice.error ? "alert" : "status"}>
       {notice.text}<button aria-label="Dismiss" onClick={() => setNotice(undefined)}><X size={16} /></button>
     </div>}
   </div>;
