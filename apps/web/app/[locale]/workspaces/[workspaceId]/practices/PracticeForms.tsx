@@ -44,8 +44,11 @@ function useSubmission({ workspaceId, record, onDenied, onConflict }: Target) {
       return;
     }
     if (result === "DENIED") return onDenied();
-    // A lost mandate can change the effective phase without a new ledger version.
-    if ((result === "VERSION_CONFLICT" || result === "INVALID_STATE") && onConflict) return onConflict();
+    // A named participant can lose eligibility without a new turn. Re-read
+    // existing records, but keep setup errors on the unsaved opening form.
+    if (onConflict && (result === "VERSION_CONFLICT" || result === "INVALID_STATE" || result === "FORBIDDEN")) {
+      return onConflict();
+    }
     uncertain.current = result === "UNKNOWN" ? command : null;
     inFlight.current = false;
     setAttempt({ kind, error: result });
