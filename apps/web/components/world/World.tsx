@@ -19,6 +19,13 @@ const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
 
+// Default focus scrolling can leave a button behind the fixed mobile navigation.
+function focusHandoff(target: HTMLElement | null) {
+  if (!target || document.activeElement !== document.body) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+}
+
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
   const [opening, setOpening] = useState(mapOnly);
@@ -139,7 +146,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     return () => request.current?.abort();
   }, [mapOnly, refresh, start]);
   useEffect(() => {
-    if (notice?.handoff && document.activeElement === document.body) retryHandoff.current?.focus();
+    if (notice?.handoff) focusHandoff(retryHandoff.current);
   }, [notice?.handoff]);
   useEffect(() => {
     if (!notice || notice.error) return;
@@ -280,9 +287,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     const offerId = notice?.handoff;
     if (!offerId || reading || busy || !await refresh(pages)) return;
     requestAnimationFrame(() => {
-      if (document.activeElement !== document.body) return;
       const target = panel.current?.querySelector<HTMLElement>(`[data-handoff="${CSS.escape(offerId)}"] :is(button,a)`);
-      (target ?? panel.current)?.focus();
+      focusHandoff(target ?? panel.current);
     });
   }
   const send: PanelProps["send"] = async (command, success) => {
