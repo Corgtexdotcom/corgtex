@@ -15,6 +15,7 @@ const id = z.string().trim().min(1).max(191);
 const page = z.coerce.number().int().min(1).max(100000).optional();
 const query = z.strictObject({
   peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page, batchId: worldBatchId.optional(),
+  watch: z.uuid().optional(),
 });
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
 const completion = z.strictObject({
@@ -32,7 +33,7 @@ function accessRevision(workspaceId: string, access: Awaited<ReturnType<typeof r
 export async function readWorld(actor: AppActor, workspaceId: string, options: unknown = {}) {
   const parsed = query.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world view.");
-  const { peerId, before, flowPage, batchPage, batchId } = parsed.data;
+  const { peerId, before, flowPage, batchPage, batchId, watch } = parsed.data;
   const permissions = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(permissions.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const directory = await readWorldDirectory(actor, workspaceId);
@@ -46,6 +47,12 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(isDeepStrictEqual(permissions, access) && access.memberId === directory.viewer.id, 409, "SOURCE_CHANGED", "Membership changed.");
+  // A peer can rejoin with the same ID while the original private thread expires.
+  // A recovery read must still refer to a live event, even outside this inbox page.
+  if (watch) {
+    invariant(access.access.members !== "none" && !(await readInboxSignal(workspaceId, access.memberId, watch)).watchExpired,
+      404, "NOT_FOUND", "Conversation unavailable.");
+  }
   const inbox = {
     items: (messages?.items ?? []).filter(m => members.has(m.senderId) && members.has(m.recipientId)),
     nextBefore: messages?.nextBefore ?? null,

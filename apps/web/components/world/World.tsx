@@ -7,8 +7,8 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  changedHandoffs, entryKey, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, sceneAt,
-  type Data, type Focus, type PanelProps, type WorldUpdate,
+  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireOffer, sceneAt,
+  type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
@@ -17,7 +17,14 @@ type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean
 type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part };
+type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
+
+// Default focus scrolling can leave a button behind the fixed mobile navigation.
+function focusHandoff(target: HTMLElement | null) {
+  if (!target || document.activeElement !== document.body) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+}
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const [data, setData] = useState(initial);
@@ -40,6 +47,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [pages, setPages] = useState<Pages>(start);
   const [page, setPage] = useState<number>();
   const panel = useRef<HTMLElement>(null);
+  const retryHandoff = useRef<HTMLButtonElement>(null);
+  const recovering = useRef<{ offerId: string; peerId: string } | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
   const selectedBatch = useRef(initial.selectedBatch?.id);
@@ -70,6 +79,15 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     || (focus.kind === "home" && item.status === "pending")));
   const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
 
+  const leaveConversation = useCallback((peerId: string) => {
+    recovering.current = undefined;
+    setData(previous => forgetConversation(previous, peerId));
+    setPath([home]);
+    setOffer(undefined);
+    setTerm("");
+    setPages(first);
+  }, []);
+
   const refresh = useCallback(async (next: Pages, part?: Part): Promise<boolean> => {
     request.current?.abort();
     const control = new AbortController();
@@ -77,6 +95,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     setReading(true);
     try {
       const query = new URLSearchParams();
+      const recovery = !part ? recovering.current : undefined;
+      if (recovery) query.set("watch", recovery.offerId);
       for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
       if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
@@ -86,6 +106,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
       if (control.signal.aborted) return false;
+      const peerId = recovery?.peerId ?? next.peerId;
+      if (response.status === 404 && peerId && (!part || part === "inbox")) {
+        // Retry without the expired thread. Only an unfiltered denial means
+        // the workspace itself is unavailable.
+        leaveConversation(peerId);
+        return refresh(first);
+      }
       if ([401, 403].includes(response.status) || (!part && response.status === 404)) { setDenied(true); return false; }
       if (!response.ok) throw Error();
       const fresh: Data | WorldUpdate = await response.json();
@@ -102,6 +129,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       const patch = partial ? fresh.changes : fresh;
       if (patch.flows) lastOperations.current = Date.now();
       if (!partial) {
+        recovering.current = undefined;
         fullRead.current = Date.now();
         directoryRoles.current = fresh.roles;
         setOpening(false);
@@ -130,13 +158,16 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
     }
-  }, [api, me, initial.workspace.id, initial.accessRevision]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, leaveConversation]);
 
   useEffect(() => {
     if (mapOnly) void refresh(start);
     else lastOperations.current = fullRead.current = Date.now();
     return () => request.current?.abort();
   }, [mapOnly, refresh, start]);
+  useEffect(() => {
+    if (notice?.handoff) focusHandoff(retryHandoff.current);
+  }, [notice?.handoff]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = setTimeout(() => setNotice(undefined), 3400);
@@ -175,10 +206,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         if (watchedEvent && signal.watchExpired) {
           // The peer may no longer be in the directory. Drop the old thread,
           // including its draft and history cursor, before fetching fresh data.
-          setPath([home]);
-          setOffer(undefined);
-          setTerm("");
-          setPages(first);
+          leaveConversation(focus.id);
           setOpening(true);
           setNotice({ text: "This conversation is no longer available." });
           await refresh(first);
@@ -202,7 +230,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, pages, refresh, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);
@@ -212,6 +240,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
+    if (next.kind !== "person" || next.id !== recovering.current?.peerId) recovering.current = undefined;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
     selectedStage.current = next.kind === "stage" ? next : undefined;
     setTerm("");
@@ -266,6 +295,23 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     if (q) setTerm("");
     else if (path.length > 1) navigate(path.slice(0, -1));
   }
+  function recoverHandoff(offerId: string, text: string, scope?: HandoffScope) {
+    if (scope) {
+      recovering.current = { offerId, peerId: focus.id };
+      setData(previous => retireOffer(previous, offerId, scope));
+    }
+    // The next visibility check needs the directory as well as the inbox.
+    fullRead.current = 0;
+    setNotice({ handoff: offerId, error: true, stale: true, text });
+  }
+  async function refreshHandoff() {
+    const offerId = notice?.handoff;
+    if (!offerId || reading || busy || !await refresh(pages)) return;
+    requestAnimationFrame(() => {
+      const target = panel.current?.querySelector<HTMLElement>(`[data-handoff="${CSS.escape(offerId)}"] :is(button,a)`);
+      focusHandoff(target ?? panel.current);
+    });
+  }
   const send: PanelProps["send"] = async (command, success) => {
     if (sending.current) return null;
     sending.current = true;
@@ -280,13 +326,29 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
       });
       const result = await response.json();
+      const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
+        const code = result.error?.code;
+        if (offerId && (code === "OFFER_STALE" || (response.status === 404 && code === "NOT_FOUND"))) {
+          // A peer can leave or rejoin while the viewer still has access.
+          // Forget that thread and recheck the workspace without its peer filter.
+          leaveConversation(focus.id);
+          const text = "This handoff is no longer available.";
+          if (await refresh(first)) setNotice({ text });
+          else recoverHandoff(offerId, text);
+          return null;
+        }
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
+        if (offerId && !refreshed && ["OFFER_CLOSED", "VERSION_CONFLICT", "HANDOFF_TASK_UNAVAILABLE"].includes(code)) {
+          recoverHandoff(offerId, "This offer is no longer available. Your response wasn’t saved.",
+            code === "HANDOFF_TASK_UNAVAILABLE" ? "task" : "assignment");
+          return null;
+        }
         // A denied reply can mean lost access. Never keep a private draft on an unverified screen.
-        if (changed && !refreshed) {
+        if ((changed || (offerId && response.status === 403)) && !refreshed) {
           setDenied(true);
           return null;
         }
@@ -301,6 +363,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
+      if (!refreshed && offerId) {
+        recoverHandoff(offerId, success + ".", kind === "ACCEPT" ? "assignment" : "offer");
+        return result;
+      }
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
@@ -369,6 +435,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       </div>
       <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
         {focus.kind !== "home" && <button className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+        {notice?.handoff && <div className={s.warning}>
+          <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
+          <button ref={retryHandoff} aria-disabled={reading || busy} onClick={refreshHandoff}>
+            <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh handoff"}
+          </button>
+        </div>}
         {opening ? <div className={s.stack}>
           <h2>{place.name}</h2>
           {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
@@ -395,7 +467,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </>}
       </aside>
     </div>
-    {notice && <div className={s.toast} role={notice.error ? "alert" : "status"}>
+    {notice && !notice.handoff && <div className={s.toast} role={notice.error ? "alert" : "status"}>
       {notice.text}<button aria-label="Dismiss" onClick={() => setNotice(undefined)}><X size={16} /></button>
     </div>}
   </div>;

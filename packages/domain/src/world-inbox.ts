@@ -147,7 +147,7 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
       });
       invariant(action && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(actionId)
         && (await readableArtifactIds({ kind: "user", user: peer.user }, workspaceId, "Action", [action], tx)).has(actionId),
-      404, "NOT_FOUND", "Shared action unavailable.");
+      404, offer ? "HANDOFF_TASK_UNAVAILABLE" : "NOT_FOUND", "Shared action unavailable.");
       invariant(matchesOffer(action, { senderId: offer?.senderId ?? me.id, actionVersion, actionUpdatedAt }),
         409, "VERSION_CONFLICT", "Work changed. Refresh and make a new offer.");
       if (data.kind === "OFFER") {

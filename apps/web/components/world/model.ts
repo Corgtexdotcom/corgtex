@@ -44,6 +44,25 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[]) {
   return changed;
 }
 
+// A decision receipt settles the invitation, but it isn't a fresh assignment.
+// A change of membership also invalidates the old private conversation.
+export type HandoffScope = "offer" | "assignment" | "task";
+export function retireOffer(data: Data, offerId: string, scope: HandoffScope): Data {
+  const offer = data.inbox.items.find(item => item.id === offerId && item.status === "pending");
+  if (!offer) return data;
+  const items = data.inbox.items.filter(item => scope === "task" ? item.actionId !== offer.actionId : item.id !== offerId);
+  return {
+    ...data,
+    inbox: { ...data.inbox, items },
+    actions: scope === "offer" ? data.actions : data.actions.filter(action => action.id !== offer.actionId),
+  };
+}
+
+export function forgetConversation(data: Data, peer: string): Data {
+  const items = data.inbox.items.filter(item => personId(item, data) !== peer);
+  return { ...data, inbox: { items, peerId: null, nextBefore: null } };
+}
+
 export type Focus = { kind: string; id: string; stage?: number };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {

@@ -3,7 +3,7 @@ import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, returnActionToDraft, updateAction } from "./actions";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
-import { worldInboxSignal } from "./world";
+import { readWorld, worldInboxSignal } from "./world";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -153,6 +153,10 @@ describe("direct conversations and consensual action handoffs", () => {
     await prisma.action.update({ where: { id: action.id }, data: { isPrivate: true, status: "DRAFT" } });
     expect((await readWorldInbox(partner.actor, workspaceId)).items)
       .toMatchObject([{ status: "stale", body: "", actionTitle: null, actionId: null }]);
+    await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+      .rejects.toMatchObject({ status: 404, code: "HANDOFF_TASK_UNAVAILABLE" });
+    const current = await readWorld(partner.actor, workspaceId, { watch: sent.id });
+    expect(current.inbox.items).toMatchObject([{ id: sent.id, actionId: null }]);
     await expect(commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() }))
       .rejects.toMatchObject({ status: 404 });
   });
@@ -172,6 +176,9 @@ describe("direct conversations and consensual action handoffs", () => {
     expect(await signal()).toMatchObject({ event: newer.id, chat: true, watchExpired: true });
     await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: true } });
     expect(await signal()).toMatchObject({ event: newer.id, watchExpired: true });
+    await expect(readWorld(owner.actor, workspaceId, { peerId: partner.memberId, watch: sent.id }))
+      .rejects.toMatchObject({ status: 404 });
+    expect((await readWorld(owner.actor, workspaceId)).inbox.items).toMatchObject([{ id: newer.id }]);
     expect(await worldInboxSignal(partner.actor, workspaceId, sent.id)).toMatchObject({ event: null, watchExpired: true });
     await expect(worldInboxSignal(owner.actor, workspaceId, "invalid")).rejects.toMatchObject({ status: 400 });
   });
