@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
+import { WorkspaceAccessChanged } from "../WorkspaceRecovery";
 import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
@@ -311,7 +312,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     }
   };
 
-  if (denied) return <p role="alert">Your access changed. <a href="">Reload this workspace</a>.</p>;
+  if (denied) return <WorkspaceAccessChanged />;
   const props = { data, focus, go, send, busy };
   const openOffer = data.inbox.items.some(i => i.recipientId === me && i.status === "pending");
   const isList = flat || !!q;

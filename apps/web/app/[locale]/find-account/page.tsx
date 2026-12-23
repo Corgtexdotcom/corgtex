@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ChevronRight } from "lucide-react";
 import { cookies } from "next/headers";
 import { getTranslations } from "next-intl/server";
 import { hasActiveWorkspaceSupport, listActorWorkspaces, resolveSessionActor } from "@corgtex/domain";
@@ -6,6 +7,7 @@ import { sessionCookieName } from "@corgtex/shared";
 import { filterWorkspacesForDeploymentScope } from "@/lib/deployment-workspace-scope";
 import { FindAccountForm } from "./FindAccountForm";
 import { WorkspaceLinkStatus } from "./WorkspaceLinkStatus";
+import styles from "./picker.module.css";
 
 export const dynamic = "force-dynamic";
 
@@ -37,40 +39,46 @@ export default async function FindAccountPage({
   const workspaces = actor
     ? filterWorkspacesForDeploymentScope(await listActorWorkspaces(actor).catch(() => []))
     : [];
+  const choosing = workspaces.length > 0;
 
   return (
     <main className="login-shell">
-      <section className="panel login-card" style={{ width: "min(100%, 560px)" }}>
+      <section className={`panel login-card ${styles.card}`}>
         <span className="tag">Corgtex</span>
-        <h1>{t("findAccountTitle")}</h1>
+        <h1>{choosing ? t("chooseWorkspace") : t("findAccountTitle")}</h1>
         <p className="muted" style={{ marginBottom: "20px" }}>
-          {t("findAccountSubtitle")}
+          {choosing ? t("findAccountSignedIn") : t("findAccountSubtitle")}
         </p>
 
-        {workspaces.length > 0 ? (
-          <div className="stack" style={{ marginTop: 20, marginBottom: 20 }}>
-            <p className="muted" style={{ fontSize: 14 }}>
-              {t("findAccountSignedIn")}
-            </p>
+        {choosing && (
+          <nav className="stack" aria-label={t("chooseWorkspace")}>
             {workspaces.map((workspace) => (
               <Link
                 key={workspace.id}
                 href={localizedPath(`/workspaces/${workspace.id}`, locale)}
-                className="button-outline"
-                style={{ display: "block", textAlign: "left", textDecoration: "none" }}
+                prefetch={false}
+                className={styles.workspace}
               >
-                <strong>{workspace.name}</strong>
-                <WorkspaceLinkStatus
-                  slug={workspace.slug}
-                  openingLabel={t("findAccountOpeningWorkspace", { workspace: workspace.name })}
-                />
+                <span>
+                  <strong>{workspace.name}</strong>
+                  <WorkspaceLinkStatus
+                    slug={workspace.slug}
+                    openingLabel={t("findAccountOpeningWorkspace", { workspace: workspace.name })}
+                  />
+                </span>
+                <ChevronRight size={18} aria-hidden />
               </Link>
             ))}
-          </div>
-        ) : null}
+          </nav>
+        )}
 
         {hasSupportAccess && <Link href={localizedPath("/support", locale)} className="button-outline">Workspace Support</Link>}
-        <FindAccountForm />
+        {choosing ? (
+          <details className={styles.other}>
+            <summary>{t("findOtherAccount")}</summary>
+            <FindAccountForm />
+          </details>
+        ) : <FindAccountForm />}
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 20, fontSize: 14 }}>
           <Link href={localizedPath("/login", locale)} className="muted">

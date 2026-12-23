@@ -1,0 +1,42 @@
+.card {
+  width: min(100%, 560px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 16px;
+  min-height: 56px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+}
+
+.workspace svg { color: var(--accent); }
+
+.workspace:is(:hover, :focus-visible) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  opacity: 1;
+}
+
+.other {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  margin-top: 20px;
+}
+
+.other summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  padding-block: 12px;
+}
+
+@media (max-width: 480px) {
+  .card { padding: 24px 20px; }
+}
