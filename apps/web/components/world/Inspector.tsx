@@ -1,8 +1,8 @@
 import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentStatus, count, dueFirst, entryKey, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentStatus, count, dueFirst, entryKey, handoffDirectory, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { watchVisiblePage } from "./revalidate";
@@ -12,6 +12,8 @@ import s from "./world.module.css";
 type Props = PanelProps & {
   api: string; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
+  chooseColleague: (open: boolean) => void;
+  directoryStatus: "ready" | "checking" | "failed";
   invalidateTask: (reason: "access" | "task") => void;
 };
 type Item = Data["inbox"]["items"][number];
@@ -187,8 +189,8 @@ function Person(props: Props) {
   if (!name) return <p>Member unavailable.</p>;
   return <>
     <div className={s.stack}>
-      <small className={s.eyebrow}>{me ? "You" : "Colleague"}</small><h2>{name}</h2>
-      <div className={s.row}>{roles.map(r => <button className={s.link} key={r.id} onClick={() => go("role", r.id)}>{r.name}</button>)}</div>
+      <small className={s.eyebrow}>{me ? "You" : "Colleague"}</small><h2 tabIndex={-1}>{name}</h2>
+      <div className={s.row}>{roles.map(r => <button className={s.link} key={r.id} onClick={() => go("role", r.id)}>{index.roleLabel(r)}</button>)}</div>
     </div>
     {!me && <Conversation {...props} />}
     <div className={s.divider}><h3>Open tasks</h3>
@@ -198,8 +200,52 @@ function Person(props: Props) {
   </>;
 }
 
-function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask, handOver }: Props) {
-  const [offer, setOffer] = useState(false);
+function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
+  index: WorldIndex; viewerId: string; status: Props["directoryStatus"];
+  choose: (id: string) => void; retry: () => void; cancel: () => void;
+}) {
+  const [text, setText] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const find = useMemo(() => handoffDirectory(index, viewerId), [index, viewerId]);
+  const matches = find(text);
+  useEffect(() => {
+    input.current?.focus({ preventScroll: true });
+    input.current?.scrollIntoView({ block: "center" });
+  }, []);
+  return <div className={s.recipients} role="group" aria-label="Choose a colleague">
+    <label>Find a colleague
+      <input ref={input} type="search" placeholder="Name, role or circle" value={text}
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (text) setText("");
+            else cancel();
+          }
+          if (event.key === "Enter" && text.trim() && status === "ready" && matches.length === 1) {
+            event.preventDefault();
+            choose(matches[0].id);
+          }
+        }} />
+    </label>
+    {status === "checking" ? <small role="status">Checking colleagues…</small> :
+      status === "failed" ? <>
+        <small role="status">Couldn’t check current roles.</small>
+        <button onClick={() => { input.current?.focus(); retry(); }}>Refresh colleagues</button>
+      </> : <>
+        <small role="status">{matches.length ? count(matches.length, "colleague") :
+          text.trim() ? "No matches. Try another name, role or circle." : "No other colleagues are visible."}</small>
+        <Rows key={text} entries={matches} size={5} go={(_, id) => { if (id) choose(id); }} />
+      </>}
+  </div>;
+}
+
+function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask,
+  handOver, offer, chooseColleague, directoryStatus }: Props) {
+  const choosing = offer === focus.id;
+  const toggle = useRef<HTMLButtonElement>(null);
   const task = data.actions.find(a => a.id === focus.id);
   const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null; stale?: boolean }>();
   const revision = task?.updatedAt;
@@ -263,13 +309,12 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       <button className={current?.next ? undefined : s.primary} disabled={busy || !current} onClick={async () => {
         if (await send({ kind: "COMPLETE", ...actionRevision(task) }, "Task completed")) go("home");
       }}><Check size={17} />Mark complete</button>
-      <button onClick={() => setOffer(!offer)}><ArrowRightLeft size={15} />{offer ? "Cancel" : "Hand over"}</button>
-      {offer && <label>Choose a colleague
-        <select value="" onChange={e => { if (e.target.value) handOver(e.target.value); }}>
-          <option value="">Choose a colleague</option>
-          {data.people.filter(p => p.id !== data.viewer.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </label>}
+      <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
+        <ArrowRightLeft size={15} />{choosing ? "Cancel" : "Hand over"}
+      </button>
+      {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
+        choose={handOver} retry={() => chooseColleague(true)}
+        cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
       {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name="Work through in Focus" />}
     </>}
     <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name="Open full task" />

@@ -60,6 +60,9 @@
 }
 .root .item:hover, .root .item[aria-pressed=true] { background: #ecf5f2; color: var(--teal); }
 .item small { display: block; margin-top: 2px; font-weight: 430; }
+.recipients { display: grid; gap: 8px; }
+.recipients small { white-space: pre-line; }
+.recipients :is(input, button) { scroll-margin-block: 92px; }
 .root .overdue { color: var(--amber); font-weight: 550; }
 .root .resultCount { color: var(--muted); margin: 0 0 10px; }
 .remit { padding-left: 18px; margin: 0; list-style: disc; }
