@@ -1,5 +1,5 @@
 import type { readWorldUpdate, WorldSnapshot } from "@corgtex/domain";
-import { companyIndex, type CompanyScene } from "./company";
+import { companyIndex, outboundSummary, type CompanyScene } from "./company";
 import type { Seat, Site } from "./campus";
 import type { FactoryLot, FactoryStage } from "./factory";
 
@@ -207,8 +207,11 @@ export function makeIndex(data: Data, mapOnly = false) {
   const places = [...flows, ...circles];
   const company = companyIndex(data, places);
   const services = new Set(data.flows.filter(f => f.finish === "complete").map(f => f.id));
-  const batches: Entry[] = data.batches.map(b => ({ kind: "batch", id: b.id, name: b.label,
-    detail: b.supplier + " · " + (b.status === "shipped" && services.has(b.flowId) ? "completed" : b.status), question: !!b.question }));
+  // A confirmed trip may leave both pages while its receipt is still selected.
+  const batches: Entry[] = [...company.records.values()].map(b => {
+    const status = b.status === "shipped" && services.has(b.flowId) ? "completed" : outboundSummary(b) ?? b.status;
+    return { kind: "batch", id: b.id, name: b.label, detail: b.supplier + " · " + status, question: !!b.question };
+  });
   const traveling = new Set(company.journeys.map(j => j.batch.id));
   const descriptions = new Map<string, string[]>();
   for (const c of data.circles) descriptions.set(entryKey({ kind: "circle", id: c.id }), [c.purpose]);

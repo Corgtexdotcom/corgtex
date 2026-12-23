@@ -35,6 +35,14 @@ export function visibleBatches(data: Data) {
   return new Map(records.map(batch => [batch.id, batch]));
 }
 
+// An inbound receipt names a workstation, not the eventual customer.
+export function outboundSummary(batch: Batch) {
+  const trip = batch.delivery;
+  if (trip?.direction !== "outbound") return undefined;
+  const route = (trip.arrivedAt ? "Delivered to " : "On the way to ") + trip.destination;
+  return trip.carrier ? route + " · " + trip.carrier : route;
+}
+
 const eta = new Intl.DateTimeFormat("en-GB", {
   month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC",
 });

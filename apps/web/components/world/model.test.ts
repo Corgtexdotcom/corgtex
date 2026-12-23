@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
+import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
 import { changedHandoffs, entryKey, forgetConversation, handoffDirectory, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
@@ -181,6 +181,43 @@ function freight() {
 }
 
 describe("company map", () => {
+  it("keeps like-named lots distinct by destination and carrier when a journey becomes a receipt", () => {
+    const { data, outgoing } = freight();
+    const delivered = { ...outgoing, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } };
+    const other = { ...delivered, id: "other", delivery: { ...delivered.delivery, destination: "Library", carrier: "Light Rail" } };
+    const held = { ...outgoing, id: "held", status: "held" as const, delivery: undefined, question: "Inspect" };
+    data.batches = [outgoing, other, held];
+    data.deliveries = [outgoing];
+    data.selectedBatch = outgoing;
+    const active = makeIndex(data);
+    expect(active.find("desks hotel")).toMatchObject([{ id: "drop", kind: "delivery" }]);
+    expect(outboundSummary(outgoing)).toBe("On the way to Hotel · Swift");
+    data.deliveries = [];
+    data.batches = [other, held];
+    data.selectedBatch = delivered;
+    const history = makeIndex(data);
+    expect(history.find("desks hotel")).toMatchObject([{ id: "drop", kind: "batch" }]);
+    expect(history.find("swift desks")[0].detail).toContain("Delivered to Hotel · Swift");
+    expect(history.find("desks light rail")).toMatchObject([{ id: "other" }]);
+    expect(history.find("desks library swift")).toEqual([]);
+    expect(history.find("desks held")).toMatchObject([{ id: "held", question: true }]);
+    expect(history.company.journeys).toEqual([]);
+    data.batches.push(delivered);
+    const entries = makeIndex(data).find("Desks").filter(e => e.kind === "batch");
+    expect(entries).toHaveLength(3);
+    expect(keyboardMatch(entries, "Desks")).toBeUndefined();
+    expect(makeIndex(retireBatch(data, "drop")).find("desks hotel")).toEqual([]);
+  });
+
+  it("never labels an inbound receipt, untracked shipment or held stock as a customer delivery", () => {
+    const { incoming, outgoing } = freight();
+    expect(outboundSummary({ ...incoming, delivery: { ...incoming.delivery!, arrivedAt: incoming.delivery!.eta } })).toBeUndefined();
+    expect(outboundSummary({ ...outgoing, delivery: undefined })).toBeUndefined();
+    expect(outboundSummary({ ...outgoing, status: "held", delivery: undefined })).toBeUndefined();
+    expect(outboundSummary({ ...outgoing, delivery: { ...outgoing.delivery!, carrier: undefined,
+      arrivedAt: outgoing.delivery!.eta } })).toBe("Delivered to Hotel");
+  });
+
   it("withdraws a superseded load from the map, selection and search until a fresh read", () => {
     const { data, incoming, outgoing } = freight();
     data.selectedBatch = incoming;
