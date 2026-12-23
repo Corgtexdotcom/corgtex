@@ -262,6 +262,7 @@ export default async function ProposalsPage({
         >
           <input type="hidden" name="workspaceId" value={workspaceId} />
           <input type="hidden" name="proposalId" value={proposal.id} />
+          <input type="hidden" name="expectedProposalUpdatedAt" value={proposal.updatedAt.toISOString()} />
           <button type="submit" className={buttonClass} {...buttonProps}>{proposalMoveLabel(targetStatus)}</button>
         </form>
       );
@@ -277,6 +278,7 @@ export default async function ProposalsPage({
       >
         <input type="hidden" name="workspaceId" value={workspaceId} />
         <input type="hidden" name="proposalId" value={proposal.id} />
+        <input type="hidden" name="expectedProposalUpdatedAt" value={proposal.updatedAt.toISOString()} />
         <button type="submit" className={buttonClass} {...buttonProps}>{proposalMoveLabel(targetStatus)}</button>
       </form>
     );

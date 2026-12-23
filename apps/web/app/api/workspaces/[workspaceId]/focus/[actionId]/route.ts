@@ -27,7 +27,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     member.canWrite && isFocusSuggestionAvailable(workspaceId),
   ]);
   // The assignment or access to the parent could change during the child reads.
-  const current = await getAction(actor, { workspaceId, actionId });
+  const current = await getAction(actor, { workspaceId, actionId, includeTaskProposal: member.canReadProposals });
   const latest = await requireFocusMember(actor, workspaceId);
   if (current.version !== task.version || current.updatedAt.getTime() !== task.updatedAt.getTime()
     || current.status !== task.status || current.isPrivate || current.duplicateOfActionId
@@ -47,6 +47,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   const next = items.find(item => !item.completedAt);
   return NextResponse.json({
     id: current.id, version: current.version, updatedAt: current.updatedAt.toISOString(),
+    proposal: latest.canReadProposals ? current.taskProposal ?? null : null,
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite,
     canSuggest: latest.canWrite && suggest,
     checklist: { done: items.filter(item => item.completedAt).length, total: items.length,

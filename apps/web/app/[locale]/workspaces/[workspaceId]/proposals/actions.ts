@@ -69,6 +69,9 @@ function redirectStaleReview(workspaceId: string, proposalId: string) {
 
 function handleReviewError(error: unknown, workspaceId: string, proposalId: string): never {
   if (error instanceof AppError && error.code === "SOURCE_CHANGED") redirectStaleReview(workspaceId, proposalId);
+  if (error instanceof AppError && error.code === "UNKNOWN_LINEAGE") {
+    redirect(`/workspaces/${encodeURIComponent(workspaceId)}/proposals/${encodeURIComponent(proposalId)}?reviewUnavailable=1`);
+  }
   throw error;
 }
 
@@ -176,44 +179,43 @@ export async function editProposalAction(
   return { status: "success" };
 }
 
-export async function submitProposalAction(formData: FormData) {
-  const _demoGuardWsId = formData.get("workspaceId") as string;
-  if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
-
-  const actor = await requirePageActor();
+async function changeReview(formData: FormData, change: "submit" | "reopen" | "draft") {
   const workspaceId = asString(formData, "workspaceId");
-  await submitProposal(actor, {
-    workspaceId,
-    proposalId: asString(formData, "proposalId"),
-    autoApproveHours: asOptionalInt(formData, "autoApproveHours"),
-  });
+  await enforceDemoGuard(workspaceId);
+  const actor = await requirePageActor();
+  const proposalId = asString(formData, "proposalId");
+  const params = { workspaceId, proposalId, expectedProposalUpdatedAt: expectedProposalUpdatedAtFromForm(formData) };
+  try {
+    if (change === "submit") {
+      await submitProposal(actor, { ...params, autoApproveHours: asOptionalInt(formData, "autoApproveHours") });
+    } else if (change === "reopen") {
+      await reopenProposal(actor, params);
+    } else {
+      await returnProposalToDraft(actor, params);
+    }
+  } catch (error) {
+    handleReviewError(error, workspaceId, proposalId);
+  }
+  finishReview(workspaceId, proposalId, formData);
+}
+
+function finishReview(workspaceId: string, proposalId: string, formData: FormData) {
   refresh(workspaceId);
+  if (formData.get("reviewRetry") === "1") {
+    redirect(`/workspaces/${encodeURIComponent(workspaceId)}/proposals/${encodeURIComponent(proposalId)}`);
+  }
+}
+
+export async function submitProposalAction(formData: FormData) {
+  await changeReview(formData, "submit");
 }
 
 export async function returnProposalToDraftAction(formData: FormData) {
-  const _demoGuardWsId = formData.get("workspaceId") as string;
-  if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
-
-  const actor = await requirePageActor();
-  const workspaceId = asString(formData, "workspaceId");
-  await returnProposalToDraft(actor, {
-    workspaceId,
-    proposalId: asString(formData, "proposalId"),
-  });
-  refresh(workspaceId);
+  await changeReview(formData, "draft");
 }
 
 export async function reopenProposalAction(formData: FormData) {
-  const _demoGuardWsId = formData.get("workspaceId") as string;
-  if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
-
-  const actor = await requirePageActor();
-  const workspaceId = asString(formData, "workspaceId");
-  await reopenProposal(actor, {
-    workspaceId,
-    proposalId: asString(formData, "proposalId"),
-  });
-  refresh(workspaceId);
+  await changeReview(formData, "reopen");
 }
 
 export async function archiveProposalAction(formData: FormData) {
@@ -260,7 +262,7 @@ export async function resolveProposalAction(formData: FormData) {
     decisionMd: asString(formData, "decisionMd"),
     evidenceDocumentIds,
   }).catch((error: unknown) => handleReviewError(error, workspaceId, proposalId));
-  refresh(workspaceId);
+  finishReview(workspaceId, proposalId, formData);
 }
 
 export async function requestProposalAdviceAction(formData: FormData) {

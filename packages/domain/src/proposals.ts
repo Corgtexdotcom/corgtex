@@ -3,7 +3,7 @@ import { DigestReadRelease } from "./digest-lineage";
 import { WorkItemReadRelease, readWorkItemListSnapshot, readableWorkItemPage, workItemAfter } from "./work-item-readable-page";
 import type { AppActor, MembershipSummary } from "@corgtex/shared";
 import { prisma } from "@corgtex/shared";
-import { Prisma, type ProposalResolutionOutcome, type ProposalStatus } from "@prisma/client";
+import { Prisma, type ApprovalFlow, type ProposalResolutionOutcome, type ProposalStatus } from "@prisma/client";
 import { defaultModelGateway } from "@corgtex/models";
 import { appendEvents } from "./events";
 import { actorUserIdForWorkspace, isGlobalOperator, requireWorkspaceMembership } from "./auth";
@@ -137,12 +137,24 @@ async function writeProposalApprovalFlow(tx: Prisma.TransactionClient, actor: Ap
   return updated;
 }
 
+async function clearProposalReview(tx: Prisma.TransactionClient, actor: AppActor, workspaceId: string,
+  flow: ApprovalFlow) {
+  await preserveApprovalFlowHistory(tx, actor, workspaceId, flow);
+  const decisions = await tx.approvalDecision.deleteMany({ where: { flowId: flow.id } });
+  const objections = await tx.objection.deleteMany({ where: { flowId: flow.id } });
+  await writeProposalApprovalFlow(tx, actor, workspaceId, flow, {
+    status: "DRAFT", openedAt: null, closesAt: null, closedAt: null, resultJson: Prisma.JsonNull,
+  });
+  return { decisions: decisions.count, objections: objections.count };
+}
+
 async function activateProposalApprovalFlow(tx: Prisma.TransactionClient, params: {
   actor: AppActor;
   workspaceId: string;
   proposalId: string;
   policy: ProposalApprovalPolicy;
   openedAt: Date;
+  reopened?: boolean;
 }) {
   const flow = await ensureApprovalFlow(tx, {
     actor: params.actor,
@@ -160,7 +172,7 @@ async function activateProposalApprovalFlow(tx: Prisma.TransactionClient, params
       status: "ACTIVE",
       openedAt: params.openedAt,
       closesAt:
-        params.policy.mode === "CONSENT"
+        !params.reopened && params.policy.mode === "CONSENT"
           ? new Date(params.openedAt.getTime() + params.policy.decisionWindowHours * 60 * 60 * 1000)
           : null,
     },
@@ -463,7 +475,11 @@ async function readableProposalRelations<T extends {
     return result;
   }
   const tensions = await relations("Tension", window.tensions.filter(row => row.proposalId === proposal.id), row => ({id: row.id, title: row.title, status: row.status}));
-  const actions = await relations("Action", window.actions.filter(row => row.proposalId === proposal.id), row => ({id: row.id, title: row.title, status: row.status}));
+  const actions = await relations("Action", window.actions.filter(row => row.proposalId === proposal.id), row => ({
+    id: row.id, title: row.title, status: row.status,
+    outstanding: !row.archivedAt && !row.duplicateOfActionId && !row.isPrivate &&
+      (row.status === "OPEN" || row.status === "IN_PROGRESS"),
+  }));
   const requests = await relations("AdviceRequest", window.requests.filter(row => row.process.proposalId === proposal.id), row => ({status: row.status}));
   const relationWindow = {scope: "WINDOW" as const, actionsComplete: window.actions.length < 200,
     tensionsComplete: window.tensions.length < 200, adviceRequestsComplete: window.requests.length < 200,
@@ -1531,7 +1547,14 @@ export async function archiveProposal(actor: AppActor, params: {
   });
 }
 
-export async function submitProposal(actor: AppActor, params: { workspaceId: string; proposalId: string; autoApproveHours?: number }) {
+function requireProposalRevision(proposal: { updatedAt: Date }, expected?: string) {
+  invariant(expected === undefined || proposal.updatedAt.toISOString() === expected,
+    409, "SOURCE_CHANGED", "This proposal changed. Refresh and review it again.");
+}
+
+export async function submitProposal(actor: AppActor, params: {
+  workspaceId: string; proposalId: string; autoApproveHours?: number; expectedProposalUpdatedAt?: string;
+}) {
   const membership = await requireWorkspaceMembership({
     actor,
     workspaceId: params.workspaceId,
@@ -1547,6 +1570,7 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
+    requireProposalRevision(proposal, params.expectedProposalUpdatedAt);
     invariant(proposal.status === "DRAFT", 400, "INVALID_STATE", "Only draft proposals can be opened.");
     await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });
 
@@ -1593,6 +1617,7 @@ export async function submitProposal(actor: AppActor, params: { workspaceId: str
 export async function returnProposalToDraft(actor: AppActor, params: {
   workspaceId: string;
   proposalId: string;
+  expectedProposalUpdatedAt?: string;
 }) {
   const membership = await requireWorkspaceMembership({
     actor,
@@ -1610,6 +1635,7 @@ export async function returnProposalToDraft(actor: AppActor, params: {
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
+    requireProposalRevision(proposal, params.expectedProposalUpdatedAt);
     invariant(proposal.status === "OPEN" || proposal.status === "RESOLVED", 400, "INVALID_STATE", "Only open or resolved proposals can be returned to draft.");
     await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });
 
@@ -1626,18 +1652,7 @@ export async function returnProposalToDraft(actor: AppActor, params: {
       },
     });
 
-    if (flow) {
-      await preserveApprovalFlowHistory(tx, actor, params.workspaceId, flow);
-      await tx.approvalDecision.deleteMany({ where: { flowId: flow.id } });
-      await tx.objection.deleteMany({ where: { flowId: flow.id } });
-      await writeProposalApprovalFlow(tx, actor, params.workspaceId, flow, {
-          status: "DRAFT",
-          openedAt: null,
-          closesAt: null,
-          closedAt: null,
-          resultJson: Prisma.JsonNull,
-      });
-    }
+    if (flow) await clearProposalReview(tx, actor, params.workspaceId, flow);
     await tx.policyCorpus.deleteMany({
       where: { proposalId: proposal.id },
     });
@@ -1696,14 +1711,12 @@ export async function returnProposalToDraft(actor: AppActor, params: {
 export async function reopenProposal(actor: AppActor, params: {
   workspaceId: string;
   proposalId: string;
+  expectedProposalUpdatedAt?: string;
 }) {
   await requireWorkspaceMembership({
     actor,
     workspaceId: params.workspaceId,
   });
-
-  const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL");
-  const now = new Date();
 
   return prisma.$transaction(async (tx) => {
     await acquireProposalAdvisoryLock(tx, params.proposalId);
@@ -1716,6 +1729,7 @@ export async function reopenProposal(actor: AppActor, params: {
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
+    requireProposalRevision(proposal, params.expectedProposalUpdatedAt);
     invariant(!proposal.archivedAt, 400, "INVALID_STATE", "Archived proposals cannot be reopened.");
     invariant(proposal.status === "RESOLVED", 400, "INVALID_STATE", "Only resolved proposals can be reopened.");
 
@@ -1731,30 +1745,11 @@ export async function reopenProposal(actor: AppActor, params: {
         },
       },
     });
-    const flow = existingFlow ?? await ensureApprovalFlow(tx, {
-      actor,
-      workspaceId: params.workspaceId,
-      subjectType: "PROPOSAL",
-      subjectId: proposal.id,
-      policy,
-      createdByUserId: actor.kind === "user" ? actor.user.id : null,
-    });
-
-    await preserveApprovalFlowHistory(tx, actor, params.workspaceId, flow);
-    const deletedDecisions = await tx.approvalDecision.deleteMany({ where: { flowId: flow.id } });
-    const deletedObjections = await tx.objection.deleteMany({ where: { flowId: flow.id } });
-    const deletedPolicyCorpus = await tx.policyCorpus.deleteMany({
-      where: { proposalId: proposal.id },
-    });
-
-    await writeProposalApprovalFlow(tx, actor, params.workspaceId, flow, {
-        status: "ACTIVE",
-        openedAt: flow.openedAt ?? now,
-        closesAt: null,
-        closedAt: null,
-        resultJson: Prisma.JsonNull,
-    });
-
+    const cleared = existingFlow
+      ? await clearProposalReview(tx, actor, params.workspaceId, existingFlow)
+      : { decisions: 0, objections: 0 };
+    const deletedPolicyCorpus = await tx.policyCorpus.deleteMany({ where: { proposalId: proposal.id } });
+    const now = new Date();
     const updated = await tx.proposal.update({
       where: { id: proposal.id },
       data: {
@@ -1767,7 +1762,16 @@ export async function reopenProposal(actor: AppActor, params: {
         publishedAt: proposal.publishedAt ?? now,
       },
     });
-    const contentReadable = await advanceProposalResetProof(tx, actor, params.workspaceId, proposal, updated, admission);
+    const verified = await advanceHumanArtifactInputLineage({ tx, actor, workspaceId: params.workspaceId,
+      artifact: { kind: "Proposal", id: proposal.id }, before: proposal, after: updated, admission, allowSystemTransition: true });
+    invariant(verified, 409, "UNKNOWN_LINEAGE", "This proposal cannot be verified for a new review.");
+
+    // The old review is historical. Start a clean review of the reopened text
+    // under today's policy, retaining the manual close used for amendments.
+    const policy = await getApprovalPolicy(params.workspaceId, "PROPOSAL", tx);
+    const flow = await activateProposalApprovalFlow(tx, {
+      actor, workspaceId: params.workspaceId, proposalId: proposal.id, policy, openedAt: now, reopened: true,
+    });
 
     await tx.auditLog.create({
       data: {
@@ -1778,8 +1782,8 @@ export async function reopenProposal(actor: AppActor, params: {
         entityId: proposal.id,
         meta: {
           flowId: flow.id,
-          approvalDecisionsDeleted: deletedDecisions.count,
-          objectionsDeleted: deletedObjections.count,
+          approvalDecisionsDeleted: cleared.decisions,
+          objectionsDeleted: cleared.objections,
           policyCorpusRowsDeleted: deletedPolicyCorpus.count,
         },
       },
@@ -1794,14 +1798,14 @@ export async function reopenProposal(actor: AppActor, params: {
         payload: {
           proposalId: proposal.id,
           flowId: flow.id,
-          approvalDecisionsDeleted: deletedDecisions.count,
-          objectionsDeleted: deletedObjections.count,
+          approvalDecisionsDeleted: cleared.decisions,
+          objectionsDeleted: cleared.objections,
           policyCorpusRowsDeleted: deletedPolicyCorpus.count,
         },
       },
     ]);
 
-    return contentReadable === false ? { id: updated.id, contentWithheld: true as const } : updated;
+    return updated;
   });
 }
 
@@ -2045,8 +2049,7 @@ export async function resolveProposal(actor: AppActor, params: ProducerLineagePa
     invariant(proposal && proposal.workspaceId === params.workspaceId, 404, "NOT_FOUND", "Proposal not found.");
     invariant((await readableArtifactIds(actor, params.workspaceId, "Proposal", [proposal], tx)).has(proposal.id),
       404, "NOT_FOUND", "Proposal not found.");
-    invariant(params.expectedProposalUpdatedAt === undefined || proposal.updatedAt.toISOString() === params.expectedProposalUpdatedAt,
-      409, "SOURCE_CHANGED", "This proposal changed. Refresh and review it again.");
+    requireProposalRevision(proposal, params.expectedProposalUpdatedAt);
     invariant(proposal.status === "DRAFT" || proposal.status === "OPEN", 400, "INVALID_STATE", "Only draft or open proposals can be resolved.");
     if (proposal.status === "DRAFT") {
       await requireDraftManager({ actor, workspaceId: params.workspaceId, record: proposal, resolvedMembership: membership });

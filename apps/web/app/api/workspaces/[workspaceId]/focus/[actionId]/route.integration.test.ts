@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  createAction, createActionChecklistItem, getAction, listDeliberationEntries,
-  postDeliberationEntry, setActionFocus, updateAction, updateDeliberationEntry,
+  createAction, createActionChecklistItem, createProposal, getAction, listDeliberationEntries,
+  postDeliberationEntry, readWorldTask, resolveProposal, returnProposalToDraft, setActionFocus, updateAction, updateDeliberationEntry,
 } from "@corgtex/domain";
 import { env, prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "../../../../../../../../packages/domain/src/testing/commitment-fixtures";
@@ -28,6 +28,29 @@ async function fixture() {
   };
   return { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt: updatedAt.toISOString() };
 }
+
+it("shows the same published proposal in Focus and World and withdraws the link when it returns to draft", async () => {
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { workspaceId, actionId, owner, partner, request, version } = await fixture();
+  await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
+  const proposal = await createProposal(partner.actor, {
+    workspaceId, title: "Workshop hours", bodyMd: "Open at nine.", isPrivate: false,
+  });
+  const link = { workspaceId, proposalId: proposal.id };
+  await updateAction(partner.actor, { ...link, actionId, expectedVersion: version });
+  const check = async (state: string | null) => {
+    const expected = state ? { id: proposal.id, title: proposal.title, version: proposal.version, state } : null;
+    const task = await (await request("GET")).json();
+    expect(task.proposal).toEqual(expected);
+    expect((await readWorldTask(owner.actor, workspaceId, actionId)).proposal).toEqual(expected);
+    return task.updatedAt;
+  };
+  const stamp = await check("OPEN");
+  await resolveProposal(partner.actor, { ...link, outcome: "ADOPTED", decisionMd: "Start this week." });
+  expect(await check("ADOPTED")).toBe(stamp);
+  await returnProposalToDraft(partner.actor, link);
+  expect(await check(null)).toBe(stamp);
+});
 
 it("works on one assigned action, with the same discussion, edits and completion note as Actions", async () => {
   const { workspaceId, actionId, owner, partner, request } = await fixture();

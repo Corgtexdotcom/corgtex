@@ -55,10 +55,11 @@ export async function requireWorldAccess(tx: Prisma.TransactionClient, actor: Ap
     roles: levels.roles ?? "none", circles: levels.circles ?? "none",
   };
   const canSeeAgents = !!context.flags.AGENT_GOVERNANCE && (levels["agent-governance"] ?? "none") !== "none";
-  const canReviewAgents = canSeeAgents && (levels.proposals ?? "none") !== "none"
+  const canReadProposals = (levels.proposals ?? "none") !== "none";
+  const canReviewAgents = canSeeAgents && canReadProposals
     && (member.role === "ADMIN" || member.role === "FACILITATOR");
   return { memberId: member.id, userId: member.userId, practiceEpoch: member.practiceEpoch,
-    admin: member.role === "ADMIN", access, canSeeAgents, canReviewAgents };
+    admin: member.role === "ADMIN", access, canSeeAgents, canReviewAgents, canReadProposals };
 }
 
 type Access = Awaited<ReturnType<typeof requireWorldAccess>>;
