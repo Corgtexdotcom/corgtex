@@ -38,6 +38,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [flat, setFlat] = useState(false);
   const [term, setTerm] = useState("");
   const [offer, setOffer] = useState<string>();
+  const [directoryReady, setDirectoryReady] = useState(!mapOnly);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(mapOnly);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -65,6 +66,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const search = useRef<HTMLInputElement>(null);
   const me = initial.viewer.id;
   const focus = path[path.length - 1];
+  const choosing = focus.kind === "task" && offer === focus.id;
   const pendingBatch = (focus.kind === "batch" || focus.kind === "delivery") && batchRecovery?.id === focus.id
     ? batchRecovery : undefined;
   const index = useMemo(() => makeIndex(data, opening), [data, opening]);
@@ -97,6 +99,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     const control = new AbortController();
     request.current = control;
     setReading(true);
+    if (!part) setDirectoryReady(false);
     try {
       const query = new URLSearchParams();
       const recovery = !part ? recovering.current : undefined;
@@ -136,6 +139,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         setBatchRecovery(undefined);
       }
       if (!partial) {
+        setDirectoryReady(true);
         recovering.current = undefined;
         fullRead.current = Date.now();
         directoryRoles.current = fresh.roles;
@@ -191,6 +195,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     let last = Date.now();
     return watchVisiblePage(async (abort, foreground) => {
       if (request.current || sending.current) return;
+      // A role can rotate without an inbox event. Keep the search, but
+      // recheck its recipients when the person returns to choose one.
+      if (foreground && choosing) {
+        await refresh(pages);
+        return;
+      }
       try {
         const query = new URLSearchParams({ signal: "1" });
         if (watchedEvent) query.set("watch", watchedEvent);
@@ -242,7 +252,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);
@@ -485,7 +495,15 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
-            offer={offer} handOver={id => navigate([...path, { kind: "person", id }], focus.id)}
+            offer={offer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}
+            chooseColleague={open => {
+              setOffer(open ? focus.id : undefined);
+              if (open && (!directoryReady || Date.now() - fullRead.current > 20000)) void refresh(pages);
+            }}
+            handOver={id => {
+              navigate([...path, { kind: "person", id }], focus.id);
+              requestAnimationFrame(() => focusRecovery(panel.current?.querySelector("h2") ?? panel.current));
+            }}
             history={!!pages.before} latest={() => refresh({ ...pages, before: undefined }, "inbox")}
             older={() => { if (data.inbox.nextBefore) void refresh({ ...pages, before: data.inbox.nextBefore }, "inbox"); }} />
           <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {

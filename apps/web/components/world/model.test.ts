@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
+import { changedHandoffs, entryKey, forgetConversation, handoffDirectory, home, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -20,6 +20,27 @@ function organization(): Data {
 }
 
 describe("shared world navigation", () => {
+  it("finds a handoff recipient by name, role and its own circle in a large directory", () => {
+    const data = organization();
+    data.people[1].name = "Zoë Rivera #one";
+    data.people[499].name = "Zoë Rivera #two";
+    data.circles[0].name = "Market";
+    data.circles[9].name = "Pickup";
+    data.roles[0].name = data.roles[9].name = "Collection lead";
+    data.roles.push({ ...data.roles[0], id: "extra", name: "Dispatcher", memberIds: ["499"] });
+    const find = handoffDirectory(makeIndex(data), data.viewer.id);
+    expect(find("")).toHaveLength(499);
+    expect(find("")).not.toContainEqual(expect.objectContaining({ id: data.viewer.id }));
+    expect(find("zoe rivera")).toHaveLength(2);
+    expect(find("market Zoë lead")).toMatchObject([{ id: "1", name: "Zoë Rivera #one", detail: "Collection lead · Market" }]);
+    expect(find(" Pickup   ZOE ")).toMatchObject([{ id: "499", name: "Zoë Rivera #two", detail: "Collection lead · Pickup" }]);
+    expect(find("dispatcher Pickup")).toEqual([]);
+    data.roles[9].memberIds = [];
+    expect(handoffDirectory(makeIndex(data), data.viewer.id)("pickup zoe")).toEqual([]);
+    data.roles = [];
+    expect(handoffDirectory(makeIndex(data), data.viewer.id)("#two")).toMatchObject([{ id: "499", detail: "Member" }]);
+  });
+
   it("links only a role's own and explicitly shared circle stages, prioritizing server held totals", () => {
     const data = organization();
     const role = data.roles[0];

@@ -213,6 +213,8 @@ export function makeIndex(data: Data, mapOnly = false) {
   const descriptions = new Map<string, string[]>();
   for (const c of data.circles) descriptions.set(entryKey({ kind: "circle", id: c.id }), [c.purpose]);
   const circleNames = new Map(data.circles.map(c => [c.id, c.name]));
+  const roleLabel = (role: Data["roles"][number]) =>
+    [role.name, circleNames.get(role.circleId)].filter(Boolean).join(" · ");
   const responsibilities = new Map<string, Entry[]>();
   const roleEntries = data.roles.map(r => {
     const holders = [...new Set(r.memberIds)].flatMap(id => people.get(id) ?? []);
@@ -229,10 +231,32 @@ export function makeIndex(data: Data, mapOnly = false) {
   })), ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
   const byKey = new Map(search.map(e => [entryKey(e), e]));
   const mine = tasks.filter((_, i) => data.actions[i].canComplete).sort(dueFirst);
-  return { company, byCircle, roles, responsibilities, directory, locations, places, people, batches, search,
+  return { company, byCircle, roles, roleLabel, responsibilities, directory, locations, places, people, batches, search,
     find: directorySearch(search, descriptions), byKey, mine, circles };
 }
 export type WorldIndex = ReturnType<typeof makeIndex>;
+
+// Build this only while choosing a recipient. Keep the roster's privacy-safe
+// labels and match each role with its own circle, never another assignment.
+export function handoffDirectory(index: WorldIndex, viewerId: string) {
+  const rows = [...index.people].filter(([id]) => id !== viewerId).map(([id, name]) => {
+    const labels = (index.roles.get(id) ?? []).map(index.roleLabel);
+    return { id, name, key: normalize(name), roles: labels.map(label => ({ label, key: normalize(label) })) };
+  }).sort((a, b) => a.key.localeCompare(b.key, "en"));
+  return (query: string): Entry[] => {
+    const terms = normalize(query).split(" ");
+    const results: Entry[] = [];
+    for (const row of rows) {
+      const remaining = terms.filter(term => !row.key.includes(term));
+      const roles = remaining.length ? row.roles.filter(role => remaining.every(term => role.key.includes(term))) : row.roles;
+      if (remaining.length && !roles.length) continue;
+      const detail = roles.slice(0, 2).map(role => role.label).join("\n") || "Member";
+      results.push({ id: row.id, name: row.name, kind: "person",
+        detail: roles.length > 2 ? detail + " +" + (roles.length - 2) : detail });
+    }
+    return results;
+  };
+}
 
 export function locate(data: Data, index: WorldIndex, focus: Focus, priorRoom?: string): Location {
   const batch = focus.kind === "batch" ? index.company.records.get(focus.id) : null;
