@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
-import { visibleBatches } from "./company";
+import { outboundSummary, visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
 import { DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
@@ -365,7 +365,7 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
   const heldElsewhere = flow.totals.stages.reduce((sum, item, i) =>
     sum + (stage === undefined || stage === i ? item.held : 0), 0) - open.filter(b => b.status === "held").length;
   function row(b: Batch) {
-    const label = b.status === "active" ? flow.stages[b.stage].name : statusLabel(flow, b);
+    const label = b.status === "active" ? flow.stages[b.stage].name : outboundSummary(b) ?? statusLabel(flow, b);
     return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
   }
   return <div className={s.stack}>

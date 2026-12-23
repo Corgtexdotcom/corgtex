@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import { outboundSummary } from "./company";
 import { type Entry, type PanelProps, type WorldIndex } from "./model";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
@@ -51,9 +52,8 @@ export function CompanyPanel({ focus, index, go, data }: Props) {
   const moving = new Set(trips.map(j => j.batch.id));
   const history: Entry[] = endpoint.loads.filter(b => !moving.has(b.id)).map(b => ({
     kind: "batch", id: b.id, name: b.label, question: !!b.question,
-    detail: b.delivery?.direction === "outbound" && b.delivery.arrivedAt ? "Delivered" :
-      b.status === "incoming" ? "Inbound" : b.status === "active" ? "In production" : b.status === "held" ? "On hold" :
-      b.status === "rejected" ? "Rejected" : "Shipped",
+    detail: outboundSummary(b) ?? (b.status === "incoming" ? "Inbound" : b.status === "active" ? "In production" :
+      b.status === "held" ? "On hold" : b.status === "rejected" ? "Rejected" : "Shipped"),
   }));
   return <>
     <small className={s.eyebrow}>{endpoint.detail}</small>
