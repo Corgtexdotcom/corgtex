@@ -39,20 +39,58 @@ export function retireBatch(data: Data, id: string): Data {
   };
 }
 
-// Paging can replace the entire conversation. Only compare events that
-// survived both authorized reads, never infer a withdrawal from a page edge.
-type Handoff = Pick<Data["inbox"]["items"][number], "id" | "actionId" | "actionStatus" | "actionUpdatedAt">;
-export function changedHandoffs(previous: Handoff[], current: Handoff[]) {
+type Message = Data["inbox"]["items"][number];
+type Handoff = Pick<Message, "id" | "actionId" | "actionStatus" | "actionUpdatedAt"> & { status?: Message["status"] };
+export function changedHandoffs(previous: Handoff[], current: Handoff[], sameLatestPage = false) {
   const known = new Map(previous.map(item => [item.id, item]));
   const changed = new Set<string>();
   for (const item of current) {
     const prior = known.get(item.id);
+    known.delete(item.id);
     if (!prior || (prior.actionId === item.actionId && prior.actionStatus === item.actionStatus
       && prior.actionUpdatedAt === item.actionUpdatedAt)) continue;
     if (prior.actionId) changed.add(prior.actionId);
     if (item.actionId) changed.add(item.actionId);
   }
+  // A pinned offer can disappear when its action changes without a chat event.
+  // Recheck the task, but never infer a decision from changing history pages.
+  if (sameLatestPage) {
+    for (const prior of known.values()) {
+      if (prior.status === "pending" && prior.actionId) changed.add(prior.actionId);
+    }
+  }
   return changed;
+}
+
+export function incomingHandoffs(data: Data, people: Map<string, string>): Entry[] {
+  const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
+  const label = (m: Message) => JSON.stringify([people.get(m.senderId), m.actionTitle ?? "Handoff"]);
+  const counts = new Map<string, number>();
+  for (const item of offers) {
+    const key = label(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return offers.map((m, i) => {
+    let detail = people.get(m.senderId) + " offered a handoff";
+    if ((counts.get(label(m)) ?? 0) > 1) {
+      const note = m.body.trim();
+      const preview = note.length > 80 ? note.slice(0, 80) + "…" : note;
+      const sent = new Date(m.createdAt).toLocaleString("en", {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC",
+      });
+      detail = [people.get(m.senderId), "Offer " + (i + 1), sent + " UTC", preview].filter(Boolean).join(" · ");
+    }
+    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail };
+  });
+}
+
+// Prefer the decision when the original offer has fallen outside recent history.
+export function conversationItems(data: Data, peer: string, handoffId?: string) {
+  const messages = data.inbox.items.filter(m => personId(m, data) === peer).reverse();
+  const selected = handoffId ? messages.find(m => m.id === handoffId || m.offerId === handoffId) : undefined;
+  const pending = messages.filter(m => m !== selected && m.status === "pending");
+  const regular = messages.filter(m => m !== selected && m.status !== "pending");
+  return { selected, pending, regular };
 }
 
 // A decision receipt settles the invitation, but it isn't a fresh assignment.
@@ -74,7 +112,7 @@ export function forgetConversation(data: Data, peer: string): Data {
   return { ...data, inbox: { items, peerId: null, nextBefore: null } };
 }
 
-export type Focus = { kind: string; id: string; stage?: number };
+export type Focus = { kind: string; id: string; stage?: number; handoffId?: string };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {
   base?: string;

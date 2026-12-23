@@ -8,7 +8,7 @@ import s from "./world.module.css";
 
 function Glyph({ kind }: { kind: string }) {
   const Icon = ({ agent: Bot, task: CheckSquare, circle: Building2, flow: Factory, batch: Package, stage: Box,
-    delivery: Truck, supplier: Warehouse, customer: MapPin, person: UserRound, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
+    delivery: Truck, supplier: Warehouse, customer: MapPin, person: UserRound, handoff: ArrowRightLeft, role: Users } as Record<string, typeof Bot>)[kind] ?? Box;
   return <Icon size={17} aria-hidden />;
 }
 
@@ -20,7 +20,8 @@ export function Badge({ entry }: { entry: Entry }) {
 export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
   const due = entry.due && new Date(entry.due);
   const overdue = due && due.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10);
-  return <button className={s.item} data-kind={entry.kind} aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
+  return <button className={s.item} data-kind={entry.kind} data-offer={entry.kind === "handoff" ? entry.id : undefined}
+    aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}
       {due && <small className={overdue ? s.overdue : undefined}>
@@ -31,15 +32,18 @@ export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]
   </button>;
 }
 
-export function Rows({ entries, go, focus, empty, size = 12 }: {
-  entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number;
+export function Rows({ entries, go, focus, empty, size = 12, revealOffer }: {
+  entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number; revealOffer?: string;
 }) {
   const [limit, setLimit] = useState(size);
   if (!entries.length) return empty ?? null;
+  // Reveal the page containing the returning selection before restoring focus.
+  const target = revealOffer ? entries.findIndex(e => e.kind === "handoff" && e.id === revealOffer) : -1;
+  const visible = Math.max(limit, Math.ceil((target + 1) / size) * size);
   return <div className={s.rows}>
-    {entries.slice(0, limit).map(e => <Line key={entryKey(e)} entry={e} go={go}
+    {entries.slice(0, visible).map(e => <Line key={entryKey(e)} entry={e} go={go}
       active={focus && matches(focus, e)} />)}
-    {entries.length > limit && <button className={s.link} onClick={() => setLimit(n => n + size)}>Show more</button>}
+    {entries.length > visible && <button className={s.link} onClick={() => setLimit(visible + size)}>Show more</button>}
   </div>;
 }
 

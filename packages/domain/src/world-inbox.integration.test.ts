@@ -3,7 +3,7 @@ import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, returnActionToDraft, updateAction } from "./actions";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
-import { readWorld, worldInboxSignal } from "./world";
+import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -172,12 +172,17 @@ describe("direct conversations and consensual action handoffs", () => {
       kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Next pickup?",
     });
     expect(await signal()).toMatchObject({ event: newer.id, chat: true, watchExpired: false });
+    const history = () => readWorldUpdate(owner.actor, workspaceId, {
+      part: "inbox", peerId: partner.memberId, before: sent.id, watch: sent.id,
+    });
+    expect((await history()).changes.inbox?.items).toEqual([]);
     await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
     expect(await signal()).toMatchObject({ event: newer.id, chat: true, watchExpired: true });
     await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: true } });
     expect(await signal()).toMatchObject({ event: newer.id, watchExpired: true });
     await expect(readWorld(owner.actor, workspaceId, { peerId: partner.memberId, watch: sent.id }))
       .rejects.toMatchObject({ status: 404 });
+    await expect(history()).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect((await readWorld(owner.actor, workspaceId)).inbox.items).toMatchObject([{ id: newer.id }]);
     expect(await worldInboxSignal(partner.actor, workspaceId, sent.id)).toMatchObject({ event: null, watchExpired: true });
     await expect(worldInboxSignal(owner.actor, workspaceId, "invalid")).rejects.toMatchObject({ status: 400 });
