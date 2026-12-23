@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
 import { TaskProposal } from "@/components/TaskProposal";
+import { ChooseWorkspace } from "@/components/WorkspaceRecovery";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
@@ -261,6 +262,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
       {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
         onClick={() => void refresh({ recheck: error.check })}>{t.check}</button> :
         error.code !== "invalid" && <a href={base + "/today?focus=1"}>{t.retry}</a>}
+      {error.code === "unavailable" && <ChooseWorkspace />}
     </p>}
     {snapshot && <fieldset className={styles.surface} disabled={busy || error?.code === "unknown"}>
       {panel === "queue" && groups ? <div className={styles.list}>
