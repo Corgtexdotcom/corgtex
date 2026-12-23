@@ -72,12 +72,16 @@ export type WorldFlow = Definition & {
   };
 };
 export type WorldBatchState = z.infer<typeof batchState>;
+type PartialReceipt = Pick<WorldBatchState, "received" | "status" | "scrap" | "delivery"> & {
+  id: string; label: string; at: string;
+};
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;
   latestReceiptBatchId?: string;
+  receipts?: { page: number; more: boolean; items: PartialReceipt[] };
   dispatchEta?: string;
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };

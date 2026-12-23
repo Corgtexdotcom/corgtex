@@ -265,7 +265,45 @@ describe("World production operations", () => {
       expectedUnits: 100, received: 25, latestReceiptBatchId: secondId, status: "shipped", delivery: { direction: "outbound" },
     });
     expect(delivered.events.map(event => event.version)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
-    expect((await read(owner.actor, workspaceId, [], { batchId })).selectedBatch).toBeNull();
+    expect(delivered.receipts).toBeUndefined();
+    const traced = await read(owner.actor, workspaceId, visible, { batchPage: 2, batchId, receiptPage: 1 });
+    expect(traced.selectedBatch?.receipts).toMatchObject({ page: 1, more: false, items: [
+      { id: stockId, label: "Run 24 · 1–60", received: 60 },
+      { id: secondId, label: "Run 24 · 61–75", received: 15 },
+    ] });
+    expect((await read(owner.actor, workspaceId, [], { batchId, receiptPage: 1 })).selectedBatch).toBeNull();
+  });
+
+  it("pages partial receipts by arrival, even when the oldest stock was rejected and newer receipts displaced it", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const { batchId } = await submit({ ...receive(flowId), kind: "expect", eta: new Date(Date.now() + 3600000).toISOString() });
+    if (!batchId) throw new Error("Missing order");
+    const view = async (receiptPage: number) => (await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId, receiptPage,
+    })).changes.selectedBatch!;
+    for (let version = 1; version <= 9; version++) {
+      await submit({ kind: "arrive", requestId: randomUUID(), batchId, version, units: 10 });
+    }
+    const first = (await view(1)).receipts!.items[0].id;
+    await submit(advance(first, 1, 10));
+    await submit(advance(first, 2, 10));
+    await command(partner.actor, workspaceId, advance(first, 3, 6));
+    await command(partner.actor, workspaceId, {
+      kind: "resolve", requestId: randomUUID(), batchId: first, version: 4, decision: "reject", note: "Bent housing",
+    });
+    const source = await view(1);
+    expect(source.events).toHaveLength(8);
+    expect(source.events.some(e => e.receiptBatchId === first)).toBe(false);
+    const earlier = source.receipts!;
+    const later = (await view(2)).receipts!;
+    expect(earlier.more).toBe(true);
+    expect(later.more).toBe(false);
+    expect(earlier.items[0]).toMatchObject({ id: first, received: 10, scrap: 10, status: "rejected" });
+    expect([...earlier.items, ...later.items].map(r => r.label)).toEqual(
+      Array.from({ length: 9 }, (_, i) => `Run 24 · ${i * 10 + 1}–${i * 10 + 10}`));
+    await expect(view(0)).rejects.toMatchObject({ status: 400 });
   });
 
   it("rolls back the balance change when the original order cannot be verified", async () => {

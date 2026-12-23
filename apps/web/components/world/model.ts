@@ -118,6 +118,8 @@ export type PanelProps = {
   base?: string;
   focusEnabled?: boolean;
   flowPage?: number;
+  receiptPage?: number;
+  changeReceipts?: (page?: number) => Promise<boolean>;
   data: Data;
   focus: Focus;
   go: (kind: string, id?: string, stage?: number) => void;

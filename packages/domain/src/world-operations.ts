@@ -126,12 +126,36 @@ async function restoreReceiptLinks(tx: Tx, workspaceId: string, visible: Map<str
   for (const { id, stockId } of links) visible.get(id)!.latestReceiptBatchId = stockId;
 }
 
-type Page = { flowPage?: number; batchPage?: number; batchId?: string };
+// Page the source ledger in arrival order. Later deliveries append to the
+// list, and a stock change never moves an earlier receipt to another page.
+async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, page: number) {
+  const limit = 6;
+  const rows = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue; at: Date }[]>`
+    SELECT stock.id, stock.label, stock.state, receipt."createdAt" AS "at"
+    FROM (
+      SELECT e.command->>'receiptBatchId' AS id, e.version, e."createdAt"
+      FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = ${workspaceId} AND e."flowId" = ${source.flowId} AND e."batchId" = ${source.id}
+        AND e.version <= ${source.version} AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
+      ORDER BY e.version LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}
+    ) receipt
+    JOIN "WorldBatch" stock ON stock.id = receipt.id
+      AND stock."workspaceId" = ${workspaceId} AND stock."flowId" = ${source.flowId}
+    ORDER BY receipt.version`;
+  const items = rows.slice(0, limit).map(({ id, label, state, at }) => {
+    const { received, status, scrap, delivery } = parseRecord(batchState.safeParse(state));
+    return { id, label, at: at.toISOString(), received, status, scrap, delivery };
+  });
+  return { page, items, more: rows.length > limit };
+}
+
+type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
-  { flowPage = 1, batchPage = 1, batchId }: Page = {},
+  { flowPage = 1, batchPage = 1, batchId, receiptPage }: Page = {},
 ): Promise<WorldOperations> {
-  invariant([flowPage, batchPage].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
+  invariant([flowPage, batchPage, receiptPage ?? 1].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
+    && (receiptPage === undefined || batchId !== undefined)
     && (batchId === undefined || worldBatchId.safeParse(batchId).success),
     400, "INVALID_INPUT", "Invalid operations page.");
   return prisma.$transaction(async tx => {
@@ -240,11 +264,15 @@ export async function readWorldOperations(
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), canAct, events: history.get(id) ?? [] });
     }
     await restoreReceiptLinks(tx, workspaceId, visible);
+    const selectedBatch = batchId ? visible.get(batchId) ?? null : null;
+    if (receiptPage && selectedBatch?.latestReceiptBatchId) {
+      selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, receiptPage);
+    }
     const moreBatches = rows.length > batchLimit;
     return {
       flows, batches: page.map(row => visible.get(row.id)!),
       deliveries: trips.map(row => visible.get(row.id)!), hasMoreDeliveries: transit.length > batchLimit,
-      selectedBatch: batchId ? visible.get(batchId) ?? null : null,
+      selectedBatch,
       canCreate: viewer.admin, hasMore: moreFlows || moreBatches,
       hasMoreFlows: moreFlows, hasMoreBatches: moreBatches,
     };

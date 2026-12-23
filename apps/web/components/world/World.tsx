@@ -14,7 +14,10 @@ import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
 
 type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; flowPage?: number; mapOnly?: boolean };
-type Pages = { flowPage: number; batchPage: number; before?: string; peerId?: string };
+type Pages = {
+  flowPage: number; batchPage: number; before?: string; peerId?: string;
+  receipts?: { batchId: string; page: number };
+};
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
 type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
@@ -116,9 +119,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       const watch = recovery?.offerId ?? (next.peerId && (!part || part === "inbox")
         ? lastPage.current.inbox.items.find(item => personId(item, initial) === next.peerId)?.id : undefined);
       if (watch) query.set("watch", watch);
-      for (const [k, v] of Object.entries(next)) if (v) query.set(k, String(v));
+      const { receipts, ...params } = next;
+      for (const [k, v] of Object.entries(params)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
-      if (selectedBatch.current && (!part || part === "operations")) query.set("batchId", selectedBatch.current);
+      if (selectedBatch.current && (!part || part === "operations")) {
+        query.set("batchId", selectedBatch.current);
+        if (receipts?.batchId === selectedBatch.current) query.set("receiptPage", String(receipts.page));
+      }
       if (part === "operations" && selectedStage.current?.stage !== undefined) {
         query.set("flowId", selectedStage.current.id);
         query.set("stage", String(selectedStage.current.stage));
@@ -260,7 +267,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
         const expired = Date.now() - fullRead.current > 180000;
         const showsStages = focus.kind === "role" || focus.kind === "circle";
-        const updateRoutes = (place.kind !== "room" || showsStages) && Date.now() - lastOperations.current > 20000;
+        const updateRoutes = (foreground && pages.receipts?.batchId === focus.id)
+          || ((place.kind !== "room" || showsStages) && Date.now() - lastOperations.current > 20000);
         const updateAgent = watchAgent && Date.now() - last > 5500;
         // A new chat must not replace the page of history someone is reading.
         const incoming = !pages.before && signal.event !== seen.current;
@@ -298,6 +306,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       ? focus.handoffId : undefined);
     if (next.kind !== "person" || next.id !== recovering.current?.peerId) recovering.current = undefined;
     selectedBatch.current = selectedLoad(index.company, next, selectedBatch.current);
+    if (pages.receipts && next.id !== pages.receipts.batchId) setPages({ ...pages, receipts: undefined });
     selectedStage.current = next.kind === "stage" ? next : undefined;
     setTerm("");
     setOffer(handoff);
@@ -562,6 +571,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+            receiptPage={pages.receipts?.batchId === focus.id ? pages.receipts.page : undefined}
+            changeReceipts={async page => {
+              if (page) return refresh({ ...pages, receipts: { batchId: focus.id, page } }, "operations");
+              setPages({ ...pages, receipts: undefined });
+              return true;
+            }}
             offer={offer} returnOffer={returnOffer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}
             chooseColleague={open => {
               setOffer(open ? focus.id : undefined);
