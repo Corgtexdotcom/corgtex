@@ -99,6 +99,21 @@ describe("practice handoff", () => {
     expect(html).toMatch(/<button[^>]+data-step="CLAIM"[^>]+disabled=""/);
   });
 
+  it.each(["en", "es"] as const)("identifies the remaining volunteer after reinstatement in %s", locale => {
+    const board = exampleBoard({ method: "SHIFT", eligibleIds: ["A", "B"] }, "A");
+    board.members.push({ id: "B", name: "Sam" });
+    board.items[0].activeIds = ["lead", "B"];
+    const previous = render({}, locale, "A", true, board);
+    expect(previous).toContain(locale === "en" ? "(1 of 2)" : "(1 de 2)");
+    expect(previous).toContain(locale === "en" ? "Only Sam can claim" : "Solo Sam puede aceptar");
+    expect(previous).toContain(locale === "en" ? "No longer eligible" : "Ya no puede participar");
+    expect(previous).toContain("Use the original slot");
+    expect(previous).not.toContain("data-step=");
+    const remaining = render({}, locale, "B", true, { ...board, memberId: "B" });
+    expect(remaining).toContain('data-step="CLAIM"');
+    expect(remaining).not.toContain('data-step="RELEASE"');
+  });
+
   it("carries the same opening through both page links while latest and detail links clear it", () => {
     const through = "ec9c7f5a-184f-47c1-acd3-61b21e860d5f";
     const html = render({}, "en", "lead", false, { page: 2, hasMore: true, through });

@@ -67,13 +67,15 @@ function VotePreview({ state }: { state: PracticeState }) {
   );
 }
 
-function NextStep({ state, person }: { state: PracticeState; person: Lookup["person"] }) {
+function NextStep({ state, person, soleVolunteer }: { state: PracticeState; person: Lookup["person"]; soleVolunteer?: string }) {
   const t = useTranslations("practices");
   if (state.phase !== "OPEN") {
     return t(`next.${state.phase}`);
   }
   const lead = person(state.leadId);
-  if (state.method === "SHIFT") return t("next.volunteer");
+  if (state.method === "SHIFT") {
+    return soleVolunteer ? t("next.onlyVolunteer", { name: person(soleVolunteer) }) : t("next.volunteer");
+  }
   if (state.method === "ADVICE" && state.amountCents === undefined) return t("next.quote", { lead });
   const responses = state.method === "ADVICE" ? state.advice : state.decisions;
   const missing = state.eligibleIds.filter(id => !Object.hasOwn(responses, id)).length;
@@ -84,12 +86,15 @@ function NextStep({ state, person }: { state: PracticeState; person: Lookup["per
   return t("next.decide", { lead });
 }
 
-function Participants({ record, person }: { record: PracticeRecord; person: Lookup["person"] }) {
+function Participants({ state, active, person, qualified }: {
+  state: PracticeState; active: ReadonlySet<string>; person: Lookup["person"]; qualified: number;
+}) {
   const t = useTranslations("practices");
-  const { state, activeIds } = record;
+  const total = state.eligibleIds.length;
+  const count = qualified === total ? total : t("qualifiedCount", { qualified, total });
   return (
-    <details data-handoff="participants" className={styles.responses} open={state.eligibleIds.length <= 6}>
-      <summary>{t(`participants.${state.method}`)} ({state.eligibleIds.length})</summary>
+    <details data-handoff="participants" className={styles.responses} open={total <= 6}>
+      <summary>{t(`participants.${state.method}`)} ({count})</summary>
       <ul>
         {state.eligibleIds.map(id => {
           const choice = state.decisions[id];
@@ -98,7 +103,7 @@ function Participants({ record, person }: { record: PracticeRecord; person: Look
             : state.method === "ADVICE" ? state.advice[id] ?? t("noAdvice") : choice ? t(`choice.${choice}`) : t("missing");
           return (
             <li key={id}>
-              <b>{person(id)}{!activeIds.includes(id) && " · " + t("unavailable")}</b>
+              <b>{person(id)}{!active.has(id) && " · " + t("unavailable")}</b>
               <span className={choice === "BLOCK" ? styles.block : undefined}>{status}</span>
             </li>
           );
@@ -161,8 +166,12 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
   const actions = practiceActions(state, { memberId, isAdmin, activeIds, now });
   const active = phase === "ACTIVE";
   const open = phase === "OPEN";
+  const currentMembers = new Set(activeIds);
+  const volunteers = method === "SHIFT" ? state.eligibleIds.filter(id => currentMembers.has(id)) : undefined;
   const link = `?case=${encodeURIComponent(caseId)}`;
-  const [stale, setStale] = useState<"expired" | "conflict">();
+  // Membership changes can leave both version and phase unchanged. Only
+  // suppress the rejected snapshot while waiting for a fresh server render.
+  const [stale, setStale] = useState<{ record: PracticeRecord; reason: "expired" | "conflict" }>();
 
   // Do not continue showing a trial as effective on a tab that stayed open past expiry.
   useEffect(() => {
@@ -174,20 +183,29 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
       const delay = deadline - Date.now();
       if (delay > 0) timer = setTimeout(check, Math.min(delay, 2_147_000_000));
       else {
-        setStale("expired");
+        setStale({ record, reason: "expired" });
         router.refresh();
       }
     };
     check();
     return () => clearTimeout(timer);
-  }, [active, endsAt, now, open, phase, router]);
+  }, [active, endsAt, now, open, phase, record, router]);
 
-  if (stale) return (
+  if (stale?.record === record) return (
     <p role="alert">
-      {t(stale === "expired" ? "refreshing" : "stale")}{" "}
+      {t(stale.reason === "expired" ? "refreshing" : "stale")}{" "}
       <a className="nr-link" href={link}>{t("reload")}</a>
     </p>
   );
+
+  function conflictMessage() {
+    if (phase === "REVIEW") return t("reviewChanged");
+    if (method === "SHIFT") {
+      if (active && state.ownerId) return t("covered", { name: person(state.ownerId) });
+      if (open && state.eligibleIds.includes(memberId) && !currentMembers.has(memberId)) return t("shiftEligibilityChanged");
+    }
+    return t("updated");
+  }
 
   return (
     <article className={styles.card} data-method={method} data-case-id={caseId} data-version={version} data-phase={phase} data-ready={ready}>
@@ -202,13 +220,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
         <p className={styles.meta}>{t("revision", { number: state.revision })} · {t("ends")} <time dateTime={endsAt}>{date(endsAt)}</time></p>
       </header>
       <div className={styles.body}>
-        {updated && (
-          <ConflictNotice>
-            {method === "SHIFT" && active && state.ownerId
-              ? t("covered", { name: person(state.ownerId) })
-              : t(phase === "REVIEW" ? "reviewChanged" : "updated")}
-          </ConflictNotice>
-        )}
+        {updated && <ConflictNotice>{conflictMessage()}</ConflictNotice>}
         <div className={styles.summary}>
           <div className={styles.situation}>
             <h3>{active ? t("now") : open ? t("proposed") : t("previousTerms")}</h3>
@@ -242,14 +254,15 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
           </div>
         )}
         <div className={styles.notice}>
-          <b>{t("nextLabel")}</b> <NextStep state={state} person={person} />
+          <b>{t("nextLabel")}</b> <NextStep state={state} person={person}
+            soleVolunteer={volunteers?.length === 1 && volunteers[0] !== memberId ? volunteers[0] : undefined} />
         </div>
         {method === "BALLOT" && <VotePreview state={state} />}
-        <Participants record={record} person={person} />
+        <Participants state={state} active={currentMembers} person={person} qualified={volunteers?.length ?? state.eligibleIds.length} />
         {actions.length > 0 && (
           <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
             onConflict={() => {
-              setStale("conflict");
+              setStale({ record, reason: "conflict" });
               onConflict();
               router.refresh();
             }} />
