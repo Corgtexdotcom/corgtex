@@ -339,22 +339,34 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     setNotice(undefined);
     setBatchRecovery({ id, text, label });
   }
+  // A receipt or denial supersedes the cached assignment even if the next read fails.
+  function forgetTask(id: string) {
+    setData(previous => ({
+      ...previous,
+      actions: previous.actions.filter(action => action.id !== id),
+      inbox: { ...previous.inbox, items: previous.inbox.items.filter(item => item.actionId !== id) },
+    }));
+  }
   const send: PanelProps["send"] = async (command, success) => {
     if (sending.current) return null;
     sending.current = true;
     setBusy(true);
     setNotice(undefined);
     try {
-      const payload = JSON.stringify(command);
-      if (retry.current?.payload !== payload) retry.current = { payload, requestId: crypto.randomUUID() };
       const kind = String(command.kind);
-      const input = kind === "COMPLETE" || kind === "STEP" || kind.startsWith("AGENT_") ? command : { ...command, requestId: retry.current.requestId };
+      let input = command;
+      if (kind !== "COMPLETE" && kind !== "STEP" && !kind.startsWith("AGENT_")) {
+        const payload = JSON.stringify(command);
+        if (retry.current?.payload !== payload) retry.current = { payload, requestId: crypto.randomUUID() };
+        input = { ...command, requestId: retry.current.requestId };
+      }
       const response = await fetch(api, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
       });
       const result = await response.json();
       const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
       const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
+      const completionId = kind === "COMPLETE" && typeof command.actionId === "string" ? command.actionId : undefined;
       if (!response.ok) {
         if (response.status === 401) setDenied(true);
         const code = result.error?.code;
@@ -367,9 +379,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           else recoverHandoff(offerId, text);
           return null;
         }
+        if (completionId && response.status >= 500) throw Error();
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
+        if (completionId && needsRefresh && !refreshed) forgetTask(completionId);
         if (batchId && needsRefresh && !refreshed) {
           recoverBatch(batchId, result.error?.message || "The batch or your access changed.");
           return null;
@@ -389,6 +403,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           : result.error?.message || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
+      if (completionId && (result?.id !== completionId || result.status !== "COMPLETED")) throw Error();
       if (batchId && (result?.batchId !== batchId || typeof command.version !== "number"
         || result.version !== command.version + 1)) throw Error();
       retry.current = null;
@@ -397,6 +412,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part);
+      if (completionId) {
+        if (!refreshed) {
+          forgetTask(completionId);
+          setNotice({ text: "Result saved. Refresh to see the latest tasks.", stale: true });
+        }
+        return result;
+      }
       if (!refreshed && batchId) {
         recoverBatch(batchId, success + ".", index.company.records.get(batchId)?.label);
         return result;
@@ -408,6 +430,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
       return result;
     } catch {
+      // A lost reply may follow a committed write. Recheck before enabling another submission.
+      if (command.kind === "COMPLETE") setTaskRefresh(previous => previous + 1);
       setNotice({ error: true, stale: true, text: "Couldn’t verify the change. Refresh before trying again." });
       return null;
     } finally {

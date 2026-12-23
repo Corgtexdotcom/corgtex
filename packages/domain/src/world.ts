@@ -18,8 +18,12 @@ const query = z.strictObject({
   watch: z.uuid().optional(),
 });
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
-const completion = z.strictObject({
-  kind: z.literal("COMPLETE"), actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
+const taskRevision = z.strictObject({
+  actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
+});
+const stepCommand = taskRevision.extend({ kind: z.literal("STEP"), checklistItemId: id });
+const completion = taskRevision.extend({
+  kind: z.literal("COMPLETE"), completedVia: z.string().trim().min(1).max(2000).optional(),
 });
 
 // Clients compare this value only to discard stale views. The server always
@@ -136,14 +140,14 @@ export async function commandWorld(actor: AppActor, workspaceId: string, body: u
   invariant(access.memberId === memberId, 409, "SOURCE_CHANGED", "Sign-in changed. Reload the workspace.");
   switch (command.kind) {
     case "STEP": {
-      const step = completion.extend({ kind: z.literal("STEP"), checklistItemId: id }).safeParse(command);
+      const step = stepCommand.safeParse(command);
       invariant(step.success, 400, "INVALID_INPUT", "Select the current step.");
       await prisma.$transaction(tx => completeFocusStep(tx, actor, workspaceId, step.data.actionId, step.data));
       return { id: step.data.actionId };
     }
     case "COMPLETE": {
       const input = completion.safeParse(command);
-      invariant(input.success, 400, "INVALID_INPUT", "Select a current action.");
+      invariant(input.success, 400, "INVALID_INPUT", "Select a current task and describe the result in up to 2,000 characters.");
       return completeWorldAction(actor, workspaceId, input.data);
     }
     case "AGENT_REPLY":

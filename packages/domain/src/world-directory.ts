@@ -255,7 +255,7 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
 }
 
 export async function completeWorldAction(actor: AppActor, workspaceId: string, command: {
-  actionId: string; expectedVersion: number; expectedUpdatedAt: string;
+  actionId: string; expectedVersion: number; expectedUpdatedAt: string; completedVia?: string;
 }) {
   requireSession(actor, workspaceId);
   const { actionId, expectedVersion, expectedUpdatedAt } = command;
@@ -270,7 +270,8 @@ export async function completeWorldAction(actor: AppActor, workspaceId: string, 
     // completeAction is an MCP-only command. Direct member writes follow the
     // same writer (and lineage, event and audit trail) as the Actions and Focus views.
     await updateAction(actor, { workspaceId, actionId, expectedVersion, status: "COMPLETED",
-      completedVia: "Marked complete by the assignee in World.", _tx: tx });
+      // Older World tabs sent only the task revision.
+      completedVia: command.completedVia ?? "Marked complete by the assignee in World.", _tx: tx });
     return { id: actionId, status: "COMPLETED" as const };
   });
 }
