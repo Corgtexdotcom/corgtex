@@ -45,14 +45,17 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[]) {
 }
 
 // A decision receipt settles the invitation, but it isn't a fresh assignment.
-// Keep other offers intact and don't guess who owns a task that may have moved.
-export function retireOffer(data: Data, offerId: string, assignmentChanged: boolean): Data {
+// A change of membership also invalidates the old private conversation.
+export type HandoffScope = "offer" | "assignment" | "conversation";
+export function retireOffer(data: Data, offerId: string, scope: HandoffScope): Data {
   const offer = data.inbox.items.find(item => item.id === offerId && item.status === "pending");
   if (!offer) return data;
+  const peer = personId(offer, data);
+  const items = data.inbox.items.filter(item => scope === "conversation" ? personId(item, data) !== peer : item.id !== offerId);
   return {
     ...data,
-    inbox: { ...data.inbox, items: data.inbox.items.filter(item => item.id !== offerId) },
-    actions: assignmentChanged ? data.actions.filter(action => action.id !== offer.actionId) : data.actions,
+    inbox: scope === "conversation" ? { items, peerId: null, nextBefore: null } : { ...data.inbox, items },
+    actions: scope === "offer" ? data.actions : data.actions.filter(action => action.id !== offer.actionId),
   };
 }
 

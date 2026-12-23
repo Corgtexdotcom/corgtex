@@ -261,15 +261,20 @@ describe("handoff revalidation", () => {
     } as const;
     const other = { ...pending, id: "second", actionId: "a1", actionTitle: "Task 1" };
     data.inbox.items = [pending, other];
-    const closed = retireOffer(data, pending.id, true);
+    const closed = retireOffer(data, pending.id, "assignment");
     expect(closed.inbox.items).toEqual([other]);
     expect(closed.actions).toEqual(data.actions.slice(1));
     expect(makeIndex(closed).mine).toHaveLength(0);
-    expect(retireOffer(closed, pending.id, true)).toBe(closed);
-    const withdrawn = retireOffer(data, pending.id, false);
+    expect(retireOffer(closed, pending.id, "assignment")).toBe(closed);
+    const withdrawn = retireOffer(data, pending.id, "offer");
     expect(withdrawn.inbox.items).toEqual([other]);
     expect(withdrawn.actions).toBe(data.actions);
     expect(data.inbox.items).toHaveLength(2);
+    const separate = { ...pending, id: "third", recipientId: "2", actionId: "a2" };
+    data.inbox.items.push(separate);
+    const removed = retireOffer(data, pending.id, "conversation");
+    expect(removed.inbox).toEqual({ items: [separate], peerId: null, nextBefore: null });
+    expect(removed.actions).toEqual(data.actions.slice(1));
   });
 
   it("distinguishes task changes from paging and message order", () => {
