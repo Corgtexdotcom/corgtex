@@ -131,6 +131,7 @@ describe("world directory and assignment-backed commands", () => {
     ]);
     expect(await getAction(owner.actor, { workspaceId, actionId: command.actionId })).toMatchObject({
       status: "COMPLETED", bodyMd: "Internal notes", assigneeMemberId: owner.memberId,
+      completedVia: "Marked complete by the assignee in World.",
     });
     expect((await readWorldDirectory(owner.actor, workspaceId)).actions).toEqual([]);
     vi.stubEnv("CORGTEX_MEMBER_HOME", "1");

@@ -1,6 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
 import { agentStatus, count, dueFirst, entryKey, handoffDirectory, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
@@ -242,11 +242,67 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
   </div>;
 }
 
+function TaskCompletion({ current, busy, finish, children }: {
+  current?: WorldTask; busy: boolean; finish: (outcome: string) => Promise<void>; children: ReactNode;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  function cancel() {
+    if (busy) return;
+    setDraft(undefined);
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+  if (draft === undefined) return <>
+    <button ref={trigger} className={current?.next ? undefined : s.primary} disabled={busy || !current}
+      onClick={() => {
+        setDraft("");
+        requestAnimationFrame(() => {
+          field.current?.focus({ preventScroll: true });
+          field.current?.scrollIntoView({ block: "center" });
+        });
+      }}><Check size={17} />Mark complete</button>
+    {children}
+  </>;
+  const outcome = draft.trim();
+  const disabled = busy || !current || !outcome;
+  return <form autoComplete="off" onSubmit={event => {
+    event.preventDefault();
+    if (!disabled) void finish(outcome);
+  }} onKeyDown={event => {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.stopPropagation();
+      cancel();
+    }
+  }}>
+    <label>What did you finish?
+      <textarea ref={field} required rows={3} maxLength={2000} value={draft} readOnly={busy}
+        aria-describedby="world-result-info" onChange={event => setDraft(event.target.value)} />
+    </label>
+    <div id="world-result-info" className={s.stack}>
+      {current?.next && <small className={s.warning}>Some steps are still open. Check them before closing this task.</small>}
+      <small>Anyone who can open this task can read the result.</small>
+    </div>
+    <div className={s.row}>
+      <button type="submit" className={s.primary} disabled={disabled}><Check size={16} />Save and complete</button>
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+    </div>
+  </form>;
+}
+
 function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask,
   handOver, offer, chooseColleague, directoryStatus }: Props) {
   const choosing = offer === focus.id;
   const toggle = useRef<HTMLButtonElement>(null);
   const task = data.actions.find(a => a.id === focus.id);
+  const [completion, setCompletion] = useState<"attempted" | "saved">();
+  const receipt = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (completion === "saved") {
+      receipt.current?.focus({ preventScroll: true });
+      receipt.current?.scrollIntoView({ block: "center" });
+    }
+  }, [completion]);
   const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null; stale?: boolean }>();
   const revision = task?.updatedAt;
   const version = task?.version;
@@ -283,7 +339,15 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   const latest = result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
   const detail = latest?.detail;
   const current = detail?.memberId === memberId && detail?.id === focus.id && detail.version === version ? detail : undefined;
-  if (!task) return <p>This task is no longer open or visible.</p>;
+  if (!task && completion === "saved") return <>
+    <h2 ref={receipt} tabIndex={-1}>Task completed</h2>
+    <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id) + "#completion"} name="View outcome" />
+    <button onClick={() => go("home")}>My tasks</button>
+  </>;
+  if (!task) return <>
+    <p>This task is no longer open or visible.</p>
+    {completion && <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id)} name="Check full task" />}
+  </>;
   if (latest?.stale) return <p role="status">This task changed. Refresh to see its current details.</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
@@ -306,16 +370,18 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
     </div>
     {task.canComplete && <>
-      <button className={current?.next ? undefined : s.primary} disabled={busy || !current} onClick={async () => {
-        if (await send({ kind: "COMPLETE", ...actionRevision(task) }, "Task completed")) go("home");
-      }}><Check size={17} />Mark complete</button>
-      <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
-        <ArrowRightLeft size={15} />{choosing ? "Cancel" : "Hand over"}
-      </button>
-      {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
-        choose={handOver} retry={() => chooseColleague(true)}
-        cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
-      {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name="Work through in Focus" />}
+      <TaskCompletion key={task.version + "/" + task.updatedAt} current={current} busy={busy} finish={async completedVia => {
+        setCompletion("attempted");
+        if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia }, "Task completed")) setCompletion("saved");
+      }}>
+        <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
+          <ArrowRightLeft size={15} />{choosing ? "Cancel" : "Hand over"}
+        </button>
+        {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
+          choose={handOver} retry={() => chooseColleague(true)}
+          cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
+        {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name="Work through in Focus" />}
+      </TaskCompletion>
     </>}
     <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name="Open full task" />
   </>;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAction, createActionChecklistItem } from "./actions";
+import { createAction, createActionChecklistItem, getAction } from "./actions";
 import { reassignRole } from "./roles";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
@@ -147,6 +147,8 @@ describe("workspace world transport", () => {
     expect(detail).toMatchObject({ total: 1, done: 0, next: { title: "Inspect crate" }, body: input.bodyMd });
     const step = { kind: "STEP", checklistItemId: detail.next!.id, actionId: action.id,
       expectedUpdatedAt: detail.updatedAt, expectedVersion: detail.version };
+    await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId,
+      command: { ...step, completedVia: "Too early" } })).rejects.toMatchObject({ status: 400 });
     await commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: step });
     const current = await readWorldTask(owner.actor, workspaceId, action.id);
     expect(current).toMatchObject({ done: 1, next: null });
@@ -162,9 +164,18 @@ describe("workspace world transport", () => {
       command: { kind: "ACCEPT", offerId: result.id, requestId: randomUUID() } });
     const task = (await readActionFocus(partner.actor, workspaceId)).items[0];
     expect(task.id).toBe(action.id);
-    await commandWorld(partner.actor, workspaceId, { memberId: partner.memberId, command: {
-      kind: "COMPLETE", actionId: task.id, expectedVersion: task.version, expectedUpdatedAt: task.updatedAt,
-    } });
-    expect((await readWorld(owner.actor, workspaceId)).actions).toEqual([]);
+    const finish = (completedVia: string) => commandWorld(partner.actor, workspaceId, {
+      memberId: partner.memberId, command: { kind: "COMPLETE", actionId: task.id,
+        expectedVersion: task.version, expectedUpdatedAt: task.updatedAt, completedVia },
+    });
+    await expect(finish("  ")).rejects.toMatchObject({ status: 400 });
+    await expect(finish("a".repeat(2001))).rejects.toMatchObject({ status: 400 });
+    const outcome = "Crate intact. Signed receipt 315.";
+    expect(await finish("  " + outcome + "  ")).toEqual({ id: task.id, status: "COMPLETED" });
+    await expect(finish("Replace the receipt")).rejects.toMatchObject({ status: 404 });
+    expect(await getAction(owner.actor, params)).toMatchObject({ completedVia: outcome, status: "COMPLETED" });
+    const after = await readWorld(owner.actor, workspaceId);
+    expect(after.actions).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain(outcome);
   });
 });
