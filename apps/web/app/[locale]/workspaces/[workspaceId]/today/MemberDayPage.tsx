@@ -13,7 +13,7 @@ import { StartWork } from "./StartWork";
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{
-    page?: string; work?: string; start?: string; focus?: string; action?: string | string[];
+    page?: string; work?: string; start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
     batchId?: string | string[]; flowPage?: string | string[];
   }>;
 };
@@ -29,7 +29,10 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   const world = await canOpenWorld(actor, workspaceId);
   const action = view === "today" && world ? search.action : undefined;
-  if (action !== undefined && (typeof action !== "string" || !/^[a-zA-Z0-9_-]{1,191}$/.test(action))) notFound();
+  const pick = view === "today" ? search.pick : undefined;
+  const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,191}$/.test(id);
+  if (action !== undefined && !validId(action)) notFound();
+  if (pick !== undefined && (!validId(pick) || search.focus !== "1" || search.action !== undefined || search.batchId !== undefined)) notFound();
   const shipment = view === "today" && world && search.batchId !== undefined ? deliverySelection.safeParse(search) : undefined;
   if (shipment && (search.focus !== "1" || !shipment.success)) notFound();
   try {
@@ -49,7 +52,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
         return <DeliveryFocus key={[workspaceId, member.id, batchId, flowPage].join("/")} memberId={member.id}
           workspaceId={workspaceId} base={base} batchId={batchId} flowPage={flowPage} />;
       }
-      return <TaskFocus key={member.id} workspaceId={workspaceId} base={base} />;
+      return <TaskFocus key={pick ? member.id + "/pick/" + pick : member.id} workspaceId={workspaceId} base={base} initialPick={pick} />;
     }
     const day = await readMemberDay(actor, workspaceId, view, pages);
     // A first visit should lead to existing commitments and assignments.

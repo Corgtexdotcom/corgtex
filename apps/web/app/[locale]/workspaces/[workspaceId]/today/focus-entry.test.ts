@@ -67,6 +67,20 @@ describe("Focus entry from Today", () => {
     expect(mocks.actions).not.toHaveBeenCalled();
   });
 
+  it("restores an explicit queue choice independently of World without accepting ambiguous targets", async () => {
+    mocks.world.mockResolvedValue(false);
+    const selection = { focus: "1", pick: "brief-2" };
+    const page = await open(selection);
+    expect(page.type).toBe(TaskFocus);
+    expect(page.props.initialPick).toBe("brief-2");
+    expect(page.props.initialAction).toBeUndefined();
+    for (const bad of [{ pick: "" }, { pick: ["one", "two"] }, { pick: "../other" }, { action: "one" }, { batchId: "lot" }, { focus: "0" }]) {
+      await expect(open({ ...selection, ...bad })).rejects.toThrow("not found");
+    }
+    expect(mocks.focus).toHaveBeenCalledOnce();
+    expect(mocks.brief).not.toHaveBeenCalled();
+  });
+
   it("opens an exact shipment only inside authorized Focus and preserves the flow page", async () => {
     const query = { focus: "1", batchId: "e5e8bdf7-2de6-4461-b981-d349c06d8051" };
     const page = await open({ ...query, flowPage: "12" });
