@@ -7,7 +7,7 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt,
+  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
   type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -92,7 +92,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
     focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
     || (focus.kind === "home" && item.status === "pending")));
-  const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
+  const watchAgent = watchAgents(data.agents, focus);
 
   const leaveConversation = useCallback((peerId: string) => {
     recovering.current = undefined;
@@ -228,6 +228,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (request.current || sending.current) return;
       if (foreground && loadingInbox) {
         await refresh(pages, "inbox");
+        return;
+      }
+      if (foreground && focus.kind === "agent") {
+        await refresh(pages, "agents");
         return;
       }
       // A role can rotate without an inbox event. Keep the search, but

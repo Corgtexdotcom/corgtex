@@ -138,6 +138,32 @@ export const agentStatus = {
   EXTERNAL: "External agent", AVAILABLE: "Available", DISCONNECTED: "Disconnected", PAUSED: "Paused",
 };
 
+export function watchAgents(agents: Data["agents"], focus: Focus) {
+  // A second device can start or answer a question without a local job.
+  return agents.some(a => a.working || a.status === "RUNNING" || a.status === "PENDING" ||
+    (focus.kind === "agent" && a.id === focus.id && a.status === "WAITING_APPROVAL"));
+}
+
+export function agentPanel(agent: Data["agents"][number], selection: string | null, notes: ReadonlyMap<string, string>) {
+  const { runId, stepId, question, review, askedAt } = agent;
+  const reviews = runId && stepId && question && review && askedAt
+    ? [{ runId, stepId, question, review, askedAt }, ...(agent.otherReviews ?? [])] : [];
+  // A job on another device temporarily prevents queueing. Keep the
+  // author's local request intact while that revision is being prepared.
+  const canCompose = agent.canAsk || (!!agent.working && agent.key === "proposal-drafting");
+  const asking = canCompose && (selection === "request" || agent.status === "AVAILABLE");
+  // Keep only unsent text in this panel, never a cached copy of review data.
+  // A step missing from a truncated page may still be open on another device.
+  const expired = [...notes.keys()].filter(key => key === "request" ? !canCompose :
+    !agent.moreReviews && !reviews.some(r => r.stepId === key));
+  const selected = reviews.find(r => r.stepId === selection);
+  const displaced = !selected && !!agent.moreReviews && selection !== null && selection !== "request" && notes.has(selection);
+  const chosen = asking || displaced ? undefined : selected ?? reviews[0];
+  const editor = asking ? "request" : chosen?.stepId;
+  const inspect = chosen?.runId ?? (!asking && !displaced ? runId : null);
+  return { reviews, canCompose, asking, expired, displaced, chosen, editor, inspect };
+}
+
 export function matches(entry: Focus, target: Focus) {
   return entry.kind === target.kind && entry.id === target.id && entry.stage === target.stage;
 }
@@ -218,8 +244,10 @@ export function makeIndex(data: Data, mapOnly = false) {
     }
   }
   for (const a of data.agents) {
-    locate({ kind: "agent", id: a.id, name: a.name, detail: agentStatus[a.status], question: !!a.question,
-      working: a.status === "RUNNING" }, a.circleIds);
+    const detail = a.otherReviews?.length
+      ? (a.otherReviews.length + 1) + (a.moreReviews ? "+" : "") + " drafts to review" : agentStatus[a.status];
+    locate({ kind: "agent", id: a.id, name: a.name, detail, question: !!a.question,
+      working: !!a.working || a.status === "RUNNING" }, a.circleIds);
   }
   const people = new Map(data.people.map(p => [p.id, p.name]));
   for (const p of data.people) {

@@ -16,10 +16,14 @@ export const worldAgentCommand = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("AGENT_REPLY"), agentId: id, runId: id, stepId: id, text: text(4000) }),
 ]);
 export type WorldAgentCommand = z.infer<typeof worldAgentCommand>;
+type AgentReview = {
+  runId: string; stepId: string; question: string; review: string; askedAt: string;
+};
 export type WorldAgent = {
   id: string; name: string; key: string; circleIds: string[]; external: boolean;
   status: "AVAILABLE" | "PAUSED" | "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "EXTERNAL" | "DISCONNECTED";
   runId: string | null; stepId: string | null; question: string | null; review: string | null;
+  askedAt?: string; otherReviews?: AgentReview[]; moreReviews?: boolean; working?: boolean;
   canAsk: boolean; canReply: boolean;
 };
 
@@ -66,9 +70,12 @@ export function worldAgentReview(
   return { question, review: proposal.data.impactSummary, proposalId: proposal.data.proposalId, stepId: step.id };
 }
 
-async function currentActivity(release: DigestReadRelease, keys: string[]) {
+type Activity = Pick<WorldAgent, "status" | "runId" | "question" | "review" | "stepId" | "askedAt" | "otherReviews" | "moreReviews">;
+const reviewLimit = 6;
+
+async function currentActivity(release: DigestReadRelease, keys: string[], requestedRun?: string) {
   const { workspaceId } = release;
-  const activity = new Map<string, Pick<WorldAgent, "status" | "runId" | "question" | "review" | "stepId">>();
+  const activity = new Map<string, Activity>();
   const unresolved = new Set(keys);
   const examined: string[] = [];
   // Review before running before pending (PostgreSQL enum order). A more
@@ -77,7 +84,7 @@ async function currentActivity(release: DigestReadRelease, keys: string[]) {
   while (unresolved.size && examined.length < 200) {
     const candidates = await prisma.agentRun.findMany({
       where: {
-        workspaceId, agentKey: { in: [...unresolved] }, id: { notIn: examined },
+        workspaceId, agentKey: { in: [...unresolved] }, id: requestedRun ?? { notIn: examined },
         status: { in: ["PENDING", "RUNNING", "WAITING_APPROVAL"] },
       },
       orderBy: [{ status: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 20,
@@ -86,13 +93,16 @@ async function currentActivity(release: DigestReadRelease, keys: string[]) {
         orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
       } },
     });
-    for (const run of candidates) {
-      examined.push(run.id);
+    if (!candidates.length) break;
+    examined.push(...candidates.map(run => run.id));
+    const runs = (await release.captureSourcePage("AgentRun", candidates)).records;
+    const steps = (await release.captureSourcePage("AgentStep", runs.flatMap(run => run.steps))).records;
+    const checkpoints = new Map(steps.map(step => [step.agentRunId, step]));
+    for (const run of runs) {
       if (!unresolved.has(run.agentKey)) continue;
       const status = run.status;
       if (status !== "WAITING_APPROVAL" && status !== "RUNNING" && status !== "PENDING") continue;
-      if (!(await release.capture("AgentRun", [run])).records.length) continue;
-      const [step] = (await release.capture("AgentStep", run.steps)).records;
+      const step = checkpoints.get(run.id);
       const review = step && worldAgentReview(run, step);
       let body = review?.review ?? null;
       if (review?.proposalId) {
@@ -101,12 +111,23 @@ async function currentActivity(release: DigestReadRelease, keys: string[]) {
         if (!visible) continue;
         body = `${visible.title}\n\n${review.review}`;
       }
-      // An incomplete checkpoint is visible as a status only. Prefer an
-      // actionable question in the same sample if one exists.
-      if (!activity.has(run.agentKey) || review) {
-        activity.set(run.agentKey, { status, runId: run.id, stepId: review?.stepId ?? null, question: review?.question ?? null, review: body });
+      const current = activity.get(run.agentKey);
+      if (!step || !review || !body) {
+        if (!current) activity.set(run.agentKey, { status, runId: run.id, stepId: null, question: null, review: null });
+        if (status !== "WAITING_APPROVAL") unresolved.delete(run.agentKey);
+        continue;
       }
-      if (status !== "WAITING_APPROVAL" || review) unresolved.delete(run.agentKey);
+      // Keep one colleague on the map. Only count a second question after
+      // its run, checkpoint and any related proposal have all been admitted.
+      const item = { runId: run.id, stepId: step.id, question: review.question, review: body, askedAt: step.createdAt.toISOString() };
+      if (!current?.stepId) {
+        activity.set(run.agentKey, { status, ...item });
+      } else if ((current.otherReviews?.length ?? 0) < reviewLimit - 1) {
+        (current.otherReviews ??= []).push(item);
+      } else {
+        current.moreReviews = true;
+        unresolved.delete(run.agentKey);
+      }
     }
     if (candidates.length < 20) break;
   }
@@ -143,12 +164,12 @@ async function authoredJobs(workspaceId: string, userId: string) {
   return new Map(jobs.map(job => [job.type.slice("agent.".length), job.status]));
 }
 
-async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], agentId?: string) {
+async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], command?: WorldAgentCommand) {
   const scope = await access(actor, workspaceId);
   if (!scope.enabled) return { rows: [], canManageAgents: false };
   const release = new DigestReadRelease(actor, workspaceId);
   const identities = await directoryRows(release, "AgentIdentity", await prisma.agentIdentity.findMany({
-    where: { workspaceId, id: agentId, isActive: true, archivedAt: null, agentKey: { not: "__workspace__" } },
+    where: { workspaceId, id: command?.agentId, isActive: true, archivedAt: null, agentKey: { not: "__workspace__" } },
     orderBy: [{ displayName: "asc" }, { id: "asc" }],
   }));
   if (!identities.length) return { rows: [], canManageAgents: scope.admin };
@@ -159,7 +180,7 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
       where: { agentIdentityId: { in: identities.map(i => i.id) }, circleId: { in: visibleCircleIds }, circle: { workspaceId, archivedAt: null } },
       orderBy: [{ assignedAt: "asc" }, { id: "asc" }],
     }) : [],
-    currentActivity(release, scope.review ? keys : []),
+    currentActivity(release, scope.review ? keys : [], command?.kind === "AGENT_REPLY" ? command.runId : undefined),
     Promise.all(keys.map(async key => [key, await isAgentEnabled(workspaceId, key)] as const)),
     scope.admin ? prisma.agentCredential.findMany({
       where: { workspaceId, isActive: true, id: { in: identities.flatMap(i => i.linkedCredentialId ? [i.linkedCredentialId] : []) } },
@@ -196,6 +217,8 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
         : current?.status ?? job ?? (ready ? "AVAILABLE" : "PAUSED"),
       runId: current?.runId ?? null, stepId: current?.stepId ?? null,
       question: current?.question ?? null, review: current?.review ?? null,
+      askedAt: current?.askedAt, otherReviews: current?.otherReviews, moreReviews: current?.moreReviews,
+      working: !!job,
       canAsk: !external && !job && ready && scope.review && agentKey === "proposal-drafting",
       canReply: !external && ready && scope.review && !!current?.stepId,
     };
@@ -234,7 +257,9 @@ export async function commandWorldAgent(actor: AppActor, workspaceId: string, co
   const parsed = worldAgentCommand.safeParse(command);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid agent request.");
   const input = parsed.data;
-  const { rows: [row] } = await project(actor, workspaceId, [], input.agentId);
+  // Another question can become current between opening and sending. Recheck
+  // the chosen run and its pending step through the same visibility rules.
+  const { rows: [row] } = await project(actor, workspaceId, [], input);
   invariant(row && (input.kind === "AGENT_ASK" ? row.agent.canAsk : row.agent.canReply &&
     row.agent.runId === input.runId && row.agent.stepId === input.stepId),
     403, "FORBIDDEN", "This agent action is unavailable. Refresh the workspace.");

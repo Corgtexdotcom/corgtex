@@ -57,6 +57,47 @@ describe("world agents and the native inbox", () => {
     expect(await prisma.proposal.count({ where: { workspaceId } })).toBe(0);
   });
 
+  it("keeps simultaneous reviews separate and admits a reply to an older live checkpoint", async () => {
+    const { actor, workspaceId, agentId, reply, read } = await fixture();
+    if (actor.kind !== "user") throw new Error("Expected a human reviewer");
+    const agentKey = "proposal-drafting";
+    const prompt = "Private evening request";
+    const proposalDraft = { title: "Evening route", bodyMd: "Call the night shift." };
+    const question = "Review the new route.";
+    const detail = { prompt, proposalDraft };
+    const { run, step } = await prisma.$transaction(async tx => {
+      const input = await tx.agentRequestInput.create({ data: { workspaceId, agentKey, userId: actor.user.id, prompt } });
+      const run = await tx.agentRun.create({ data: {
+        workspaceId, agentKey, triggerType: "MANUAL", goal: prompt, status: "WAITING_APPROVAL", approvalRequired: true,
+        resultJson: { ...detail, approvalCheckpoint: { summary: question, detail } },
+      } });
+      const step = await tx.agentStep.create({ data: {
+        agentRunId: run.id, name: "approval-checkpoint", status: "PENDING", inputJson: detail, outputJson: { question },
+      } });
+      for (const [kind, row] of [["AgentRun", run], ["AgentStep", step]] as const) {
+        await recordArtifactInputLineage({
+          tx, actor, workspaceId, artifact: { kind, id: row.id }, content: row, origin: "DERIVED",
+          inputs: [{ kind: "AgentRequestInput", id: input.id }],
+        });
+      }
+      return { run, step };
+    });
+    const view = async () => (await read()).find(a => a.id === agentId)!;
+    const both = await view();
+    expect(both).toMatchObject({ runId: run.id, stepId: step.id, otherReviews: [
+      { runId: reply.runId, stepId: reply.stepId, review: expect.stringContaining("Late deliveries") },
+    ] });
+    expect(JSON.stringify(both)).not.toContain(prompt);
+    await expect(commandWorldAgent(actor, workspaceId, { ...reply, stepId: step.id })).rejects.toMatchObject({ status: 403 });
+    await commandWorldAgent(actor, workspaceId, reply);
+    const pending = await view();
+    expect(pending).toMatchObject({ runId: run.id, stepId: step.id, canReply: true, working: true });
+    expect(pending.otherReviews).toBeUndefined();
+    await expect(commandWorldAgent(actor, workspaceId, reply)).rejects.toMatchObject({ status: 403 });
+    expect(await prisma.agentStep.findUniqueOrThrow({ where: { id: step.id } })).toMatchObject({ status: "PENDING", humanFeedback: null });
+    expect(await prisma.agentFeedbackInput.count({ where: { workspaceId } })).toBe(1);
+  });
+
   it("withholds private approvals and rejects fabricated agent, workspace and step associations", async () => {
     const f = await fixture();
     const { actor, workspaceId, reply, ask } = f;
