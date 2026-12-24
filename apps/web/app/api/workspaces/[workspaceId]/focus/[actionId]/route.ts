@@ -37,7 +37,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   }
   // Only general discussion belongs on a card. Keep advice requests and
   // recipient metadata on the full record. Never fall back to email for a name.
-  const { recent, revision: discussionRevision } = focusDiscussion(latest, actionId, entries);
+  const { recent, revision: discussionRevision, draftScope } = focusDiscussion(latest, actionId, entries);
   const discussion = recent.map(entry => {
     const name = entry.author?.displayName?.trim();
     return { id: entry.id, author: name && !name.includes("@") ? name : null, body: entry.bodyMd,
@@ -48,7 +48,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   return NextResponse.json({
     id: current.id, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: latest.canReadProposals ? current.taskProposal ?? null : null,
-    body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite,
+    body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite, draftScope,
     canSuggest: latest.canWrite && suggest,
     checklist: { done: items.filter(item => item.completedAt).length, total: items.length,
       next: next?.title ?? null, nextId: next?.id ?? null }, discussion, discussionRevision,

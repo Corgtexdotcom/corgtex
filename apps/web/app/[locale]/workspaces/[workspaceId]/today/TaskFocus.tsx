@@ -9,7 +9,8 @@ import { ChooseWorkspace } from "@/components/WorkspaceRecovery";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
-import { FocusComposer, type FocusDraft } from "./FocusComposer";
+import { FocusComposer } from "./FocusComposer";
+import { reconcileDraft, type FocusDraft } from "./focus-draft";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
@@ -115,17 +116,11 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         if (item && detail) {
           const key = revision(item);
           const saved = retained[key];
-          if (recheck?.submittedDiscussion && recheck.submittedDiscussion !== detail.discussionRevision) {
-            // Even a free-form reply can commit without changing the task version.
-            // Never offer that draft for resubmission against a changed thread.
-            delete retained[key];
-          } else if (saved?.basis && saved.basis !== detail.discussionRevision) {
-            // A newer answer invalidates a draft based on the previous reply.
-            const messages = { ...saved.messages };
-            if (saved.prepared) delete messages[saved.prepared];
-            retained[key] = { ...saved, messages, preview: undefined, basis: undefined, prepared: undefined,
-              intent: saved.prepared === saved.intent ? undefined : saved.intent };
-          } else if (saved?.preview && !detail.canSuggest) retained[key] = { ...saved, preview: undefined };
+          if (saved) {
+            const draft = reconcileDraft(saved, detail, recheck?.submittedDiscussion);
+            if (draft) retained[key] = draft;
+            else delete retained[key];
+          }
         }
         return retained;
       });
@@ -147,7 +142,6 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
       setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
     } catch (reason) {
       if (reading.current !== controller) return;
-      setDrafts({});
       setSnapshot(undefined);
       setPanel("card");
       // A confirmed write stays confirmed even if we advanced past its task.
@@ -157,7 +151,10 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
       // During a reminder wake the focused row can differ from the card behind
       // the queue. Keep only its id and recheck the assignment before restoring it.
       const row = background ? focusedRow() : recheck?.restoreQueue ? recheck.id : undefined;
-      if (code === "removed" || code === "unavailable") setError({ code });
+      if (code === "removed" || code === "unavailable") {
+        setDrafts({});
+        setError({ code });
+      }
       else if (row && code !== "stale") setError({ code: "queueInterrupted", check: { id: row, restoreQueue: true } });
       else if (check) setError({ code: code === "stale" ? "stale" : "interrupted", check });
       else setError({ code: "unavailable" });
@@ -213,7 +210,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   function invalidate(code: "unavailable" | "stale") {
     reading.current?.abort();
     reading.current = null;
-    setDrafts({});
+    if (code === "unavailable") setDrafts({});
     setSnapshot(undefined);
     setPanel("card");
     setNotice(undefined);
@@ -352,7 +349,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
             remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
               && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
               () => move("REMIND") : undefined}
-            draft={drafts[revision(item)] ?? {}} save={save} invalidate={invalidate}
+            draft={drafts[revision(item)] ?? { scope: current.detail.draftScope }} save={save} invalidate={invalidate}
             change={draft => {
               setNotice(undefined);
               setDrafts(previous => ({ ...previous, [revision(item)]: draft }));

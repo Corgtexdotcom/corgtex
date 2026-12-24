@@ -286,6 +286,16 @@ async function main() {
     await desktop.locator("button[data-queue]").click();
     await desktop.locator("button[data-queue]").click();
     assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
+    // A connection failure hides both drafts until a fresh check confirms
+    // the same assignment. Restoring the edit must not prompt the model again.
+    await desktop.route(queueUrl, route => route.abort("internetdisconnected"), { times: 1 });
+    await desktop.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await desktop.locator("[data-check-task]").waitFor();
+    assert.equal(await next.count(), 0);
+    await desktop.locator("[data-check-task]").press("Enter");
+    await next.locator("[data-dismiss-suggestion]").waitFor();
+    assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
+    assert.equal(requests.length, 1);
     await next.locator("[data-dismiss-suggestion]").click();
     assert.equal(await intent(next), "call");
     assert.equal(await message(desktop).inputValue(), privateDraft);
@@ -375,6 +385,10 @@ async function main() {
     await phone.locator('[data-focus-notice="NORMAL"]').waitFor();
     assert.equal(await phone.locator("[data-dismiss-reminder]").count(), 0);
     await phone.reload();
+    // Reload preserves the explicit pick. Start a fresh pass to test due order.
+    await task(phone, second.id).waitFor();
+    assert.equal(new URL(phone.url()).searchParams.get("pick"), second.id);
+    await phone.goto(new URL("?focus=1", phone.url()).href);
     await task(phone, first.id).waitFor();
     assert.equal(await intent(task(phone, first.id)), "wait");
     const before = Date.now();
@@ -494,7 +508,7 @@ async function main() {
     await reply(confirmed);
     const callsBefore = aiCalls.length;
     await desktop.setViewportSize({ width: 390, height: 844 });
-    await desktop.reload();
+    await desktop.goto(new URL("?focus=1", desktop.url()).href);
     const blocked = task(desktop, launch.id);
     await blocked.waitFor();
     assert.equal(await intent(blocked), "question");
@@ -564,6 +578,12 @@ async function main() {
     await reply(replacement);
     await desktop.locator("[data-check-task]").press("Enter");
     await answered.waitFor();
+    assert.ok((await answered.innerText()).includes(replacement));
+    assert.equal(await message(desktop).inputValue(), "Use the approved finance export for invoicing.");
+    assert.equal(await message(desktop).isEditable(), false);
+    assert.ok(await answered.locator("[data-review-draft]").isVisible());
+    assert.equal(await answered.locator("[data-submit-task], [data-open-reply]").count(), 0);
+    await answered.locator("[data-dismiss-suggestion]").press("Enter");
     assert.equal(await message(desktop).inputValue(), "Use the updated ledger for billing.");
     const finalNote = "Use the updated ledger and verify renewal totals.";
     await message(desktop).fill(finalNote);

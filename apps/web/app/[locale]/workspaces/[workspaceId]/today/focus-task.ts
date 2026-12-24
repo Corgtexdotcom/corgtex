@@ -10,6 +10,7 @@ export type FocusDetail = {
   canEdit: boolean;
   canDiscuss: boolean;
   canSuggest: boolean;
+  draftScope: string;
   checklist: { done: number; total: number; next: string | null; nextId: string | null };
   discussionRevision: string;
   discussion: { id: string; author: string | null; mine: boolean; body: string; kind: string; resolved: boolean; sinceEdit: boolean }[];

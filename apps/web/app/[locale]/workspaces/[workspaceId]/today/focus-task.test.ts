@@ -9,7 +9,7 @@ afterEach(() => { send.mockReset(); vi.unstubAllGlobals(); });
 it("isolates each detail request, reply and versioned edit to the selected task", async () => {
   const signal = new AbortController().signal;
   const detail = { id: "t 1", version: 4, updatedAt: expectedUpdatedAt, body: "Bring keys", canEdit: true, canDiscuss: true,
-    discussionRevision: "revision", checklist: { done: 0, total: 0 }, discussion: [] };
+    draftScope: "scope", discussionRevision: "revision", checklist: { done: 0, total: 0 }, discussion: [] };
   const url = "/api/workspaces/a%20b/focus/t%201";
   send.mockResolvedValueOnce(Response.json(detail));
   expect(await loadFocusTask("a b", "t 1", signal)).toEqual(detail);
@@ -28,7 +28,7 @@ it("isolates each detail request, reply and versioned edit to the selected task"
 
 it("requests a suggestion by revision without forwarding local content or accepting empty suggestions", async () => {
   const task = { id: "t/1", version: 2, updatedAt: expectedUpdatedAt, body: "Local notes", canEdit: true,
-    canDiscuss: true, canSuggest: true, discussionRevision: "revision", checklist: { done: 0, total: 0, next: null, nextId: null }, discussion: [] };
+    canDiscuss: true, canSuggest: true, draftScope: "scope", discussionRevision: "revision", checklist: { done: 0, total: 0, next: null, nextId: null }, discussion: [] };
   const signal = new AbortController().signal;
   const answer = { reason: "Check timing", quote: "keys", draft: "When do we need the keys?" };
   send.mockResolvedValueOnce(Response.json(answer));

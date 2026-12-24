@@ -3,22 +3,12 @@ import { Ellipsis, Reply, Sparkles } from "lucide-react";
 import { ReplyChoices } from "@/components/ReplyChoices";
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
-import { postFocusReply, suggestStep, updateFocusTask, type FocusDetail, type Suggestion } from "./focus-task";
+import { postFocusReply, suggestStep, updateFocusTask, type FocusDetail } from "./focus-task";
+import type { FocusDraft, Message } from "./focus-draft";
 import { prepareFocus } from "./focus-preparation";
 import styles from "./focus.module.css";
 
-type Message = Exclude<Intent, "edit" | "start" | "wait" | "step">;
 const replies = ["question", "call", "comment"] as const;
-export type FocusDraft = {
-  intent?: Intent;
-  messages?: Partial<Record<Message, string>>;
-  preview?: Suggestion;
-  basis?: string;
-  prepared?: Message;
-  title?: string;
-  notes?: string;
-  day?: string;
-};
 
 export function FocusComposer({ item, detail, workspaceId, locale, t, save, draft, change, invalidate, remind }: {
   item: FocusItem; detail: FocusDetail; workspaceId: string; locale: string; t: FocusCopy;
@@ -41,7 +31,8 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   // context locally and never ask it to guess what a teammate said.
   const canAssist = detail.canDiscuss && detail.canSuggest && !detail.discussion.length &&
     !detail.checklist.total && !preparation.draft;
-  const preview = canAssist ? draft.preview : undefined;
+  const preview = canAssist || draft.preview?.kind === "edit" ? draft.preview : undefined;
+  const review = preview?.kind === "edit" && !preview.reviewed;
   const [state, setState] = useState<"pending" | "failed">();
   const [showActions, setShowActions] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
@@ -63,7 +54,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
     try {
       const response = await suggestStep(workspaceId, detail, locale, controller.signal);
       if (controller.signal.aborted) return;
-      change({ ...draft, preview: response, basis: detail.discussionRevision });
+      change({ ...draft, preview: { ...response, kind: "suggestion", original: response.draft }, basis: detail.discussionRevision });
       setState(undefined);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -93,7 +84,9 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   function write(message: Message, text: string) {
     if (preview) edit({ preview: { ...preview, draft: text } });
     else edit({ intent: message, messages: { ...draft.messages, [message]: text },
-      ...(preparation.draft && message === preparation.intent && { basis: detail.discussionRevision, prepared: message }) });
+      ...(preparation.draft && message === preparation.intent && (message === "question" || message === "note") && {
+        basis: detail.discussionRevision, prepared: { intent: message, original: preparation.draft },
+      }) });
   }
   const drafts = { ...t.draft, complete: "", note: "", ...draft.messages };
   if (preparation.draft && (preparation.intent === "note" || preparation.intent === "question")
@@ -114,7 +107,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (disabled || state === "pending") return;
+    if (disabled || review || state === "pending") return;
     request.current?.abort();
     request.current = null;
     setState(undefined);
@@ -142,14 +135,15 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
         more.current?.focus();
       }
     }}>
-    {canAssist && <div className={styles.assist}>
+    {(canAssist || preview) && <div className={styles.assist}>
       {preview ? <button type="button" className={styles.link} data-dismiss-suggestion
         onClick={() => edit({ preview: undefined })}>{t.back}</button> :
         <button type="button" className={styles.link} data-suggest onClick={assist} disabled={state === "pending"}>
           <Sparkles size={16} aria-hidden/>{state === "pending" ? t.thinking : t.suggest}
         </button>}
-      <div className={styles.meta} role="status">
-        {preview ? <><strong>{t.ai}</strong> · “{preview.quote}”<br/>{preview.reason}</> :
+      <div className={styles.meta} id="focus-source" role="status">
+        {preview?.kind === "edit" ? <><strong>{t.unsent}</strong> · {detail.discussion.length ? t.changedThread : t.checkEdit}</> :
+          preview ? <><strong>{t.ai}</strong> · “{preview.quote}”<br/>{preview.reason}</> :
           state === "failed" ? <span data-assist-error>{t.failed}</span> : t.source}
       </div>
     </div>}
@@ -163,7 +157,8 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       onText={text => write("comment", text)} /> :
       message && <div className={styles.draft}>
         <textarea key={preview ? "preview" : intent} rows={3} maxLength={2000} name="message" required value={drafts[message]}
-          aria-label={intent === "complete" ? t.result : intent === "note" ? t.notes : t.message} aria-describedby="focus-effect"
+          aria-label={intent === "complete" ? t.result : intent === "note" ? t.notes : t.message}
+          aria-describedby={preview ? "focus-source focus-effect" : "focus-effect"} readOnly={review}
           placeholder={intent === "complete" ? t.result : undefined}
           onChange={e => write(message, e.target.value)} />
       </div>}
@@ -179,12 +174,16 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
           intent === "call" ? t.unbooked : intent === "edit" ? t.editNote : intent === "start" ? t.startNote
           : intent === "complete" ? t.completeNote : t.shared}
       </p>
-      {!replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
+      {!preview && !replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
         onClick={() => choose("comment")}><Reply size={16} aria-hidden/>{t.reply}</button>}
     </div>
     <div className={styles.actions}>
-      <button key={preview ? "preview" : intent} type="submit" data-submit-task disabled={disabled || state === "pending"}
-        onClick={e => { if (e.detail > 1) e.preventDefault(); }}>{t.submit[intent]}</button>
+      {review ? <button type="button" data-review-draft onClick={() => {
+        edit({ preview: { ...preview, reviewed: true } });
+        requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
+      }}>{t.reviewDraft}</button> :
+        <button key={preview ? "preview" : intent} type="submit" data-submit-task disabled={disabled || state === "pending"}
+          onClick={e => { if (e.detail > 1) e.preventDefault(); }}>{t.submit[intent]}</button>}
       {hasActions && <button type="button" ref={more} data-task-actions className={styles.link}
         aria-label={t.choose} title={t.choose} aria-expanded={showActions} aria-controls="focus-actions"
         onClick={() => {
