@@ -36,7 +36,7 @@ export function visibleBatches(data: Data) {
 }
 
 // An inbound receipt names a workstation, not the eventual customer.
-export function outboundSummary(batch: Pick<Batch, "delivery">) {
+export function outboundSummary(batch: Pick<Batch, "status" | "delivery">) {
   const trip = batch.delivery;
   if (trip?.direction !== "outbound") return undefined;
   const route = (trip.arrivedAt ? "Delivered to " : "On the way to ") + trip.destination;

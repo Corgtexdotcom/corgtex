@@ -286,14 +286,14 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
 
 type ReceiptLinksProps = BatchProps & { link: (id: string) => string };
 
-function StockBalance({ batch, flow, link }: ReceiptLinksProps) {
+function StockBalance({ batch, flow, focus, link }: ReceiptLinksProps) {
   const stock = batch.receipts?.balance;
   if (!stock || !batch.expectedUnits) return null;
   return <section className={s.balance} aria-label="Stock from this delivery">
     <h4>Stock from {batch.supplier}</h4>
     <small>{count(batch.expectedUnits - stock.due)} of {count(batch.expectedUnits)} {flow.unit} received</small>
     {stock.holds.map(hold => <a key={hold.stage} className={s.hold}
-      href={hold.batchId === batch.id ? "#world-hold" : link(hold.batchId)}>
+      href={hold.batchId === batch.id && focus.kind === "batch" ? "#world-hold" : link(hold.batchId)}>
       <span className={s.grow}>{count(hold.units)} on hold · {flow.stages[hold.stage].name}
         <small>{hold.count === 1 ? "Review hold" : `Open one of ${count(hold.count)} holds`}</small>
       </span>
