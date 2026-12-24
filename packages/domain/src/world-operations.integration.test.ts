@@ -23,7 +23,7 @@ async function fixture() {
   const create = {
     kind: "createFlow", requestId: randomUUID(), title: "Instruments", unit: "kits", output: "Tested kits", stages,
   };
-  return { ...team, visible: circles.map(c => c.id), create };
+  return { ...team, visible: circles.map(c => c.id), create, receivingRole: circles[0].roles[0].name };
 }
 const receive = (flowId: string) => ({
   kind: "receive", requestId: randomUUID(), flowId, label: "Run 24", supplier: "West Forge", units: 100,
@@ -33,14 +33,14 @@ const advance = (batchId: string | null, version: number, units = 100) =>
 
 describe("World production operations", () => {
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
-    const { workspaceId, admin, owner, partner, observer, create } = await fixture();
+    const { workspaceId, admin, owner, partner, observer, create, receivingRole } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
     const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
     const { circleId, roleId } = create.stages[0];
     const poll = (selection: object) => readWorldUpdate(partner.actor, workspaceId, { part: "operations", ...selection });
     const before = await poll({ batchId });
     const colleagues = [observer.memberId, admin.memberId];
-    expect(before.owners).toMatchObject({ circleId, roleId });
+    expect(before.owners).toMatchObject({ circleId, roleId, roleName: receivingRole });
     expect(new Set(before.owners?.memberIds)).toEqual(new Set([...colleagues, owner.memberId]));
     expect(before.changes.selectedBatch?.canAct).toBe(false);
     await reassignRole(admin.actor, { workspaceId, roleId: roleId!, fromMemberId: owner.memberId, toMemberId: partner.memberId });

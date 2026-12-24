@@ -7,6 +7,32 @@
   border: 0;
   min-width: 0;
 }
+.occurrences {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 10px 8px;
+}
+.occurrences legend { font-size: 13px; font-weight: 600; }
+fieldset.occurrences label {
+  flex-direction: row;
+  align-items: center;
+  padding: 6px;
+  gap: 10px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.occurrences label:has(:checked) { background: var(--wash); }
+.occurrences small { display: block; font-weight: 400; }
+.occurrences input[type="radio"] {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--teal);
+}
 .route {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

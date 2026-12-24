@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadFocusDelivery } from "./focus-delivery";
 
 const selection = {
@@ -9,12 +9,13 @@ const batch = {
   id: selection.batchId, flowId: "mill", supplier: "Forest", label: "Oak A", stage: 0,
   units: 12, received: 0, expectedUnits: 32, status: "incoming", delivery, canAct: true,
 };
-const flows = [{ id: "mill", title: "Mill", unit: "logs", stages: [{ name: "Intake", roleId: "receiver" }] }];
+const flows = [{ id: "mill", title: "Mill", unit: "logs", stages: [{ name: "Intake", circleId: "dock", roleId: "receiver" }] }];
 const result = { memberId: "viewer", workspaceId: "work one", changes: { flows, selectedBatch: batch } };
 const read = () => loadFocusDelivery(selection, new AbortController().signal);
 
 describe("Focus delivery", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(Date.parse(delivery.eta) - 1); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it("requests the exact authorized selection and separates outstanding units from quantities already received", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(Response.json({
@@ -23,13 +24,25 @@ describe("Focus delivery", () => {
     vi.stubGlobal("fetch", fetch);
     expect(await read()).toEqual({
       label: "Oak A", direction: "inbound", supplier: "Forest", flow: "Mill", stage: "Intake", roleId: "receiver",
-      remaining: 12, received: 20, unit: "logs", eta: delivery.eta,
+      remaining: 12, received: 20, unit: "logs", eta: delivery.eta, etaPassed: false,
     });
     expect(fetch).toHaveBeenCalledWith(
       `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2`,
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
     expect(await read()).toMatchObject({ direction: "inbound", received: undefined });
+  });
+
+  it("marks the ETA as passed on refresh and names only the role for this stage", async () => {
+    const owners = { circleId: "dock", roleId: "receiver", roleName: "Dock lead" };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...result, owners }))
+      .mockResolvedValueOnce(Response.json({ ...result, owners: { ...owners, roleId: "other" } }))
+      .mockResolvedValueOnce(Response.json({ ...result, owners: { ...owners, circleId: "other" } }));
+    vi.stubGlobal("fetch", fetch);
+    vi.mocked(Date.now).mockReturnValue(Date.parse(delivery.eta));
+    expect(await read()).toMatchObject({ etaPassed: true, roleName: "Dock lead" });
+    expect((await read())?.roleName).toBeUndefined();
+    expect((await read())?.roleName).toBeUndefined();
   });
 
   it("shows the active dispatch even on a former inbound order and clears it on confirmation or reassignment", async () => {
@@ -41,7 +54,8 @@ describe("Focus delivery", () => {
     vi.stubGlobal("fetch", fetch);
     expect(await read()).toEqual({
       label: "Oak A", direction: "outbound", flow: "Mill", stage: "Intake", roleId: "receiver",
-      shipped: 12, unit: "logs", destination: trip.destination, carrier: "Oak Express", eta: trip.eta, dispatchEta: selected.dispatchEta,
+      shipped: 12, unit: "logs", destination: trip.destination, carrier: "Oak Express", eta: trip.eta,
+      etaPassed: false, dispatchEta: selected.dispatchEta,
     });
     for (const change of [{ canAct: false }, { delivery: { ...trip, arrivedAt: trip.eta } }, { delivery }]) {
       fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: { ...selected, ...change } } }));

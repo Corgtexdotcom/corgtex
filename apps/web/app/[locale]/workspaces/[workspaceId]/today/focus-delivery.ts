@@ -22,7 +22,11 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   const flow = update.changes.flows?.find(f => f.id === batch.flowId);
   const stage = flow?.stages[batch.stage];
   if (!flow || !stage || !Number.isFinite(Date.parse(eta))) return null;
-  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, eta, carrier };
+  const { owners } = update;
+  const roleName = owners && stage.roleId && owners.roleId === stage.roleId && owners.circleId === stage.circleId
+    ? owners.roleName : undefined;
+  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name,
+    roleId: stage.roleId, roleName, eta, etaPassed: Date.now() >= Date.parse(eta), carrier };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
     return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta } as const;
   }

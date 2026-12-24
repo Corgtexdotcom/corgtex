@@ -55,12 +55,12 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage }
             <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>
           </>}
           {delivery.carrier && <div><dt>{t.carrier}</dt><dd dir="auto">{delivery.carrier}</dd></div>}
-          <Estimate label={t.eta} value={delivery.eta} />
+          <Estimate label={delivery.etaPassed ? t.late : t.eta} value={delivery.eta} />
           {delivery.direction === "outbound" && delivery.dispatchEta && delivery.dispatchEta !== delivery.eta &&
             <Estimate label={t.dispatchEta} value={delivery.dispatchEta} />}
           <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>
           {delivery.roleId && <div><dt>{t.role}</dt>
-            <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{t.viewRole}</a></dd></div>}
+            <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
       </>}
     </section>
