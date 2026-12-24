@@ -16,7 +16,9 @@ type Stage = Flow["stages"][number];
 type Batch = Data["batches"][number];
 type RouteProps = PanelProps & { flow: Flow };
 type BatchProps = RouteProps & { batch: Batch };
-const when = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const when = new Intl.DateTimeFormat("en", {
+  year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
 const status = { incoming: "Inbound", active: "In progress", held: "On hold", shipped: "Shipped", rejected: "Rejected" };
 const finalLabel = (flow: Flow) => flow.finish === "complete" ? "Complete" : "Ship";
 function statusLabel(flow: Flow, batch: Pick<Batch, "status" | "delivery">) {

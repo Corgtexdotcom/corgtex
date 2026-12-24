@@ -134,7 +134,8 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
   if (current?.circleId) {
     const { circleId, roleId } = current;
     const { roles } = await readWorldDirectory(actor, workspaceId, { circleId, roleId });
-    owners = { circleId, roleId, memberIds: [...new Set(roles.flatMap(role => role.memberIds))] };
+    const roleName = roles.find(role => role.id === roleId)?.name;
+    owners = { circleId, roleId, ...(roleName && { roleName }), memberIds: [...new Set(roles.flatMap(role => role.memberIds))] };
   }
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");

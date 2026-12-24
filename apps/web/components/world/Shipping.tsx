@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
 import { deliveryProgress } from "./company";
+import { arrivalChoices, arrivalOffset, localMinute, sameMinute } from "./arrival";
 import type { Data, PanelProps } from "./model";
 import s from "./world.module.css";
 import css from "./shipping.module.css";
@@ -29,38 +30,58 @@ function Time({ value }: { value: string }) {
   return <time dateTime={value}>{formatter.format(date)}</time>;
 }
 
-function localTime(date: Date) {
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
+const utc = new Intl.DateTimeFormat("en-GB", {
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC",
+});
 
 export function DeliveryFields({ currentEta }: { currentEta?: string }) {
+  const input = useRef<HTMLInputElement>(null);
+  const initial = currentEta ? localMinute(new Date(currentEta)) : "";
+  const [value, setValue] = useState(initial);
+  const choices = arrivalChoices(value);
   return <>
     <label>Estimated arrival
       <input type="datetime-local" name="eta" required max="9999-12-31T23:59" aria-label="Estimated arrival"
-        defaultValue={currentEta && localTime(new Date(currentEta))}
-        onInput={e => e.currentTarget.setCustomValidity("")} />
+        ref={input} defaultValue={initial}
+        onInput={e => {
+          e.currentTarget.setCustomValidity("");
+          setValue(e.currentTarget.value);
+        }} />
       <small>Local time · {dateTime.resolvedOptions().timeZone.replaceAll("_", " ")}</small>
     </label>
+    {choices.length > 1 && <fieldset key={value} className={css.occurrences}>
+      <legend>This time occurs twice. Which arrival?</legend>
+      {choices.map((date, i) => <label key={date.toISOString()}>
+        <input type="radio" name="arrivalOffset" value={date.toISOString()} required
+          defaultChecked={sameMinute(date, currentEta)}
+          onChange={() => input.current?.setCustomValidity("")} />
+        <span>{i === 0 ? "First" : "Second"} · {arrivalOffset(date)}
+          <small>{utc.format(date)} UTC</small>
+        </span>
+      </label>)}
+    </fieldset>}
     {!currentEta && <label>Carrier (optional)<input name="carrier" maxLength={120} placeholder="Delivery company" /></label>}
   </>;
 }
 
-// datetime-local supplies a wall time. Reject times skipped by daylight saving
-// instead of silently scheduling an hour later.
 export function readArrival(form: HTMLFormElement, currentEta?: string) {
   const input = form.elements.namedItem("eta");
   if (!(input instanceof HTMLInputElement)) return null;
-  const at = new Date(input.value);
-  if (!Number.isFinite(at.getTime()) || localTime(at) !== input.value || at.getTime() <= Date.now()) {
+  const data = new FormData(form);
+  const choices = arrivalChoices(input.value);
+  const at = choices.length > 1 ? choices.find(date => date.toISOString() === data.get("arrivalOffset")) : choices[0];
+  if (!at && choices.length > 1) {
+    input.setCustomValidity("Choose the first or second arrival.");
+  } else if (!at || at.getTime() <= Date.now()) {
     input.setCustomValidity("Choose a valid local arrival time in the future.");
-  } else if (currentEta && at.getTime() === Date.parse(currentEta)) {
+  } else if (sameMinute(at, currentEta)) {
     input.setCustomValidity("Choose a different arrival time.");
   }
-  if (!input.validity.valid) {
+  if (!at || !input.validity.valid) {
     input.reportValidity();
     return null;
   }
-  const carrier = String(new FormData(form).get("carrier") ?? "").trim();
+  const carrier = String(data.get("carrier") ?? "").trim();
   return { eta: at.toISOString(), ...(carrier && { carrier }) };
 }
 
