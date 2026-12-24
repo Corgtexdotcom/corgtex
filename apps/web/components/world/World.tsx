@@ -138,7 +138,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         query.set("flowId", selectedStage.current.id);
         query.set("stage", String(selectedStage.current.stage));
       }
-      const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
+      const signal = query.has("verifyRequest")
+        ? AbortSignal.any([control.signal, AbortSignal.timeout(20_000)]) : control.signal;
+      const response = await fetch(api + "?" + query, { cache: "no-store", signal });
       if (control.signal.aborted) return false;
       const peerId = recovery?.peerId ?? next.peerId;
       if (response.status === 404 && peerId && (!part || part === "inbox")) {
@@ -454,6 +456,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       const response = await fetch(api, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
+        signal: batchId ? AbortSignal.timeout(60_000) : undefined,
       });
       if (response.status === 401) {
         setDenied(true);
