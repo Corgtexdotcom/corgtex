@@ -160,8 +160,19 @@ describe("workspace world transport", () => {
     if (!("id" in result)) throw Error("Missing offer");
     expect((await readWorld(admin.actor, workspaceId)).inbox.items).toEqual([]);
     expect((await readWorld(partner.actor, workspaceId)).inbox.items[0]).toMatchObject({ status: "pending" });
-    await commandWorld(partner.actor, workspaceId, { memberId: partner.memberId,
+    const decision = await commandWorld(partner.actor, workspaceId, { memberId: partner.memberId,
       command: { kind: "ACCEPT", offerId: result.id, requestId: randomUUID() } });
+    if (!("id" in decision)) throw Error("Missing acceptance");
+    const request = { part: "inbox", peerId: owner.memberId, watch: result.id, acceptance: decision.id };
+    const update = await readWorldUpdate(partner.actor, workspaceId, request);
+    const world = await readWorld(partner.actor, workspaceId, { peerId: owner.memberId });
+    expect(update.changes).toEqual({ inbox: world.inbox });
+    expect(update.assignment).toEqual(world.actions.find(a => a.id === action.id));
+    expect(update.assignment).toMatchObject({ id: action.id, assigneeId: partner.memberId, canComplete: true });
+    expect(JSON.stringify(update)).not.toMatch(/Private draft|carrier reference|Inspect crate/);
+    expect((await readWorldUpdate(partner.actor, workspaceId, { ...request, acceptance: result.id })).assignment).toBeUndefined();
+    expect((await readWorldUpdate(admin.actor, workspaceId, { part: "inbox", acceptance: decision.id })).assignment).toBeUndefined();
+    expect((await readWorldUpdate(owner.actor, workspaceId, { part: "inbox", acceptance: decision.id })).assignment).toBeUndefined();
     const task = (await readActionFocus(partner.actor, workspaceId)).items[0];
     expect(task.id).toBe(action.id);
     const finish = (completedVia: string) => commandWorld(partner.actor, workspaceId, {
@@ -173,6 +184,7 @@ describe("workspace world transport", () => {
     const outcome = "Crate intact. Signed receipt 315.";
     expect(await finish("  " + outcome + "  ")).toEqual({ id: task.id, status: "COMPLETED" });
     await expect(finish("Replace the receipt")).rejects.toMatchObject({ status: 404 });
+    expect((await readWorldUpdate(partner.actor, workspaceId, request)).assignment).toBeUndefined();
     expect(await getAction(owner.actor, params)).toMatchObject({ completedVia: outcome, status: "COMPLETED" });
     const after = await readWorld(owner.actor, workspaceId);
     expect(after.actions).toEqual([]);
