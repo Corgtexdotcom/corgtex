@@ -213,6 +213,12 @@
     },
     "compare": "Compare a rule",
     "compareHint": "A preview never changes the rule or closes the ballot.",
+    "previewOnly": "Preview",
+    "voteCount": "{count} of {total} responses.",
+    "votePending": "Everyone must respond before the lead can record a decision.",
+    "recordedVote": "Your recorded vote",
+    "voteVisibility": "Everyone in this workspace can see your name, vote and reason. Earlier votes stay in the history.",
+    "voteDraft": "Another member voted. Your draft is still here. Review it before submitting.",
     "choiceLabel": "Your response",
     "choice": {
       "YES": "Yes",

@@ -8,8 +8,8 @@ import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } fr
 import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
 import type { PracticeBoard, PracticeMethod, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
 import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
-import { NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
-import { choices, rules } from "./practice-input";
+import { BallotDraft, NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
+import { ballotDraftKey, choices, rules } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
 import { quoteHistory } from "@/lib/practice-quote";
 import { printVerifiedHandoff } from "@/lib/verified-print";
@@ -38,31 +38,42 @@ async function saveFile(record: PracticeRecord, workspaceId: string, locale: str
   return true;
 }
 
-function VotePreview({ state }: { state: PracticeState }) {
+function VotePreview({ state, memberId }: { state: PracticeState; memberId: string }) {
   const t = useTranslations("practices");
   const [rule, setRule] = useState<PracticeRule | undefined>(state.rule);
   if (!rule || !state.rule) return null;
   const votes = state.eligibleIds.map(id => state.decisions[id] ?? null);
-  const result = previewRule(rule, votes);
+  const missing = votes.filter(vote => vote === null).length;
+  const adopted = previewRule(state.rule, votes);
+  const pending = missing > 0 && adopted !== "REVIEW";
+  const comparison = rule !== state.rule ? previewRule(rule, votes) : null;
+  const mine = state.decisions[memberId];
   return (
     <div className={styles.ballot}>
       <h3>{t("bindingRule")} · {t(`rule.${state.rule}`)}</h3>
       <p>{t(`ruleText.${state.rule}`)}</p>
       <ul className={styles.counts}>
         {choices.map(item => <li key={item}>{t(`choice.${item}`)} <b>{votes.filter(vote => vote === item).length}</b></li>)}
-        <li>{t("missing")} <b>{votes.filter(vote => vote === null).length}</b></li>
+        <li>{t("missing")} <b>{missing}</b></li>
       </ul>
+      {state.phase === "OPEN" && (
+        <p data-outcome={pending ? "PENDING" : adopted}>
+          <b>{t("voteCount", { count: votes.length - missing, total: votes.length })}</b>{" "}
+          {pending ? t("votePending") : t(`result.${adopted}`)}
+        </p>
+      )}
       <div className={styles.interactive}>
         <label>{t("compare")}
           <select name="previewRule" value={rule} onChange={e => setRule(e.target.value as PracticeRule)}>
             {rules.map(item => <option key={item} value={item}>{t(`rule.${item}`)}</option>)}
           </select>
         </label>
-        <output aria-live="polite" data-outcome={result}>
-          <b>{t(`result.${result}`)}</b>{" "}
-          {rule !== state.rule && t(`ruleText.${rule}`) + " "}{t("compareHint")}
+        <output aria-live="polite" data-outcome={comparison ?? undefined}>
+          {comparison && <><b>{t("previewOnly")} · {t(`result.${comparison}`)}</b>{" "}{t(`ruleText.${rule}`)}{" "}</>}
+          {t("compareHint")}
         </output>
       </div>
+      {mine && <p className={styles.notice} data-my-vote={mine}>{t("recordedVote")} · <b>{t(`choice.${mine}`)}</b></p>}
     </div>
   );
 }
@@ -257,7 +268,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
           <b>{t("nextLabel")}</b> <NextStep state={state} person={person}
             soleVolunteer={volunteers?.length === 1 && volunteers[0] !== memberId ? volunteers[0] : undefined} />
         </div>
-        {method === "BALLOT" && <VotePreview state={state} />}
+        {method === "BALLOT" && <VotePreview state={state} memberId={memberId} />}
         <Participants state={state} active={currentMembers} person={person} qualified={volunteers?.length ?? state.eligibleIds.length} />
         {actions.length > 0 && (
           <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
@@ -414,13 +425,17 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
       {board.items.length === 0 && (board.page > 1
         ? <p className="muted">{t("last")}</p>
         : <WorkspaceEmptyState title={t("empty")} description={t("emptyDetail")} />)}
-      {board.items.map(record => (
-        <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
-          record={record} board={board} focused={focused} workspaceId={workspaceId}
-          onDenied={discardBoard} onConflict={() => { conflict.current = record.caseId; }}
-          updated={updatedId === record.caseId}
-          busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
-      ))}
+      {board.items.map(record => {
+        const key = ballotDraftKey(record, board.memberId);
+        const card = (
+          <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
+            record={record} board={board} focused={focused} workspaceId={workspaceId}
+            onDenied={discardBoard} onConflict={() => { conflict.current = record.caseId; }}
+            updated={updatedId === record.caseId}
+            busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
+        );
+        return key ? <BallotDraft key={key}>{card}</BallotDraft> : card;
+      })}
       {!focused && (board.page > 1 || board.hasMore) && (
         <nav aria-label={t("pages")} className={styles.row}>
           <a className="nr-link" href={pageQuery(1)}>{t("latest")}</a>

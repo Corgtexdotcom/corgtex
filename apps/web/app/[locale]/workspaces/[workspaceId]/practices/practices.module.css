@@ -200,7 +200,7 @@
   :global(.ws-layout):has(.board) > :not(:global(.ws-main)),
   :global(.ws-main):has(.board) > :not(:global(.ws-main-content)),
   :global(.ws-main-content):has(.board) > :not(.board),
-  .new, .controls, .tools, .interactive, .board [data-conflict], .board nav { display: none !important; }
+  .new, .controls, .tools, .interactive, .board [data-my-vote], .board [data-conflict], .board nav { display: none !important; }
   .board .card { box-shadow: none; margin-bottom: 14px; }
   .board > .meta { margin-bottom: 10px; color: inherit; }
   .board:not([data-verified-print]) > :not(.printInstructions) { display: none !important; }

@@ -6,6 +6,7 @@ import type { PracticeBoard, PracticeState } from "@corgtex/domain";
 import en from "@/messages/en.json";
 import es from "@/messages/es.json";
 import { PracticePanel } from "./PracticePanel";
+import { ballotDraftKey } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -57,6 +58,43 @@ describe("practice handoff", () => {
     expect(html).toContain("Block <b>1</b>");
     expect(html).toContain("No response <b>1</b>");
     expect(html).not.toContain('data-step="DECIDE"');
+  });
+
+  it.each(["en", "es"] as const)("explains attribution before voting and keeps a numerical majority pending in %s", locale => {
+    const messages = (locale === "en" ? en : es).practices;
+    const state: Partial<PracticeState> = {
+      method: "BALLOT", rule: "MAJORITY", eligibleIds: ["A", "B", "lead"], decisions: { A: "YES", B: "YES" },
+    };
+    const html = render(state, locale);
+    expect(html).toContain('data-outcome="PENDING"');
+    expect(html).not.toContain(messages.result.MET);
+    expect(html).not.toContain('data-step="DECIDE"');
+    const form = html.split('data-step="RESPOND"')[1];
+    expect(form).toContain(messages.voteVisibility);
+    expect(form.indexOf(messages.voteVisibility)).toBeLessThan(form.indexOf('name="choice"'));
+    expect(form.match(/aria-describedby=/g)).toHaveLength(2);
+    const complete = render({ ...state, decisions: { ...state.decisions, lead: "NO" } }, locale);
+    expect(complete).toContain(messages.recordedVote);
+    expect(complete).toContain('data-my-vote="NO"');
+    expect(complete).toContain('data-outcome="MET"');
+    expect(complete).toContain('data-step="DECIDE"');
+  });
+
+  it("keeps drafts only across other members’ responses to the same open ballot", () => {
+    const record = exampleBoard({ method: "BALLOT", eligibleIds: ["A", "lead"], rule: "MAJORITY" }).items[0];
+    const vote = { at: record.state.openedAt, step: { kind: "RESPOND", choice: "YES", evidence: "OK" } } as const;
+    record.events.push({ ...vote, version: 2, actorId: "A" });
+    const key = ballotDraftKey(record, "A");
+    expect(key).toBeTruthy();
+    record.events.push({ ...vote, version: ++record.version, actorId: "lead" });
+    expect(ballotDraftKey(record, "A")).toBe(key);
+    expect(ballotDraftKey(record, "lead")).not.toBe(key);
+    expect(ballotDraftKey({ ...record, caseId: "b" }, "A")).not.toBe(key);
+    expect(ballotDraftKey({ ...record, activeIds: ["lead"] }, "A")).toBeNull();
+    record.events.push({ ...vote, version: ++record.version, actorId: "A" });
+    expect(ballotDraftKey(record, "A")).not.toBe(key);
+    record.state.phase = "REVIEW";
+    expect(ballotDraftKey(record, "A")).toBeNull();
   });
 
   it("shows the amount and limit together and requires advice before deciding", () => {
