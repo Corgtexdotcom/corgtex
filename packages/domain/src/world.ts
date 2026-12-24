@@ -15,7 +15,7 @@ const id = z.string().trim().min(1).max(191);
 const page = z.coerce.number().int().min(1).max(100000).optional();
 const query = z.strictObject({
   peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page, batchId: worldBatchId.optional(),
-  watch: z.uuid().optional(), receiptPage: page,
+  watch: z.uuid().optional(), receiptPage: page, verifyRequest: z.uuid().optional(),
 });
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
 const taskRevision = z.strictObject({
@@ -44,7 +44,7 @@ async function requireConversation(workspaceId: string, access: Awaited<ReturnTy
 export async function readWorld(actor: AppActor, workspaceId: string, options: unknown = {}) {
   const parsed = query.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world view.");
-  const { peerId, before, flowPage, batchPage, batchId, watch, receiptPage } = parsed.data;
+  const { peerId, before, flowPage, batchPage, batchId, watch, receiptPage, verifyRequest } = parsed.data;
   const permissions = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(permissions.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const directory = await readWorldDirectory(actor, workspaceId);
@@ -53,7 +53,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
   invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
   const [agents, operations, messages] = await Promise.all([
     readWorldAgents(actor, workspaceId, circles),
-    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage }),
+    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage, verifyRequest }),
     members.has(directory.viewer.id) ? readWorldInbox(actor, workspaceId, { peerId, before }) : null,
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
@@ -98,7 +98,7 @@ const updateQuery = query.extend({
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage, acceptance } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage, acceptance, verifyRequest } = parsed.data;
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   // A receipt identifies an event, never an entitlement or a client-selected
@@ -122,7 +122,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const circles = directory.circles.map(c => c.id);
     return part === "agents" ? readWorldAgents(actor, workspaceId, circles)
-      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage });
+      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage, verifyRequest });
   }
   const changes = await update();
   // Only a visible route can select a roster. Follow the lot if it changed stages.

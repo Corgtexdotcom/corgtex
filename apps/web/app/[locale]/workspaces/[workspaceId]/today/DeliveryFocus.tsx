@@ -54,6 +54,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage }
               <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
             <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>
           </>}
+          {delivery.carrier && <div><dt>{t.carrier}</dt><dd dir="auto">{delivery.carrier}</dd></div>}
           <Estimate label={t.eta} value={delivery.eta} />
           {delivery.direction === "outbound" && delivery.dispatchEta && delivery.dispatchEta !== delivery.eta &&
             <Estimate label={t.dispatchEta} value={delivery.dispatchEta} />}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { acceptedTask, agentPanel, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -227,6 +227,18 @@ function freight() {
 }
 
 describe("company map", () => {
+  it("confirms a lost reply only for the matching movement and distinguishes a later change", () => {
+    const { outgoing } = freight();
+    const check = { id: outgoing.id, version: 3, requestId: "move", success: "Batch shipped" };
+    const shipped = { ...outgoing, version: 4, confirmedVersion: 4 };
+    expect(batchOutcome(check, shipped)).toEqual({ text: "Batch shipped" });
+    expect(batchOutcome(check, { ...shipped, version: 5 }).text).toContain("since changed");
+    for (const other of [null, { ...shipped, id: "another" }, { ...shipped, confirmedVersion: 3 },
+      { ...shipped, confirmedVersion: undefined }, { ...shipped, version: 3 }]) {
+      expect(batchOutcome(check, other)).toMatchObject({ error: true });
+    }
+  });
+
   it("distinguishes simultaneous loads by source, quantity and carrier on the customer route", () => {
     const { data, outgoing } = freight();
     const other = { ...outgoing, id: "other", supplier: "East Mill", delivery: { ...outgoing.delivery!, carrier: "Rail" } };

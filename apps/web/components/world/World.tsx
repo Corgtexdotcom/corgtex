@@ -7,8 +7,8 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  acceptedTask, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
-  type Acceptance, type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
+  acceptedTask, batchOutcome, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
+  type Acceptance, type BatchCheck, type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
@@ -20,7 +20,7 @@ type Pages = {
 };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string };
+type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string; batchId?: string };
 
 // Default focus scrolling can leave a button behind the fixed mobile navigation.
 function focusRecovery(target: HTMLElement | null, from?: HTMLElement | null) {
@@ -60,6 +60,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const [returnOffer, setReturnOffer] = useState<string>();
   const retryButton = useRef<HTMLButtonElement>(null);
   const recoveringBatchId = useRef<string | undefined>(undefined);
+  const unconfirmed = useRef<BatchCheck | null>(null);
   const recovering = useRef<{ offerId: string; peerId: string } | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -127,15 +128,19 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       for (const [k, v] of Object.entries(params)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
       if (acceptance) query.set("acceptance", acceptance.receiptId);
+      const check = unconfirmed.current;
       if (selectedBatch.current && (!part || part === "operations")) {
         query.set("batchId", selectedBatch.current);
+        if (check?.id === selectedBatch.current) query.set("verifyRequest", check.requestId);
         if (receipts?.batchId === selectedBatch.current) query.set("receiptPage", String(receipts.page));
       }
       if (part === "operations" && selectedStage.current?.stage !== undefined) {
         query.set("flowId", selectedStage.current.id);
         query.set("stage", String(selectedStage.current.stage));
       }
-      const response = await fetch(api + "?" + query, { cache: "no-store", signal: control.signal });
+      const signal = query.has("verifyRequest")
+        ? AbortSignal.any([control.signal, AbortSignal.timeout(20_000)]) : control.signal;
+      const response = await fetch(api + "?" + query, { cache: "no-store", signal });
       if (control.signal.aborted) return false;
       const peerId = recovery?.peerId ?? next.peerId;
       if (response.status === 404 && peerId && (!part || part === "inbox")) {
@@ -158,6 +163,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       // Only a changed roster needs a full read, including the new owners’ profiles.
       if (partial && ownersChanged(directoryRoles.current, fresh.owners)) return await refresh(next);
       const patch = partial ? fresh.changes : fresh;
+      const verifying = check && query.has("verifyRequest") && unconfirmed.current === check;
+      if (verifying && (!patch.flows || patch.selectedBatch === undefined
+        || (patch.selectedBatch && patch.selectedBatch.id !== check.id))) throw Error();
       if (patch.flows) {
         lastOperations.current = Date.now();
         setBatchRecovery(undefined);
@@ -170,7 +178,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         setOpening(false);
       }
       // An unrelated poll cannot clear a failed read or an unconfirmed write.
-      setNotice(previous => previous?.stale && (!partial || previous.failedPart === part) ? undefined : previous);
+      if (verifying) {
+        unconfirmed.current = null;
+        if (selectedBatch.current === check.id) {
+          setNotice({ ...batchOutcome(check, patch.selectedBatch), batchId: check.id });
+        }
+      } else {
+        setNotice(previous => previous?.stale && (!partial || previous.failedPart === part) ? undefined : previous);
+      }
       if (patch.inbox) {
         const prior = lastPage.current;
         const sameLatest = !next.before && !prior.before && patch.inbox.peerId === prior.inbox.peerId;
@@ -219,11 +234,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   useEffect(() => {
     if (notice?.handoff || pendingBatch) focusRecovery(retryButton.current);
     // A background read can restore the batch before someone presses Refresh.
-    else if (recoveringBatchId.current === focus.id) {
+    else if (recoveringBatchId.current === focus.id || (notice?.batchId && notice.batchId === focus.id)) {
       focusRecovery(panel.current?.querySelector<HTMLElement>("h2") ?? panel.current);
     }
     recoveringBatchId.current = pendingBatch?.id;
-  }, [notice?.handoff, pendingBatch, focus.id]);
+  }, [notice?.handoff, notice?.batchId, pendingBatch, focus.id]);
   useEffect(() => {
     if (!returnOffer || loadingInbox) return;
     const target = panel.current?.querySelector<HTMLElement>(`[data-offer="${CSS.escape(returnOffer)}"]`);
@@ -324,6 +339,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   function navigate(nextPath: Focus[], handoff?: string) {
     if (sending.current) return;
     const next = nextPath.at(-1)!;
+    if (notice?.batchId && notice.batchId !== next.id) setNotice(undefined);
     setReturnOffer(nextPath.length < path.length && (next.kind === "home" || next.kind === "inbox")
       ? focus.handoffId : undefined);
     if (next.kind !== "person" || next.id !== recovering.current?.peerId) recovering.current = undefined;
@@ -429,6 +445,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     sending.current = true;
     setBusy(true);
     setNotice(undefined);
+    const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
     try {
       const kind = String(command.kind);
       let input = command;
@@ -439,13 +456,16 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       const response = await fetch(api, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
+        signal: batchId ? AbortSignal.timeout(60_000) : undefined,
       });
+      if (response.status === 401) {
+        setDenied(true);
+        return null;
+      }
       const result = await response.json();
       const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
-      const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
       const completionId = kind === "COMPLETE" && typeof command.actionId === "string" ? command.actionId : undefined;
       if (!response.ok) {
-        if (response.status === 401) setDenied(true);
         const code = result.error?.code;
         if (offerId && (code === "OFFER_STALE" || (response.status === 404 && code === "NOT_FOUND"))) {
           // A peer can leave or rejoin while the viewer still has access.
@@ -456,7 +476,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           else recoverHandoff(offerId, text);
           return null;
         }
-        if (completionId && response.status >= 500) throw Error();
+        if ((completionId || batchId) && response.status >= 500) throw Error();
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
@@ -475,7 +495,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           setDenied(true);
           return null;
         }
-        setNotice({ error: true, text: changed
+        setNotice({ error: true, batchId: needsRefresh ? batchId : undefined, text: changed
           ? "This review changed or closed. Check the latest draft before replying."
           : result.error?.message || "Couldn’t save. Refresh and check the current record." });
         return null;
@@ -512,6 +532,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       return result;
     } catch {
       // A lost reply may follow a committed write. Recheck before enabling another submission.
+      if (batchId && typeof command.version === "number" && retry.current) {
+        unconfirmed.current = { id: batchId, version: command.version, requestId: retry.current.requestId, success };
+        if (!await refresh(pages, "operations")) {
+          recoverBatch(batchId, "Couldn’t confirm your change.", index.company.records.get(batchId)?.label);
+        }
+        return null;
+      }
       if (command.kind === "COMPLETE") setTaskRefresh(previous => previous + 1);
       setNotice({ error: true, stale: true, text: "Couldn’t verify the change. Refresh before trying again." });
       return null;

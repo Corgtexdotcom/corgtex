@@ -18,11 +18,11 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   // another batch from the current page if this selection disappears.
   const batch = update.changes.selectedBatch;
   if (!batch || batch.id !== batchId || batch.canAct !== true || !batch.delivery || batch.delivery.arrivedAt) return null;
-  const { direction, eta, destination } = batch.delivery;
+  const { direction, eta, destination, carrier } = batch.delivery;
   const flow = update.changes.flows?.find(f => f.id === batch.flowId);
   const stage = flow?.stages[batch.stage];
   if (!flow || !stage || !Number.isFinite(Date.parse(eta))) return null;
-  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, eta };
+  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, eta, carrier };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
     return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta } as const;
   }

@@ -28,6 +28,18 @@ export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"
   return known.size !== owners.memberIds.length || owners.memberIds.some(id => !known.has(id));
 }
 
+export type BatchCheck = { id: string; version: number; requestId: string; success: string };
+
+export function batchOutcome(check: BatchCheck, batch: Data["selectedBatch"]) {
+  if (!batch || batch.id !== check.id) return { error: true, text: "This batch is no longer available." };
+  if (batch.confirmedVersion === check.version + 1 && batch.version >= batch.confirmedVersion) {
+    return { text: batch.version === batch.confirmedVersion ? check.success : "Your change was saved. This batch has since changed." };
+  }
+  return { error: true, text: batch.version > check.version
+    ? "This batch changed. Check the latest details before acting."
+    : "Couldn’t confirm your change. Check this batch before trying again." };
+}
+
 // The same batch can appear on the factory floor, on a truck and in an
 // off-page selection. A write receipt cannot replace any of those records.
 export function retireBatch(data: Data, id: string): Data {
