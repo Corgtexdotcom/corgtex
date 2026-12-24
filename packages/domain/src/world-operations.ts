@@ -126,9 +126,43 @@ async function restoreReceiptLinks(tx: Tx, workspaceId: string, visible: Map<str
   for (const { id, stockId } of links) visible.get(id)!.latestReceiptBatchId = stockId;
 }
 
+// The original batch carries the remainder, then becomes the final receipt.
+// Count it once alongside its portions, regardless of page or destination.
+async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow) {
+  const rows = await tx.$queryRaw<{
+    stage: number; status: WorldBatch["status"]; id: string; batches: bigint; units: bigint; scrap: bigint;
+  }[]>`
+    SELECT (state->>'stage')::int AS stage, state->>'status' AS status,
+      MIN(id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
+    FROM "WorldBatch"
+    WHERE "workspaceId" = ${workspaceId} AND "flowId" = ${source.flowId} AND id IN (
+      SELECT ${source.id}::text
+      UNION ALL
+      SELECT e.command->>'receiptBatchId' FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = ${workspaceId} AND e."flowId" = ${source.flowId} AND e."batchId" = ${source.id}
+        AND e.version <= ${source.version} AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
+    )
+    GROUP BY 1, 2 ORDER BY 1`;
+  const balance: NonNullable<WorldBatch["receipts"]>["balance"] = { due: 0, shipped: 0, scrap: 0, active: [], holds: [] };
+  let total = 0;
+  for (const row of rows) {
+    const { stage, status } = row;
+    invariant(flow.stages[stage], 409, "INVALID_STATE", "Batch stage unavailable.");
+    const units = Number(row.units);
+    total += units + Number(row.scrap);
+    balance.scrap += Number(row.scrap);
+    if (status === "incoming") balance.due += units;
+    if (status === "shipped") balance.shipped += units;
+    if (status === "active") balance.active.push({ stage, units });
+    if (status === "held") balance.holds.push({ stage, units, count: Number(row.batches), batchId: row.id });
+  }
+  invariant(total === source.expectedUnits, 409, "INVALID_STATE", "Check the original delivery quantity.");
+  return balance;
+}
+
 // Page the source ledger in arrival order. Later deliveries append to the
 // list, and a stock change never moves an earlier receipt to another page.
-async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, page: number) {
+async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow, page: number) {
   const limit = 6;
   const rows = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue; at: Date }[]>`
     SELECT stock.id, stock.label, stock.state, receipt."createdAt" AS "at"
@@ -143,10 +177,10 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
       AND stock."workspaceId" = ${workspaceId} AND stock."flowId" = ${source.flowId}
     ORDER BY receipt.version`;
   const items = rows.slice(0, limit).map(({ id, label, state, at }) => {
-    const { received, status, scrap, delivery } = parseRecord(batchState.safeParse(state));
-    return { id, label, at: at.toISOString(), received, status, scrap, delivery };
+    const { received, status, scrap, delivery, units, stage } = parseRecord(batchState.safeParse(state));
+    return { id, label, at: at.toISOString(), received, status, scrap, delivery, units, stage };
   });
-  return { page, items, more: rows.length > limit };
+  return { page, items, more: rows.length > limit, balance: await deliveryBalance(tx, workspaceId, source, flow) };
 }
 
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number };
@@ -266,7 +300,7 @@ export async function readWorldOperations(
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selectedBatch = batchId ? visible.get(batchId) ?? null : null;
     if (receiptPage && selectedBatch?.latestReceiptBatchId) {
-      selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, receiptPage);
+      selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage);
     }
     const moreBatches = rows.length > batchLimit;
     return {

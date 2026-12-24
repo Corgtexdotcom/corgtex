@@ -72,8 +72,13 @@ export type WorldFlow = Definition & {
   };
 };
 export type WorldBatchState = z.infer<typeof batchState>;
-type PartialReceipt = Pick<WorldBatchState, "received" | "status" | "scrap" | "delivery"> & {
+type PartialReceipt = Pick<WorldBatchState, "received" | "status" | "scrap" | "delivery" | "stage" | "units"> & {
   id: string; label: string; at: string;
+};
+type DeliveryBalance = {
+  due: number; shipped: number; scrap: number;
+  active: { stage: number; units: number }[];
+  holds: { stage: number; units: number; count: number; batchId: string }[];
 };
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
@@ -81,7 +86,7 @@ export type WorldBatch = WorldBatchState & {
   expectedUnits?: number;
   sourceBatchId?: string;
   latestReceiptBatchId?: string;
-  receipts?: { page: number; more: boolean; items: PartialReceipt[] };
+  receipts?: { page: number; more: boolean; items: PartialReceipt[]; balance: DeliveryBalance };
   dispatchEta?: string;
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };

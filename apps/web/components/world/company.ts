@@ -36,11 +36,16 @@ export function visibleBatches(data: Data) {
 }
 
 // An inbound receipt names a workstation, not the eventual customer.
-export function outboundSummary(batch: Batch) {
+export function outboundSummary(batch: Pick<Batch, "delivery">) {
   const trip = batch.delivery;
   if (trip?.direction !== "outbound") return undefined;
   const route = (trip.arrivedAt ? "Delivered to " : "On the way to ") + trip.destination;
   return trip.carrier ? route + " · " + trip.carrier : route;
+}
+
+export function loadDetails(batch: Batch, unit: string) {
+  return [batch.units.toLocaleString("en-US") + " " + unit,
+    batch.delivery?.direction === "outbound" && batch.supplier.trim(), batch.delivery?.carrier].filter(Boolean).join(" · ");
 }
 
 const eta = new Intl.DateTimeFormat("en-GB", {
@@ -52,6 +57,7 @@ const key = (entry: Focus) => entry.kind + "/" + entry.id;
 // separate even if a customer and a supplier have the same name.
 export function companyIndex(data: Data, places: Entry[]) {
   const flows = new Map(places.filter(e => e.kind === "flow").map(e => [e.id, e]));
+  const units = new Map(data.flows.map(f => [f.id, f.unit]));
   const services = new Set(data.flows.filter(f => f.finish === "complete").map(f => f.id));
   const partners = new Map<string, Partner>();
   const journeys: Journey[] = [];
@@ -76,7 +82,8 @@ export function companyIndex(data: Data, places: Entry[]) {
     const to = outbound ? partner("customer", trip.destination, batch) : flow;
     if (trip.arrivedAt) continue;
     const entry = { kind: "delivery", id: batch.id, name: batch.label,
-      detail: from.name + " → " + to.name + "\nETA " + eta.format(new Date(trip.eta)) + " UTC" };
+      detail: from.name + " → " + to.name + "\n" + loadDetails(batch, units.get(flow.id)!) +
+        "\nETA " + eta.format(new Date(trip.eta)) + " UTC" };
     journeys.push({ entry, batch, from, to });
   }
   journeys.sort((a, b) => Date.parse(a.batch.delivery!.eta) - Date.parse(b.batch.delivery!.eta) || a.batch.id.localeCompare(b.batch.id));

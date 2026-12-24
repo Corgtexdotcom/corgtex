@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
-import { outboundSummary, visibleBatches } from "./company";
+import { loadDetails, outboundSummary, visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
 import { DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
@@ -284,7 +284,32 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
   </form>;
 }
 
-function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link }: BatchProps & { link: (id: string) => string }) {
+type ReceiptLinksProps = BatchProps & { link: (id: string) => string };
+
+function StockBalance({ batch, flow, link }: ReceiptLinksProps) {
+  const stock = batch.receipts?.balance;
+  if (!stock || !batch.expectedUnits) return null;
+  return <section className={s.balance} aria-label="Stock from this delivery">
+    <h4>Stock from {batch.supplier}</h4>
+    <small>{count(batch.expectedUnits - stock.due)} of {count(batch.expectedUnits)} {flow.unit} received</small>
+    {stock.holds.map(hold => <a key={hold.stage} className={s.hold}
+      href={hold.batchId === batch.id ? "#world-hold" : link(hold.batchId)}>
+      <span className={s.grow}>{count(hold.units)} on hold · {flow.stages[hold.stage].name}
+        <small>{hold.count === 1 ? "Review hold" : `Open one of ${count(hold.count)} holds`}</small>
+      </span>
+      <ChevronRight size={16} />
+    </a>)}
+    <dl>
+      {stock.active.map(row => <div key={row.stage}><dt>{flow.stages[row.stage].name}</dt><dd>{count(row.units)}</dd></div>)}
+      <div><dt>Shipped</dt><dd>{count(stock.shipped)}</dd></div>
+      <div><dt>Lost</dt><dd>{count(stock.scrap)}</dd></div>
+      <div><dt>Still due</dt><dd>{count(stock.due)}</dd></div>
+    </dl>
+  </section>;
+}
+
+function PartialReceipts(props: ReceiptLinksProps) {
+  const { batch, flow, receiptPage, changeReceipts, busy, link } = props;
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<number>();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -315,10 +340,15 @@ function PartialReceipts({ batch, flow, receiptPage, changeReceipts, busy, link 
     </div>}
     {page && <>
       <h3 ref={heading} tabIndex={-1}>Partial receipts · Page {page.page}</h3>
+      <StockBalance {...props} />
       {page.items.map(item => <a key={item.id} href={link(item.id)}>
         <span className={s.grow}>{item.label}
           <small><time dateTime={item.at}>{when.format(new Date(item.at))}</time> · {count(item.received)} {flow.unit} received</small>
-          <strong data-loss={!!item.scrap || undefined}>{statusLabel(flow, item)}{item.scrap > 0 && ` · ${count(item.scrap)} lost`}</strong>
+          <strong data-loss={!!item.scrap || undefined}>
+            {outboundSummary(item) ?? statusLabel(flow, item)}
+            {(item.status === "active" || item.status === "held") && ` · ${flow.stages[item.stage].name}`}
+            {item.scrap > 0 && ` · ${count(item.units)} of ${count(item.received)} · ${count(item.scrap)} lost`}
+          </strong>
         </span>
         <ChevronRight size={16} />
       </a>)}
@@ -375,7 +405,7 @@ function BatchDetails(props: BatchProps) {
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
     {batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
-    {batch.question && <div className={s.warning}>
+    {batch.question && <div id="world-hold" tabIndex={-1} className={s.warning}>
       <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
       <p>{batch.question}</p>
     </div>}
@@ -423,7 +453,8 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
       <h3>On the way</h3>
       <Rows entries={trips.map(b => {
         const route = b.status === "incoming" ? `From ${b.supplier}` : `To ${b.delivery.destination}`;
-        return { kind: "delivery", id: b.id, name: b.label, detail: `${route} · ETA ${when.format(new Date(b.delivery.eta))}` };
+        return { kind: "delivery", id: b.id, name: b.label,
+          detail: `${route}\n${loadDetails(b, flow.unit)}\nETA ${when.format(new Date(b.delivery.eta))}` };
       })} go={go} size={3} />
     </>}
     {data.hasMoreDeliveries && flow.finish !== "complete" && <small>More deliveries may be on other batch pages.</small>}

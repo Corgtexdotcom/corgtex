@@ -215,6 +215,19 @@ function freight() {
 }
 
 describe("company map", () => {
+  it("distinguishes simultaneous loads by source, quantity and carrier on the customer route", () => {
+    const { data, outgoing } = freight();
+    const other = { ...outgoing, id: "other", supplier: "East Mill", delivery: { ...outgoing.delivery!, carrier: "Rail" } };
+    data.deliveries = [outgoing, other];
+    const index = makeIndex(data);
+    const loads = index.company.journeys.filter(j => j.to.kind === "customer");
+    expect(loads.map(j => j.entry.detail)).toEqual([
+      expect.stringContaining("8 pieces · NORTH MILL · Swift"),
+      expect.stringContaining("8 pieces · East Mill · Rail"),
+    ]);
+    expect(index.find("hotel east rail")).toMatchObject([{ id: "other", kind: "delivery" }]);
+  });
+
   it("keeps like-named lots distinct by destination and carrier when a journey becomes a receipt", () => {
     const { data, outgoing } = freight();
     const delivered = { ...outgoing, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } };
