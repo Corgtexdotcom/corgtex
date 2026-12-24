@@ -385,6 +385,10 @@ async function main() {
     await phone.locator('[data-focus-notice="NORMAL"]').waitFor();
     assert.equal(await phone.locator("[data-dismiss-reminder]").count(), 0);
     await phone.reload();
+    // Reload preserves the explicit pick. Start a fresh pass to test due order.
+    await task(phone, second.id).waitFor();
+    assert.equal(new URL(phone.url()).searchParams.get("pick"), second.id);
+    await phone.goto(new URL("?focus=1", phone.url()).href);
     await task(phone, first.id).waitFor();
     assert.equal(await intent(task(phone, first.id)), "wait");
     const before = Date.now();
@@ -504,7 +508,7 @@ async function main() {
     await reply(confirmed);
     const callsBefore = aiCalls.length;
     await desktop.setViewportSize({ width: 390, height: 844 });
-    await desktop.reload();
+    await desktop.goto(new URL("?focus=1", desktop.url()).href);
     const blocked = task(desktop, launch.id);
     await blocked.waitFor();
     assert.equal(await intent(blocked), "question");
