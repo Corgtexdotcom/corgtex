@@ -578,6 +578,12 @@ async function main() {
     await reply(replacement);
     await desktop.locator("[data-check-task]").press("Enter");
     await answered.waitFor();
+    assert.ok((await answered.innerText()).includes(replacement));
+    assert.equal(await message(desktop).inputValue(), "Use the approved finance export for invoicing.");
+    assert.equal(await message(desktop).isEditable(), false);
+    assert.ok(await answered.locator("[data-review-draft]").isVisible());
+    assert.equal(await answered.locator("[data-submit-task], [data-open-reply]").count(), 0);
+    await answered.locator("[data-dismiss-suggestion]").press("Enter");
     assert.equal(await message(desktop).inputValue(), "Use the updated ledger for billing.");
     const finalNote = "Use the updated ledger and verify renewal totals.";
     await message(desktop).fill(finalNote);

@@ -84,7 +84,9 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   function write(message: Message, text: string) {
     if (preview) edit({ preview: { ...preview, draft: text } });
     else edit({ intent: message, messages: { ...draft.messages, [message]: text },
-      ...(preparation.draft && message === preparation.intent && { basis: detail.discussionRevision, prepared: message }) });
+      ...(preparation.draft && message === preparation.intent && (message === "question" || message === "note") && {
+        basis: detail.discussionRevision, prepared: { intent: message, original: preparation.draft },
+      }) });
   }
   const drafts = { ...t.draft, complete: "", note: "", ...draft.messages };
   if (preparation.draft && (preparation.intent === "note" || preparation.intent === "question")
@@ -140,7 +142,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
           <Sparkles size={16} aria-hidden/>{state === "pending" ? t.thinking : t.suggest}
         </button>}
       <div className={styles.meta} id="focus-source" role="status">
-        {preview?.kind === "edit" ? <><strong>{t.unsent}</strong> · {t.changedThread}</> :
+        {preview?.kind === "edit" ? <><strong>{t.unsent}</strong> · {detail.discussion.length ? t.changedThread : t.checkEdit}</> :
           preview ? <><strong>{t.ai}</strong> · “{preview.quote}”<br/>{preview.reason}</> :
           state === "failed" ? <span data-assist-error>{t.failed}</span> : t.source}
       </div>
@@ -172,7 +174,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
           intent === "call" ? t.unbooked : intent === "edit" ? t.editNote : intent === "start" ? t.startNote
           : intent === "complete" ? t.completeNote : t.shared}
       </p>
-      {!replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
+      {!preview && !replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
         onClick={() => choose("comment")}><Reply size={16} aria-hidden/>{t.reply}</button>}
     </div>
     <div className={styles.actions}>
