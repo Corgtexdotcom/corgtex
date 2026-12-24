@@ -213,6 +213,12 @@
     },
     "compare": "Comparar una regla",
     "compareHint": "La vista previa no cambia la regla ni cierra la votación.",
+    "previewOnly": "Vista previa",
+    "voteCount": "{count} de {total} respuestas.",
+    "votePending": "Todo el mundo debe responder antes de que la persona responsable pueda registrar la decisión.",
+    "recordedVote": "Tu voto registrado",
+    "voteVisibility": "Todo el espacio de trabajo puede ver tu nombre, tu voto y el motivo. Los votos anteriores quedan en el historial.",
+    "voteDraft": "Otra persona votó. Tu borrador sigue aquí. Revísalo antes de enviarlo.",
     "choiceLabel": "Tu respuesta",
     "choice": {
       "YES": "Sí",

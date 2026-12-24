@@ -1,8 +1,21 @@
-import type { PracticeChoice, PracticeMethod, PracticeRule, PracticeStep } from "@corgtex/domain";
+import type { PracticeChoice, PracticeMethod, PracticeRecord, PracticeRule, PracticeStep } from "@corgtex/domain";
 
 export const methods = ["SHIFT", "ADVICE", "CONSENT", "BALLOT"] as const satisfies PracticeMethod[];
 export const choices = ["YES", "NO", "ABSTAIN", "BLOCK"] as const satisfies PracticeChoice[];
 export const rules = ["ALL_RESPOND", "MAJORITY", "NO_BLOCK"] as const satisfies PracticeRule[];
+
+// A ballot's terms and seats are fixed at opening. Other voters can advance the
+// record, but even a same-choice correction from this voter supersedes a draft.
+export function ballotDraftKey(record: PracticeRecord, memberId: string) {
+  const { caseId, state, activeIds, events } = record;
+  if (state.method !== "BALLOT" || state.phase !== "OPEN"
+    || !activeIds.includes(memberId) || !state.eligibleIds.includes(memberId)) return null;
+  let lastVote = 0;
+  for (const event of events) {
+    if (event.actorId === memberId && event.step.kind === "RESPOND") lastVote = event.version;
+  }
+  return JSON.stringify([caseId, memberId, state.revision, lastVote]);
+}
 
 // Convert the decimal string without rounding, including at boundaries such as €1.005.
 export function euroCents(raw: string): number | null {
