@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { Prisma, WorldFlowEvent } from "@prisma/client";
+import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { invariant } from "./errors";
@@ -128,20 +128,26 @@ async function restoreReceiptLinks(tx: Tx, workspaceId: string, visible: Map<str
 
 // The original batch carries the remainder, then becomes the final receipt.
 // Count it once alongside its portions, regardless of page or destination.
+function deliveryLots(workspaceId: string, source: WorldBatch) {
+  return Prisma.sql`
+    FROM (
+      SELECT e.command->>'receiptBatchId' AS id, e.version
+      FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = ${workspaceId} AND e."flowId" = ${source.flowId} AND e."batchId" = ${source.id}
+        AND e.version <= ${source.version} AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
+      UNION ALL SELECT ${source.id}::text, ${source.version}::int
+    ) receipt
+    JOIN "WorldBatch" stock ON stock.id = receipt.id
+      AND stock."workspaceId" = ${workspaceId} AND stock."flowId" = ${source.flowId}`;
+}
+
 async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow) {
   const rows = await tx.$queryRaw<{
     stage: number; status: WorldBatch["status"]; id: string; batches: bigint; units: bigint; scrap: bigint;
   }[]>`
     SELECT (state->>'stage')::int AS stage, state->>'status' AS status,
-      MIN(id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
-    FROM "WorldBatch"
-    WHERE "workspaceId" = ${workspaceId} AND "flowId" = ${source.flowId} AND id IN (
-      SELECT ${source.id}::text
-      UNION ALL
-      SELECT e.command->>'receiptBatchId' FROM "WorldFlowEvent" e
-      WHERE e."workspaceId" = ${workspaceId} AND e."flowId" = ${source.flowId} AND e."batchId" = ${source.id}
-        AND e.version <= ${source.version} AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
-    )
+      MIN(stock.id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
+    ${deliveryLots(workspaceId, source)}
     GROUP BY 1, 2 ORDER BY 1`;
   const balance: NonNullable<WorldBatch["receipts"]>["balance"] = { due: 0, shipped: 0, scrap: 0, active: [], holds: [] };
   let total = 0;
@@ -160,9 +166,29 @@ async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, 
   return balance;
 }
 
+// A stage total cannot identify which pallet needs a decision. Only load
+// questions for this delivery, independently of its chronological receipt page.
+async function readHolds(tx: Tx, workspaceId: string, source: WorldBatch, requested: number, total: number) {
+  const limit = 3;
+  const pages = Math.ceil(total / limit);
+  const page = Math.max(1, Math.min(requested, pages));
+  if (!total) return { page, pages, items: [] };
+  const rows = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue }[]>`
+    SELECT stock.id, stock.label, stock.state
+    ${deliveryLots(workspaceId, source)}
+    WHERE stock.state->>'status' = 'held'
+    ORDER BY receipt.version LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+  const items = rows.map(({ id, label, state }) => {
+    const { stage, units, question } = parseRecord(batchState.safeParse(state));
+    invariant(question, 409, "INVALID_STATE", "Hold details unavailable.");
+    return { id, label, stage, units, question };
+  });
+  return { page, pages, items };
+}
+
 // Page the source ledger in arrival order. Later deliveries append to the
 // list, and a stock change never moves an earlier receipt to another page.
-async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow, page: number) {
+async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow, page: number, holdPage = 1) {
   const limit = 6;
   const rows = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue; at: Date }[]>`
     SELECT stock.id, stock.label, stock.state, receipt."createdAt" AS "at"
@@ -180,15 +206,18 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
     const { received, status, scrap, delivery, units, stage } = parseRecord(batchState.safeParse(state));
     return { id, label, at: at.toISOString(), received, status, scrap, delivery, units, stage };
   });
-  return { page, items, more: rows.length > limit, balance: await deliveryBalance(tx, workspaceId, source, flow) };
+  const balance = await deliveryBalance(tx, workspaceId, source, flow);
+  const holds = await readHolds(tx, workspaceId, source, holdPage, balance.holds.reduce((n, row) => n + row.count, 0));
+  return { page, items, more: rows.length > limit, balance, holds };
 }
 
-type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; verifyRequest?: string };
+type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
-  { flowPage = 1, batchPage = 1, batchId, receiptPage, verifyRequest }: Page = {},
+  { flowPage = 1, batchPage = 1, batchId, receiptPage, holdPage, verifyRequest }: Page = {},
 ): Promise<WorldOperations> {
-  invariant([flowPage, batchPage, receiptPage ?? 1].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
+  invariant([flowPage, batchPage, receiptPage ?? 1, holdPage ?? 1].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
+    && (holdPage === undefined || receiptPage !== undefined)
     && (receiptPage === undefined || batchId !== undefined)
     && (verifyRequest === undefined || (batchId !== undefined && z.uuid().safeParse(verifyRequest).success))
     && (batchId === undefined || worldBatchId.safeParse(batchId).success),
@@ -314,7 +343,7 @@ export async function readWorldOperations(
       if (receipt) selectedBatch.confirmedVersion = receipt.version;
     }
     if (receiptPage && selectedBatch?.latestReceiptBatchId) {
-      selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage);
+      selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage, holdPage);
     }
     const moreBatches = rows.length > batchLimit;
     return {

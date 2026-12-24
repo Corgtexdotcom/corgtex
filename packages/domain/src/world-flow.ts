@@ -80,13 +80,18 @@ type DeliveryBalance = {
   active: { stage: number; units: number }[];
   holds: { stage: number; units: number; count: number; batchId: string }[];
 };
+type HeldLot = Pick<WorldBatchState, "stage" | "units"> & { id: string; label: string; question: string };
+type ReceiptPage = {
+  page: number; more: boolean; items: PartialReceipt[]; balance: DeliveryBalance;
+  holds: { page: number; pages: number; items: HeldLot[] };
+};
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;
   latestReceiptBatchId?: string;
-  receipts?: { page: number; more: boolean; items: PartialReceipt[]; balance: DeliveryBalance };
+  receipts?: ReceiptPage;
   dispatchEta?: string;
   // Only on an explicitly selected batch, for this viewer's requested receipt.
   confirmedVersion?: number;

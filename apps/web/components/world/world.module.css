@@ -159,7 +159,8 @@
 .balance dl > div:last-child { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
 .balance dd { font-variant-numeric: tabular-nums; font-weight: 650; }
 .balance a.hold { display: flex; justify-content: space-between; margin-top: 10px; color: var(--amber); border-color: #f3d4ad; background: #fff4e5; }
-.balance .hold small { color: var(--amber); }
+.balance .heldTotal { margin-top: 10px; color: var(--amber); }
+.balance .hold small { font-weight: 400; line-height: 1.4; color: var(--ink); }
 .panel [data-selected]:focus-visible { outline: 3px solid #15877d; outline-offset: 2px; }
 .finished { display: flex; align-items: center; gap: 4px; color: var(--teal); font-size: 13px; }
 .copy { white-space: pre-wrap; font-size: 14px; }
