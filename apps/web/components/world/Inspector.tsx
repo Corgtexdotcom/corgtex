@@ -111,7 +111,7 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
   const owner = task && task.assigneeId && index.people.get(task.assigneeId);
   const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
   const answer = (kind: string) => send({ kind, offerId: item.id },
-    kind === "ACCEPT" ? "Task transferred to you" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
+    kind === "ACCEPT" ? "Handoff accepted" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
   return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}
     ref={card} tabIndex={selected ? -1 : undefined} data-selected={selected || undefined}
     role={item.actionTitle ? "group" : undefined} aria-label={item.actionTitle ?? undefined}>
