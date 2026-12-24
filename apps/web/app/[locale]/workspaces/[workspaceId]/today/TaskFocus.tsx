@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useLocale, useTranslations } from "next-intl";
+import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
 import { TaskProposal } from "@/components/TaskProposal";
@@ -15,8 +15,8 @@ import styles from "./focus.module.css";
 type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
-type TaskCheck = { id: string; submittedDiscussion?: string };
-type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted"; check?: TaskCheck };
+type TaskCheck = { id: string; submittedDiscussion?: string; restoreQueue?: boolean };
+type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted" | "queueInterrupted"; check?: TaskCheck };
 type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
@@ -47,6 +47,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   workspaceId: string; base: string; initialAction?: string; initialPick?: string;
 }) {
   const locale = useLocale();
+  const format = useFormatter();
   const day = useTranslations("memberDay");
   const t = focusCopy(locale);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -62,6 +63,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   const heading = useRef<HTMLHeadingElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const queueFocus = useRef<string | undefined>(undefined);
+  const focusedRow = () => viewport.current?.querySelector<HTMLElement>("[data-pick]:focus")?.dataset.pick;
   const picked = useRef(!!initialPick);
   const current = snapshot?.current;
   const selected = current?.item.id;
@@ -128,14 +130,19 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         return retained;
       });
       if (background) {
-        queueFocus.current = viewport.current?.querySelector<HTMLElement>("[data-pick]:focus")?.dataset.pick;
+        queueFocus.current = focusedRow();
         if (!queue.items.length) setPanel("card");
         if (!id) setNotice(undefined);
       } else {
         setError(undefined);
         setNotice(outcome);
-        setPanel("card");
-        if (outcome || id || recheck) focusCard();
+        if (recheck?.restoreQueue) {
+          queueFocus.current = recheck.id;
+          setPanel("queue");
+        } else {
+          setPanel("card");
+          if (outcome || id || recheck) focusCard();
+        }
       }
       setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
     } catch (reason) {
@@ -147,7 +154,11 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
       // Retrying a read carries that receipt forward. Skips are local only.
       if (!recheck) setNotice(outcome && outcome !== "skip" ? "saved" : undefined);
       const code = reason instanceof Error ? reason.message : "unknown";
+      // During a reminder wake the focused row can differ from the card behind
+      // the queue. Keep only its id and recheck the assignment before restoring it.
+      const row = background ? focusedRow() : recheck?.restoreQueue ? recheck.id : undefined;
       if (code === "removed" || code === "unavailable") setError({ code });
+      else if (row && code !== "stale") setError({ code: "queueInterrupted", check: { id: row, restoreQueue: true } });
       else if (check) setError({ code: code === "stale" ? "stale" : "interrupted", check });
       else setError({ code: "unavailable" });
     } finally {
@@ -265,17 +276,19 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     });
   }
 
-  const date = (value: string, time = false) => new Intl.DateTimeFormat(locale, {
-    dateStyle: "medium", timeZone: "UTC", ...(time && { timeStyle: "short" }),
-  }).format(new Date(value)) + (time ? " UTC" : "");
+  const today = snapshot?.queue.now.slice(0, 10);
+  const deadline = (due: string) => <time dateTime={due}>
+    {today && due.slice(0, 10) < today ? t.late : t.due}{" "}
+    {format.dateTime(new Date(due), { dateStyle: "medium", timeZone: "UTC" })}
+  </time>;
+  const reminder = (at: string) => <time dateTime={at}>
+    {t.returns} {format.dateTime(new Date(at), { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC
+  </time>;
   const groups = snapshot?.order.groups;
   const ready = snapshot?.order.active.length ?? 0;
   const count = snapshot?.queue.items.length ?? 0;
   const item = current?.item;
   const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
-  const due = item?.due;
-  const overdue = due && snapshot && due.slice(0, 10) < snapshot.queue.now.slice(0, 10);
-  const dueLabel = due ? (overdue ? t.late : t.due) + " " + date(due) : "";
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
       {initialAction
@@ -293,7 +306,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     </div>
     {error && <p role="alert" className="form-message form-message-error">{t[error.code]}{" "}
       {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
-        onClick={() => void refresh({ recheck: error.check })}>{t.check}</button> :
+        onClick={() => void refresh({ recheck: error.check })}>{error.check.restoreQueue ? t.retry : t.check}</button> :
         error.code !== "invalid" && <a href={base + "/today?focus=1"}>{error.code === "removed" ? t.mine : t.retry}</a>}
       {error.code === "unavailable" && <ChooseWorkspace />}
     </p>}
@@ -311,23 +324,18 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
               }}>
               <strong>{task.title}</strong>
               {task.circleName && <span className={styles.circle}>{task.circleName}</span>}
-              {task.remindAt && group === "REMIND" ?
-                <span>{t.returns} {date(task.remindAt, true)}</span> : task.due && <span>{t.due} {date(task.due)}</span>}
+              {task.due && deadline(task.due)}
+              {task.remindAt && group === "REMIND" && reminder(task.remindAt)}
             </button>)}
           </section>)}
       </div> : item && current && hold ? <article key={item.id + "-" + item.version} data-focus-task={item.id}>
         <div className={styles.toolbar}>
-          <div className={styles.info}>
-            <span>{item.status === "OPEN" ? t.open : t.progress}</span>
-            {hold !== "NORMAL" && hold !== "PRIORITY" && <span>{t.groups[hold]}</span>}
-            {due && <time dateTime={due} title={dueLabel}>
-              <span className="sr-only">{dueLabel}</span>
-              <span className={styles.longDate} aria-hidden>{dueLabel}</span>
-              <span className={styles.shortDate} aria-hidden>
-                {overdue && t.late + " "}
-                {new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(due))}
-              </span>
-            </time>}
+          <div className={styles.taskInfo}>
+            <div className={styles.info}>
+              <span>{item.status === "OPEN" ? t.open : t.progress}</span>
+              {hold !== "NORMAL" && hold !== "PRIORITY" && <span>{t.groups[hold]}</span>}
+            </div>
+            {item.due && deadline(item.due)}
           </div>
           <QueueActions labels={t} placement={item.placement} canOrganize={snapshot.queue.canOrganize}
             active={hold !== "REMIND" && hold !== "BACKLOG"} onMove={move}/>
@@ -335,7 +343,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
         {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
-        {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
+        {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
         <TaskNotes detail={current.detail} t={t}/>
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
         {(current.detail.canEdit || current.detail.canDiscuss) &&

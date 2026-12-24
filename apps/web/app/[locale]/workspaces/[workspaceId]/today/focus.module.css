@@ -81,9 +81,9 @@
   margin: -10px 0 12px;
 }
 .info { flex-wrap: wrap; gap: 0 16px; font-size: var(--text-sm); font-weight: 600; color: var(--accent); }
-.info time { color: var(--muted); }
-.shortDate { display: none; }
-.meta, .choice span { font-size: var(--text-sm); color: var(--muted); }
+.taskInfo { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
+.taskInfo time { color: var(--muted); font-size: var(--text-sm); font-weight: 600; }
+.meta, .choice time { font-size: var(--text-sm); color: var(--muted); }
 .root .circle { font-size: var(--text-sm); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
 .root p.circle { margin: -6px 0 12px; }
 .note { white-space: pre-wrap; }
@@ -140,16 +140,15 @@
   .surface { padding: 18px 16px 10px; }
   .root h1 { font-size: 1.45rem; }
   .root { line-height: 1.45; }
-  .toolbar { margin: -8px 0 10px; }
-  .info { font-size: .8125rem; }
+  .toolbar { margin: -8px 0 10px; row-gap: 0; }
+  .taskInfo { display: contents; }
+  .toolbar [data-queue-actions] { grid-area: 1 / 2; }
+  .taskInfo time { grid-column: 1 / -1; }
+  .info, .taskInfo time { font-size: .8125rem; }
   .composer { margin-top: 12px; gap: 8px; }
   .actions { gap: 4px 12px; }
   .actions button:not(.link) { padding-inline: 12px; }
   .root footer { margin-top: 14px; gap: 2px; }
-}
-@media (max-width: 390px) {
-  .shortDate { display: inline; }
-  .longDate { display: none; }
 }
 @media (max-width: 375px) {
   .composer .actions { column-gap: 5px; flex-wrap: nowrap; }
