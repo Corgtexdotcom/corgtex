@@ -10,8 +10,12 @@ type FormState = { requestId: string; status: "idle" | CommitmentResult["status"
 const Report = createContext<((receipt: CommitmentReceipt | null) => void) | null>(null);
 const offerHref = (id: string) => `?thread=${encodeURIComponent(id)}`;
 
-// The saved row can move to another page. Keep confirmation outside the versioned forms.
-export function CommitmentInbox({ actionsHref, children }: { actionsHref: string; children: ReactNode }) {
+// Saving replaces the versioned form and can move the row to another page.
+export function CommitmentFeedback({ actionsHref, focused, children }: {
+  actionsHref: string;
+  focused: boolean;
+  children: ReactNode;
+}) {
   const t = useTranslations("commitments");
   const [receipt, report] = useState<CommitmentReceipt | null>(null);
   const link = useRef<HTMLAnchorElement>(null);
@@ -32,7 +36,9 @@ export function CommitmentInbox({ actionsHref, children }: { actionsHref: string
               version: receipt.kind === "OFFER" || receipt.kind === "COUNTER" ? receipt.version : receipt.version - 1,
             })}</strong> · {receipt.title}
             <div className="actions-inline">
-              <a ref={link} className="nr-link" href={offerHref(receipt.threadId)}>{t("viewOffer")}</a>
+              <a ref={link} className="nr-link" href={focused ? "#offer-history" : offerHref(receipt.threadId)}>
+                {focused ? t("viewHistory") : t("viewOffer")}
+              </a>
               {receipt.actionId && (
                 <a className="nr-link" href={`${actionsHref}/${encodeURIComponent(receipt.actionId)}`}>{t("viewAgreement")}</a>
               )}
@@ -40,9 +46,7 @@ export function CommitmentInbox({ actionsHref, children }: { actionsHref: string
           </div>
         )}
       </div>
-      <div className="ws-section grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(16rem,1fr)_minmax(0,1.6fr)]" style={{ display: "grid" }}>
-        {children}
-      </div>
+      {children}
     </Report.Provider>
   );
 }
@@ -124,7 +128,7 @@ export function CommitmentForm({ workspaceId, memberId, requestId, kind, owner, 
       {state.status !== "idle" && state.status !== "saved" && (
         <div role="alert" className="form-message form-message-error">
           {t(state.status)}{" "}
-          {(reload || state.status === "failed") && <a href={threadId ? offerHref(threadId) : "?page=1"}>
+          {(reload || state.status === "failed") && <a className="underline" href={threadId ? offerHref(threadId) : "?page=1"}>
             {threadId ? t("reloadOffer") : t("reload")}
           </a>}
         </div>

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import type { ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import { AppError, getCommitmentThread, listCommitments } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { WorkspaceEmptyState, WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
-import { CommitmentForm, CommitmentInbox } from "./CommitmentForm";
+import { CommitmentFeedback, CommitmentForm } from "./CommitmentForm";
 import { ProfileName } from "../../today/ProfileName";
 import styles from "./thread.module.css";
 
@@ -98,7 +99,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
     const participant = name(item.partnerMemberId);
     const canReply = ready(item) && item.actorMemberId !== memberId;
     return (
-      <article className="item" key={`${memberId}-${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
+      <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
         data-commitment-thread={item.threadId} data-version={item.version} data-kind={item.kind}>
         <div className="nr-work-item-card">
           <div className="actions-inline">
@@ -131,16 +132,23 @@ export default async function CommitmentsPage({ params, searchParams }: {
     );
   }
 
+  const withFeedback = (content: ReactNode) => (
+    <>
+      {header}
+      <CommitmentFeedback key={`${workspaceId}-${memberId}-${threadId ?? page}`} actionsHref={actionsHref} focused={focused}>
+        {content}
+      </CommitmentFeedback>
+    </>
+  );
+
   if (loaded.view === "thread") {
     const { current, history } = loaded;
     const lastProposal = open(current) ? current.version : current.version - 1;
-    return (
-      <>
-        {header}
+    return withFeedback(
         <div className={styles.thread}>
           {thread(current)}
           <section className="item">
-            <h2 className="ws-section-title">{t("historyTitle")}</h2>
+            <h2 id="offer-history" tabIndex={-1} className="ws-section-title">{t("historyTitle")}</h2>
             <ol className={styles.history} data-commitment-history="">
               {history.map(turn => (
                 <li key={turn.version} data-version={turn.version} aria-current={turn.version === current.version ? "step" : undefined}>
@@ -160,14 +168,11 @@ export default async function CommitmentsPage({ params, searchParams }: {
             </ol>
           </section>
         </div>
-      </>
     );
   }
 
-  return (
-    <>
-      {header}
-      <CommitmentInbox key={`${workspaceId}-${memberId}-${page}`} actionsHref={actionsHref}>
+  return withFeedback(
+      <div className="ws-section grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(16rem,1fr)_minmax(0,1.6fr)]" style={{ display: "grid" }}>
         <section className="item min-w-0">
           <h2 className="ws-section-title">{t("offerTitle")}</h2>
           {!partners.length ? <p className="muted">{t("noPartners")}</p> : (
@@ -210,7 +215,6 @@ export default async function CommitmentsPage({ params, searchParams }: {
             </nav>
           )}
         </div>
-      </CommitmentInbox>
-    </>
+      </div>
   );
 }
