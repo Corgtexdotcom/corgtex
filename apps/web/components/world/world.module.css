@@ -155,6 +155,10 @@
 .panel [data-selected]:focus-visible { outline: 3px solid #15877d; outline-offset: 2px; }
 .finished { display: flex; align-items: center; gap: 4px; color: var(--teal); font-size: 13px; }
 .copy { white-space: pre-wrap; font-size: 14px; }
+.reviews { display: grid; gap: 5px; grid-template-columns: minmax(0,1fr); }
+.reviews button { scroll-margin-block: 90px; }
+.reviews .item { border: 1px solid var(--line); padding: 9px 11px; }
+.reviews .item[aria-pressed=true] { border-color: var(--teal); }
 @container (max-width: 975px) {
   .header { padding: 12px; gap: 6px; }
   .root .brand { font-size: 16px; gap: 7px; }

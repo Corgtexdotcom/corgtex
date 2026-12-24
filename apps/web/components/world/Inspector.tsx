@@ -57,7 +57,7 @@ function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
   const holds = index.batches.filter(e => e.question);
   const attention = [
     ...incomingHandoffs(data, index.people),
-    ...questions.map(e => ({ ...e, name: e.name + " has a question", detail: "Review draft" })),
+    ...questions.map(e => ({ ...e, name: e.name + " has a question" })),
     ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] })),
   ];
   const recent = data.inbox.items.at(-1);
@@ -400,32 +400,78 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   </>;
 }
 
-function Agent({ agent, data, base, send, busy }: Props & { agent: Data["agents"][number] }) {
+type Colleague = Data["agents"][number];
+type Review = NonNullable<Colleague["otherReviews"]>[number];
+const reviewTime = new Intl.DateTimeFormat("en", {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "UTC",
+});
+
+// Each live checkpoint owns its unsent guidance. Switching reviews hides
+// the editor, while losing that checkpoint removes its state altogether.
+function AgentEditor({ agent, review, active, busy, send, start, submitted }: {
+  agent: Colleague; review?: Review; active: boolean; busy: boolean; send: Props["send"];
+  start?: () => void; submitted?: () => void;
+}) {
   const [text, setText] = useState("");
-  const canAsk = agent.canAsk && agent.status === "AVAILABLE";
+  if (!active) return null;
+  return <>
+    {review && <>
+      <div className={s.warning}>{review.question}</div>
+      <details><summary>Read draft and context</summary><div className={s.copy}>{review.review}</div></details>
+    </>}
+    {(!review || agent.canReply) && <form onSubmit={async e => {
+      e.preventDefault();
+      if (busy || !text.trim()) return;
+      const result = await send(review ? { kind: "AGENT_REPLY", agentId: agent.id, runId: review.runId, stepId: review.stepId, text }
+        : { kind: "AGENT_ASK", agentId: agent.id, text }, review ? "Review sent for revision" : "Draft queued");
+      if (result) { setText(""); submitted?.(); }
+    }}>
+      <label>{review ? "Your guidance" : "Request a proposal draft"}
+        <textarea rows={4} required readOnly={busy} value={text} onChange={e => { start?.(); setText(e.target.value); }}
+          placeholder={review ? "What should change?" : "What should the proposal address?"} maxLength={review ? 4000 : 8000} />
+      </label>
+      <small>Queues an agent run for review. Nothing is approved or published.</small>
+      <button className={s.primary} disabled={busy || !text.trim()}><Send size={15} />{review ? "Send feedback" : "Queue draft"}</button>
+    </form>}
+  </>;
+}
+
+function Agent({ agent, data, base, send, busy }: Props & { agent: Colleague }) {
+  const [selection, select] = useState<string | null>(agent.stepId);
+  const { runId, stepId, question, review, askedAt } = agent;
+  const reviews = runId && stepId && question && review && askedAt
+    ? [{ runId, stepId, question, review, askedAt }, ...(agent.otherReviews ?? [])] : [];
+  const canAsk = agent.canAsk && (agent.status === "AVAILABLE" || (reviews.length > 0 && !agent.moreReviews));
+  const asking = canAsk && (!reviews.length || selection === "request");
+  const chosen = asking ? undefined : reviews.find(r => r.stepId === selection) ?? reviews[0];
+  // Pin the first question that arrives while this panel is already open.
+  if (chosen && chosen.stepId !== selection) select(chosen.stepId);
+  const inspect = chosen?.runId ?? (!asking ? runId : null);
   return <>
     <small className={s.eyebrow}>{agent.external ? "External agent" : "AI colleague"}</small>
     <h2><Bot size={23} /> {agent.name}</h2>
     <p className={s.muted}>{agent.key.replaceAll("-", " ")} · {agentStatus[agent.status]}</p>
-    {agent.question && <div className={s.warning}>{agent.question}</div>}
-    {agent.review && <details><summary>Read draft and context</summary><div className={s.copy}>{agent.review}</div></details>}
-    {(canAsk || agent.canReply) && <form onSubmit={async e => {
-      e.preventDefault();
-      const result = await send(agent.canReply ? { kind: "AGENT_REPLY", agentId: agent.id, runId: agent.runId, stepId: agent.stepId, text }
-        : { kind: "AGENT_ASK", agentId: agent.id, text }, agent.canReply ? "Review sent for revision" : "Draft queued");
-      if (result) setText("");
-    }}>
-      <label>{agent.canReply ? "Your guidance" : "Request a proposal draft"}
-        <textarea rows={4} required readOnly={busy} value={text} onChange={e => setText(e.target.value)}
-          placeholder={agent.canReply ? "What should change?" : "What should the proposal address?"} maxLength={agent.canReply ? 4000 : 8000} />
-      </label>
-      <small>Queues an agent run for review. Nothing is approved or published.</small>
-      <button className={s.primary} disabled={busy || !text.trim()}><Send size={15} />{agent.canReply ? "Send feedback" : "Queue draft"}</button>
-    </form>}
+    {reviews.length > 0 && (reviews.length > 1 || canAsk) && <div className={s.reviews} role="group" aria-label="Choose a draft">
+      {reviews.map((item, index) => <button key={item.stepId} className={s.item} disabled={busy}
+        aria-pressed={item === chosen} onClick={() => select(item.stepId)}>
+        <span className={s.grow}>{item.review.split("\n", 1)[0].slice(0, 110)}
+          <small>Draft {index + 1} · <time dateTime={item.askedAt}>{reviewTime.format(new Date(item.askedAt))} UTC</time></small>
+        </span>
+        {item === chosen && <Check size={16} aria-hidden />}
+      </button>)}
+      {agent.moreReviews && <small>Showing the latest {reviews.length} drafts. Earlier drafts appear as you finish reviews.</small>}
+      {canAsk && <button className={s.link} disabled={busy} aria-pressed={asking} onClick={() => select("request")}>
+        <Plus size={16} />New request
+      </button>}
+    </div>}
+    {reviews.map(item => <AgentEditor key={item.stepId} agent={agent} review={item} active={chosen === item} send={send} busy={busy} />)}
+    {canAsk && <AgentEditor agent={agent} active={asking} send={send} busy={busy}
+      start={() => select("request")} submitted={() => select(null)} />}
+    {agent.working && reviews.length > 0 && <small role="status">Another draft is being prepared.</small>}
     {!canAsk && !agent.canReply && <small>{agent.external ? "Activity is managed by the connected service." :
       agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}
-    {data.canManageAgents && <RecordLink base={base} path={agent.runId ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(agent.runId)
-      : "/agents?tab=registry"} name={agent.runId ? "Inspect run" : "Agent settings"} />}
+    {data.canManageAgents && <RecordLink base={base} path={inspect ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(inspect)
+      : "/agents?tab=registry"} name={inspect ? "Inspect run" : "Agent settings"} />}
   </>;
 }
 
@@ -439,8 +485,7 @@ export function Inspector(props: Props) {
     case "agent": {
       const agent = data.agents.find(a => a.id === focus.id);
       if (!agent) return <p>Agent unavailable.</p>;
-      // A reply belongs to one review step. A refreshed draft must start blank.
-      return <Agent key={JSON.stringify([agent.runId, agent.stepId])} agent={agent} {...props} />;
+      return <Agent key={agent.id} agent={agent} {...props} />;
     }
     case "inbox": {
       const offers = incomingHandoffs(data, index.people);

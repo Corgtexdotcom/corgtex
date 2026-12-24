@@ -218,8 +218,10 @@ export function makeIndex(data: Data, mapOnly = false) {
     }
   }
   for (const a of data.agents) {
-    locate({ kind: "agent", id: a.id, name: a.name, detail: agentStatus[a.status], question: !!a.question,
-      working: a.status === "RUNNING" }, a.circleIds);
+    const detail = a.otherReviews?.length
+      ? (a.otherReviews.length + 1) + (a.moreReviews ? "+" : "") + " drafts to review" : agentStatus[a.status];
+    locate({ kind: "agent", id: a.id, name: a.name, detail, question: !!a.question,
+      working: !!a.working || a.status === "RUNNING" }, a.circleIds);
   }
   const people = new Map(data.people.map(p => [p.id, p.name]));
   for (const p of data.people) {

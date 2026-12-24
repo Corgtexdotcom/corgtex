@@ -92,7 +92,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
     focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
     || (focus.kind === "home" && item.status === "pending")));
-  const watchAgent = data.agents.some(a => a.status === "RUNNING" || a.status === "PENDING");
+  const watchAgent = data.agents.some(a => a.working || a.status === "RUNNING" || a.status === "PENDING");
 
   const leaveConversation = useCallback((peerId: string) => {
     recovering.current = undefined;
@@ -228,6 +228,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (request.current || sending.current) return;
       if (foreground && loadingInbox) {
         await refresh(pages, "inbox");
+        return;
+      }
+      if (foreground && focus.kind === "agent") {
+        await refresh(pages, "agents");
         return;
       }
       // A role can rotate without an inbox event. Keep the search, but
