@@ -90,6 +90,7 @@
   text-decoration: none;
 }
 .task strong { display: block; margin-bottom: 5px; line-height: 1.4; font-weight: 600; }
+.task .circle { color: var(--accent); font-size: var(--text-sm); font-weight: 600; }
 .task svg { color: var(--muted); }
 .task:hover strong, .task:hover svg { color: var(--accent); }
 .empty { display: grid; justify-items: start; gap: 12px; }

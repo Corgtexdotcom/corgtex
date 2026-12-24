@@ -75,7 +75,7 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[], sameLat
   return changed;
 }
 
-export function incomingHandoffs(data: Data, people: Map<string, string>): Entry[] {
+export function incomingHandoffs(data: Data, { people, handoffTask, circleNames }: WorldIndex): Entry[] {
   const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
   const label = (m: Message) => JSON.stringify([people.get(m.senderId), m.actionTitle ?? "Handoff"]);
   const counts = new Map<string, number>();
@@ -93,7 +93,9 @@ export function incomingHandoffs(data: Data, people: Map<string, string>): Entry
       });
       detail = [people.get(m.senderId), "Offer " + (i + 1), sent + " UTC", preview].filter(Boolean).join(" · ");
     }
-    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail };
+    const circleId = handoffTask(m)?.circleId;
+    const circle = circleId && circleNames.get(circleId);
+    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail: circle ? circle + " · " + detail : detail };
   });
 }
 
@@ -268,11 +270,21 @@ export function makeIndex(data: Data, mapOnly = false) {
     locate({ kind: "person", id: p.id, name: p.name, handoff: pending.has(p.id),
       detail: assigned.map(r => r.name).join(" · ") || "Member" }, assigned.map(r => r.circleId));
   }
-  const tasks = data.actions.map(a => {
-    const entry = { kind: "task", id: a.id, name: a.title, due: a.due, detail: people.get(a.assigneeId ?? "") ?? "Shared action" };
+  const circleNames = new Map(data.circles.map(c => [c.id, c.name]));
+  const tasks = new Map(data.actions.map(action => [action.id, action]));
+  function handoffTask(message: Message) {
+    const task = message.actionId && tasks.get(message.actionId);
+    return task && task.updatedAt === message.actionUpdatedAt ? task : undefined;
+  }
+  const mine: Entry[] = [];
+  for (const a of data.actions) {
+    const circle = a.circleId && circleNames.get(a.circleId);
+    const owner = people.get(a.assigneeId ?? "") ?? "Shared action";
+    const entry = { kind: "task", id: a.id, name: a.title, due: a.due, detail: circle ? circle + " · " + owner : owner };
     locate(entry, a.circleId ? [a.circleId] : []);
-    return entry;
-  });
+    if (a.canComplete) mine.push({ ...entry, detail: circle ?? "" });
+  }
+  mine.sort(dueFirst);
   const circles: Entry[] = data.circles.map(c => {
     const here = [...(byCircle.get(c.id)?.values() ?? [])];
     return { kind: "circle", id: c.id, name: c.name, detail: mapOnly ? "Team" : count(here.filter(a => a.kind === "task").length, "task"),
@@ -296,7 +308,6 @@ export function makeIndex(data: Data, mapOnly = false) {
   const traveling = new Set(company.journeys.map(j => j.batch.id));
   const descriptions = new Map<string, string[]>();
   for (const c of data.circles) descriptions.set(entryKey({ kind: "circle", id: c.id }), [c.purpose]);
-  const circleNames = new Map(data.circles.map(c => [c.id, c.name]));
   const roleLabel = (role: Data["roles"][number]) =>
     [role.name, circleNames.get(role.circleId)].filter(Boolean).join(" · ");
   const responsibilities = new Map<string, Entry[]>();
@@ -313,8 +324,7 @@ export function makeIndex(data: Data, mapOnly = false) {
   const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.deliveries,
     ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
   const byKey = new Map(search.map(e => [entryKey(e), e]));
-  const mine = tasks.filter((_, i) => data.actions[i].canComplete).sort(dueFirst);
-  return { company, byCircle, roles, roleLabel, responsibilities, directory, locations, places, people, batches, search,
+  return { company, byCircle, roles, roleLabel, responsibilities, directory, locations, places, people, batches, search, circleNames, handoffTask,
     find: directorySearch(search, descriptions), byKey, mine, circles };
 }
 export type WorldIndex = ReturnType<typeof makeIndex>;

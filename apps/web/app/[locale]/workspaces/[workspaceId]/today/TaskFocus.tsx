@@ -43,7 +43,9 @@ function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
   </>;
 }
 
-export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: string; base: string; initialAction?: string }) {
+export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
+  workspaceId: string; base: string; initialAction?: string; initialPick?: string;
+}) {
   const locale = useLocale();
   const day = useTranslations("memberDay");
   const t = focusCopy(locale);
@@ -60,6 +62,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   const heading = useRef<HTMLHeadingElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const queueFocus = useRef<string | undefined>(undefined);
+  const picked = useRef(!!initialPick);
   const current = snapshot?.current;
   const selected = current?.item.id;
   const updated = current?.item.updatedAt;
@@ -157,15 +160,16 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
   }, [workspaceId]);
 
   useEffect(() => {
-    void refresh({ id: initialAction });
+    void refresh({ id: initialAction ?? initialPick });
     return () => { reading.current?.abort(); reading.current = null; };
-  }, [refresh, initialAction]);
+  }, [refresh, initialAction, initialPick]);
 
-  // A link selects the first card once. After a skip, completion or manual
-  // selection, reloading should continue from the card actually on screen.
+  // Preserve explicit choices on reload. Ordinary Focus starts with the next
+  // ready task, and a pick from Today should still return to Today.
   useEffect(() => {
-    if (!initialAction || !snapshot) return;
-    const path = base + "/today?" + (selected ? "action=" + encodeURIComponent(selected) : "focus=1");
+    if (!snapshot || (!initialAction && !picked.current)) return;
+    const key = initialAction ? "action=" : "focus=1&pick=";
+    const path = base + "/today?" + (selected ? key + encodeURIComponent(selected) : "focus=1");
     if (window.location.pathname + window.location.search !== path) {
       window.history.replaceState(window.history.state, "", path);
     }
@@ -301,10 +305,12 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             <h2>{t.groups[group]} · {groups[group].length}</h2>
             {groups[group].map(task => <button key={task.id} data-pick={task.id} data-placement={task.placement}
               className={styles.choice} onClick={() => {
+                picked.current = true;
                 skipped.current.delete(task.id);
                 void refresh({ id: task.id });
               }}>
               <strong>{task.title}</strong>
+              {task.circleName && <span className={styles.circle}>{task.circleName}</span>}
               {task.remindAt && group === "REMIND" ?
                 <span>{t.returns} {date(task.remindAt, true)}</span> : task.due && <span>{t.due} {date(task.due)}</span>}
             </button>)}
@@ -327,6 +333,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             active={hold !== "REMIND" && hold !== "BACKLOG"} onMove={move}/>
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
+        {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
         <TaskNotes detail={current.detail} t={t}/>

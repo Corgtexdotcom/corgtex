@@ -90,6 +90,7 @@ function Work({ day, base, checked }: { day: MemberDay; base: string; checked: s
             <a key={task.id} data-work={task.id} href={`${base}/actions/${encodeURIComponent(task.id)}`} className={styles.task}>
               <div>
                 <strong>{task.title}</strong>
+                {task.circleName && <p className={styles.circle}>{task.circleName}</p>}
                 <p className={styles.sub}>{team && <>{task.owner ?? t("unknown")} · </>}{t(task.status === "OPEN" ? "open" : "progress")}</p>
                 {task.due && <time className={overdue ? styles.late : styles.sub} dateTime={task.due}>
                   {t(overdue ? "late" : "due", { date: date.format(new Date(task.due)) })}
@@ -168,6 +169,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
   }, [day, verify]);
 
   const current = `${base}/${day.view}`;
+  const workFirst = !team && !day.total && day.workTotal > 0;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
   </p>;
@@ -209,6 +211,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         </nav>
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
+          {workFirst && <Work day={day} base={base} checked={checked} />}
           <section id="page" className={styles.column}>
             <h2>{t(team ? "coverage" : "personal")} <span>{day.total}</span></h2>
             {day.rows.length ? day.rows.map(row => <Summary row={row} key={row.kind + row.id} base={base} />) : (
@@ -220,7 +223,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             )}
             <Paging day={day} section="page" />
           </section>
-          <Work day={day} base={base} checked={checked} />
+          {!workFirst && <Work day={day} base={base} checked={checked} />}
         </div>
       </div>
     </div>

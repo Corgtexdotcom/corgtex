@@ -151,6 +151,18 @@ describe("shared world navigation", () => {
     expect(makeIndex(data).mine.map(t => t.id)).toEqual(["a2", "a1", "a0"]);
   });
 
+  it("distinguishes my matching tasks without deriving a circle from the assignee", () => {
+    const data = organization();
+    data.actions = ["c1", "c2", null].map((circleId, i) => ({
+      ...data.actions[0], id: "brief" + i, title: "Review scope", circleId,
+    }));
+    const index = makeIndex(data);
+    expect(index.mine.map(row => row.detail)).toEqual(["Group 1", "Group 2", ""]);
+    expect(index.find("scope group 2").map(row => row.id)).toEqual(["brief1"]);
+    data.circles = data.circles.filter(c => c.id !== "c2");
+    expect(makeIndex(data).mine[1].detail).toBe("");
+  });
+
   it("keeps the selected room while its directory loads without displaying a false task count", () => {
     const data = organization();
     const map = { ...data, people: [], roles: [], actions: [] };
@@ -167,7 +179,7 @@ describe("shared world navigation", () => {
     const data = organization();
     const index = makeIndex(data);
     const task = { kind: "task", id: "a499" };
-    expect(index.byKey.get(entryKey(task))?.detail).toBe("Member 499");
+    expect(index.byKey.get(entryKey(task))?.detail).toBe("Group 9 · Member 499");
     expect(index.mine.map(a => a.id)).toEqual(["a0"]);
     const room = locate(data, index, task);
     expect(room.id).toBe("c9");
@@ -394,7 +406,7 @@ describe("handoff revalidation", () => {
     const second = { ...first, id: "bike", actionId: "delivery", actionTitle: "Cargo bike" };
     const outgoing = { ...first, id: "out", senderId: "0", recipientId: "2" };
     data.inbox.items = [first, second, outgoing];
-    const entries = incomingHandoffs(data, makeIndex(data).people);
+    const entries = incomingHandoffs(data, makeIndex(data));
     expect(entries.map(entryKey)).toEqual(["handoff/offer/", "handoff/bike/"]);
     expect(conversationItems(data, "1", first.id)).toEqual({ selected: first, pending: [second], regular: [] });
     expect(conversationItems(data, "2", first.id).selected).toBeUndefined();
@@ -412,7 +424,7 @@ describe("handoff revalidation", () => {
     data.inbox.items = ["East gate", "West gate", "", ""].map((body, i) => ({
       ...pickup, body, id: "offer" + i, actionId: "task" + i,
     }));
-    const details = incomingHandoffs(data, makeIndex(data).people).map(e => e.detail);
+    const details = incomingHandoffs(data, makeIndex(data)).map(e => e.detail);
     expect(details[0]).toContain("East gate");
     expect(details[1]).toContain("West gate");
     expect(new Set(details).size).toBe(4);

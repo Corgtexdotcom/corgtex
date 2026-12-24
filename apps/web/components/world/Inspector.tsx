@@ -56,7 +56,7 @@ function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
   const questions = index.directory.filter(e => e.question);
   const holds = index.batches.filter(e => e.question);
   const attention = [
-    ...incomingHandoffs(data, index.people),
+    ...incomingHandoffs(data, index),
     ...questions.map(e => ({ ...e, name: e.name + " has a question" })),
     ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] })),
   ];
@@ -71,7 +71,7 @@ function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
     <div className={s.divider}>
       <div className={s.row}><h3 className={s.grow}>My tasks · {index.mine.length}</h3>
         {focusEnabled && <RecordLink base={base} path="/today?focus=1" name="Focus" />}</div>
-      <Rows go={go} entries={index.mine.map(t => ({ ...t, detail: "" }))} size={3}
+      <Rows go={go} entries={index.mine} size={3}
         empty={<p className={s.muted}>No open shared tasks assigned to you.</p>} />
     </div>
     {recent && <div className={s.divider}>
@@ -107,7 +107,8 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
   }, [selected]);
   const sent = item.senderId === data.viewer.id;
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
-  const task = item.actionId && data.actions.find(a => a.id === item.actionId && a.updatedAt === item.actionUpdatedAt);
+  const task = index.handoffTask(item);
+  const circle = task?.circleId && index.circleNames.get(task.circleId);
   const owner = task && task.assigneeId && index.people.get(task.assigneeId);
   const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
   const answer = (kind: string) => send({ kind, offerId: item.id },
@@ -127,6 +128,7 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
       ? <button className={s.link} onClick={() => go("task", task.id)}>{item.actionTitle}<ChevronRight size={14} /></button>
       : item.actionTitle && <span>{item.actionTitle}</span>}
     {owner && item.status !== "pending" && <small>{task.assigneeId === data.viewer.id ? "Assigned to you" : "Assigned to " + owner}</small>}
+    {circle && <small>{circle}</small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.status === "pending" && (sent ?
       <button disabled={busy} onClick={() => answer("WITHDRAW")}>Withdraw offer</button> :
@@ -171,7 +173,7 @@ function Conversation(props: Props) {
       {taskId !== null && <label>Offer one of your tasks
         <select value={taskId} onChange={e => setTaskId(e.target.value)} required>
           <option value="">Select a task</option>
-          {index.mine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {index.mine.map(t => <option key={t.id} value={t.id}>{t.detail ? t.detail + " · " + t.name : t.name}</option>)}
         </select>
         <small>You stay responsible until they accept.</small>
       </label>}
@@ -494,7 +496,7 @@ export function Inspector(props: Props) {
       return <Agent key={agent.id} agent={agent} {...props} />;
     }
     case "inbox": {
-      const offers = incomingHandoffs(data, index.people);
+      const offers = incomingHandoffs(data, index);
       const latest = new Map<string, Entry>();
       for (const m of data.inbox.items.slice().reverse()) {
         const id = personId(m, data);

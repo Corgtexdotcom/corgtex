@@ -3916,6 +3916,8 @@
   "onboarding": {
     "tour": {
       "welcomeTitle": "Bienvenido a tu espacio de Corgtex",
+      "welcomeWork": "Consulta tus tareas asignadas, empieza una nueva o haz un recorrido por tu espacio de trabajo.",
+      "openWork": "Ir a mis tareas",
       "welcomeDescription": "Este recorrido rápido muestra dónde encontrar contexto, invitar colegas, conectar herramientas y revisar el uso de IA del periodo de prueba.",
       "homeTitle": "Empieza con el periódico del espacio",
       "homeDescription": "La vista inicial reúne conocimiento reciente, reuniones, tensiones, acciones y contexto útil para que el equipo se oriente rápido.",
