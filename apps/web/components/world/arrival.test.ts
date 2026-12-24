@@ -27,3 +27,4 @@ describe("local delivery times", () => {
     const saved = "2027-10-31T01:30:47.123Z";
     expect(arrivalChoices("2027-10-31T02:30").map(date => sameMinute(date, saved))).toEqual([false, true]);
   });
+});
