@@ -27,7 +27,7 @@ const fields = { workspaceId: "workspace", requestId: "83ae7e2f-9e1b-466a-b1b0-f
 
 function form(values: Record<string, string>) {
   const data = new FormData();
-  for (const [key, value] of Object.entries({ ...fields, ...values })) data.set(key, value);
+  for (const [key, value] of Object.entries({ memberId: "human", ...fields, ...values })) data.set(key, value);
   return data;
 }
 
@@ -61,15 +61,34 @@ describe("commitment web requests", () => {
       kind: "COUNTER", threadId: "thread", expectedVersion: "2", terms: " Friday ",
       ownerMemberId: "other", title: "Unexpected",
     });
-    mocks.submitCommitment.mockRejectedValueOnce(new Error("Interrupted"));
+    const receipt = { kind: "COUNTER", threadId: "thread", version: 3, title: "Cover shift", actionId: null };
+    mocks.submitCommitment.mockRejectedValueOnce(new Error("Interrupted"))
+      .mockResolvedValueOnce({ ...receipt, terms: "Friday", actorMemberId: "human" });
     expect(await saveCommitment(data)).toEqual({ status: "failed" });
     expect(mocks.refresh).not.toHaveBeenCalled();
     const result = await saveCommitment(data);
     expect(result.status).toBe("saved");
-    if (result.status === "saved") expect(result.requestId).not.toBe(fields.requestId);
+    if (result.status === "saved") {
+      expect(result.requestId).not.toBe(fields.requestId);
+      expect(result.receipt).toEqual(receipt);
+    }
     const expected = { ...fields, kind: "COUNTER", threadId: "thread", expectedVersion: 2, terms: "Friday" };
     expect(mocks.submitCommitment.mock.calls).toEqual([[actor, expected], [actor, expected]]);
     expect(mocks.refresh).toHaveBeenCalledWith(fields.workspaceId);
+  });
+
+  it("does not send a retained offer as a different signed-in member", async () => {
+    const data = form({ kind: "OFFER", partnerMemberId: "other", title: "Cover shift", terms: "Friday" });
+    mocks.requireWorkspaceMembership.mockResolvedValue({ id: "another" });
+    expect(await saveCommitment(data)).toEqual({ status: "unavailable" });
+    expect(mocks.submitCommitment).not.toHaveBeenCalled();
+  });
+
+  it("returns the agreed action link without returning private terms or actor IDs", async () => {
+    const receipt = { kind: "ACCEPT", threadId: "thread", version: 4, title: "Cover shift", actionId: "agreed" };
+    mocks.submitCommitment.mockResolvedValue({ ...receipt, terms: "Friday", actorMemberId: "human" });
+    const data = form({ kind: "ACCEPT", threadId: "thread", expectedVersion: "3" });
+    expect(await saveCommitment(data)).toEqual({ status: "saved", requestId: expect.any(String), receipt });
   });
 
   it("requires a fresh review on conflict and keeps internal details private", async () => {

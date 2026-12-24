@@ -4,7 +4,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { AppError, getCommitmentThread, listCommitments } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { WorkspaceEmptyState, WorkspacePageHeader } from "@/lib/components/ControlPrimitives";
-import { CommitmentForm } from "./CommitmentForm";
+import { CommitmentForm, CommitmentInbox } from "./CommitmentForm";
 import { ProfileName } from "../../today/ProfileName";
 import styles from "./thread.module.css";
 
@@ -93,12 +93,12 @@ export default async function CommitmentsPage({ params, searchParams }: {
   }
 
   function thread(item: Item) {
-    const target = { workspaceId, threadId: item.threadId, version: item.version, focused };
+    const target = { workspaceId, memberId, threadId: item.threadId, version: item.version };
     const owner = name(item.ownerMemberId);
     const participant = name(item.partnerMemberId);
     const canReply = ready(item) && item.actorMemberId !== memberId;
     return (
-      <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
+      <article className="item" key={`${memberId}-${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
         data-commitment-thread={item.threadId} data-version={item.version} data-kind={item.kind}>
         <div className="nr-work-item-card">
           <div className="actions-inline">
@@ -167,11 +167,11 @@ export default async function CommitmentsPage({ params, searchParams }: {
   return (
     <>
       {header}
-      <div className="ws-section grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(16rem,1fr)_minmax(0,1.6fr)]" style={{ display: "grid" }}>
+      <CommitmentInbox key={`${workspaceId}-${memberId}-${page}`} actionsHref={actionsHref}>
         <section className="item min-w-0">
           <h2 className="ws-section-title">{t("offerTitle")}</h2>
           {!partners.length ? <p className="muted">{t("noPartners")}</p> : (
-            <CommitmentForm workspaceId={workspaceId} requestId={randomUUID()} kind="OFFER">
+            <CommitmentForm workspaceId={workspaceId} memberId={memberId} requestId={randomUUID()} kind="OFFER">
               <label className="min-w-0">
                 {t("partner")}
                 <select name="partnerMemberId" required defaultValue="">
@@ -210,7 +210,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
             </nav>
           )}
         </div>
-      </div>
+      </CommitmentInbox>
     </>
   );
 }

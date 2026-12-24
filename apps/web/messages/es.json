@@ -422,7 +422,16 @@
     "counterHint": "La nueva propuesta sustituye a la anterior. Sigue siendo privada hasta que la otra persona la acepte.",
     "declineHint": "La oferta se cierra. El trabajo anterior se mantiene.",
     "saving": "Guardando…",
-    "saved": "Oferta guardada. Consulta su estado en la lista.",
+    "receipt": {
+      "OFFER": "Oferta enviada",
+      "COUNTER": "Contraoferta enviada · Versión {version}",
+      "ACCEPT": "Aceptaste la versión {version}",
+      "DECLINE": "Rechazaste la versión {version}",
+      "WITHDRAW": "Retiraste la versión {version}"
+    },
+    "viewOffer": "Ver esta oferta",
+    "viewAgreement": "Ver acción acordada",
+    "retry": "Reintentar la misma solicitud",
     "reload": "Volver a cargar las ofertas",
     "conflict": "La oferta o tu solicitud anterior ha cambiado. Revisa las últimas condiciones antes de continuar.",
     "unavailable": "Esta oferta o esta persona ya no está disponible.",
