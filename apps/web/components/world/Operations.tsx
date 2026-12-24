@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
@@ -314,20 +314,25 @@ function PartialReceipts(props: ReceiptLinksProps) {
   const [failed, setFailed] = useState<number>();
   const heading = useRef<HTMLHeadingElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<{ trigger: Element | null; number: number } | null>(null);
   const page = receiptPage && batch.receipts?.page === receiptPage ? batch.receipts : undefined;
+  useEffect(() => {
+    const request = pendingFocus.current;
+    if (loading || !request || request.number !== (failed ?? page?.page)) return;
+    pendingFocus.current = null;
+    if (document.activeElement !== request.trigger && document.activeElement !== document.body) return;
+    const target = failed ? retry.current : heading.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [loading, failed, page?.page]);
   async function change(number?: number) {
     if (!changeReceipts || loading || busy) return;
     const trigger = document.activeElement;
     setLoading(true);
     const ok = await changeReceipts(number);
+    pendingFocus.current = number ? { trigger, number } : null;
     setLoading(false);
     setFailed(ok ? undefined : number);
-    if (number) requestAnimationFrame(() => {
-      if (document.activeElement !== trigger && document.activeElement !== document.body) return;
-      const target = ok ? heading.current : retry.current;
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: "center", behavior: "instant" });
-    });
   }
   return <div className={s.receipts}>
     <button aria-expanded={!!page} aria-disabled={loading || busy} onClick={() => change(page ? undefined : 1)}>
