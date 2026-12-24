@@ -2,7 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, incomingHandoffs, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentPanel, agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, incomingHandoffs, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { watchVisiblePage } from "./revalidate";
@@ -406,14 +406,10 @@ const reviewTime = new Intl.DateTimeFormat("en", {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "UTC",
 });
 
-// Each live checkpoint owns its unsent guidance. Switching reviews hides
-// the editor, while losing that checkpoint removes its state altogether.
-function AgentEditor({ agent, review, active, busy, send, start, submitted }: {
-  agent: Colleague; review?: Review; active: boolean; busy: boolean; send: Props["send"];
-  start?: () => void; submitted?: () => void;
+function AgentEditor({ agent, review, text, busy, send, edit, submitted }: {
+  agent: Colleague; review?: Review; text: string; busy: boolean; send: Props["send"];
+  edit: (value: string) => void; submitted: () => void;
 }) {
-  const [text, setText] = useState("");
-  if (!active) return null;
   const disabled = busy || !text.trim() || !(review ? agent.canReply : agent.canAsk);
   return <>
     {review && <>
@@ -425,10 +421,10 @@ function AgentEditor({ agent, review, active, busy, send, start, submitted }: {
       if (disabled) return;
       const result = await send(review ? { kind: "AGENT_REPLY", agentId: agent.id, runId: review.runId, stepId: review.stepId, text }
         : { kind: "AGENT_ASK", agentId: agent.id, text }, review ? "Review sent for revision" : "Draft queued");
-      if (result) { setText(""); submitted?.(); }
+      if (result) submitted();
     }}>
       <label>{review ? "Your guidance" : "Request a proposal draft"}
-        <textarea rows={4} required readOnly={busy} value={text} onChange={e => { start?.(); setText(e.target.value); }}
+        <textarea rows={4} required readOnly={busy} value={text} onChange={e => edit(e.target.value)}
           placeholder={review ? "What should change?" : "What should the proposal address?"} maxLength={review ? 4000 : 8000} />
       </label>
       <small>Queues an agent run for review. Nothing is approved or published.</small>
@@ -439,17 +435,23 @@ function AgentEditor({ agent, review, active, busy, send, start, submitted }: {
 
 function Agent({ agent, data, base, send, busy }: Props & { agent: Colleague }) {
   const [selection, select] = useState<string | null>(agent.stepId);
-  const { runId, stepId, question, review, askedAt } = agent;
-  const reviews = runId && stepId && question && review && askedAt
-    ? [{ runId, stepId, question, review, askedAt }, ...(agent.otherReviews ?? [])] : [];
-  // A job on another device temporarily prevents queueing. Keep the
-  // author's local request intact while that revision is being prepared.
-  const canCompose = agent.canAsk || (!!agent.working && agent.key === "proposal-drafting");
-  const asking = canCompose && (selection === "request" || agent.status === "AVAILABLE");
-  const chosen = asking ? undefined : reviews.find(r => r.stepId === selection) ?? reviews[0];
+  const [notes, setNotes] = useState(() => new Map<string, string>());
+  const { reviews, canCompose, asking, expired, displaced, chosen, editor, inspect } = agentPanel(agent, selection, notes);
+  if (expired.length) {
+    const next = new Map(notes);
+    for (const key of expired) next.delete(key);
+    setNotes(next);
+  }
+  function save(key: string, value: string) {
+    setNotes(previous => {
+      const next = new Map(previous);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      return next;
+    });
+  }
   // Pin the first question that arrives while this panel is already open.
   if (chosen && chosen.stepId !== selection) select(chosen.stepId);
-  const inspect = chosen?.runId ?? (!asking ? runId : null);
   return <>
     <small className={s.eyebrow}>{agent.external ? "External agent" : "AI colleague"}</small>
     <h2><Bot size={23} /> {agent.name}</h2>
@@ -463,13 +465,14 @@ function Agent({ agent, data, base, send, busy }: Props & { agent: Colleague }) 
         {item === chosen && <Check size={16} aria-hidden />}
       </button>)}
       {agent.moreReviews && <small>Showing the latest {reviews.length} drafts. Earlier drafts appear as you finish reviews.</small>}
-      {canCompose && !agent.moreReviews && <button className={s.link} disabled={busy} aria-pressed={asking} onClick={() => select("request")}>
+      {canCompose && <button className={s.link} disabled={busy} aria-pressed={asking} onClick={() => select("request")}>
         <Plus size={16} />New request
       </button>}
     </div>}
-    {reviews.map(item => <AgentEditor key={item.stepId} agent={agent} review={item} active={chosen === item} send={send} busy={busy} />)}
-    {canCompose && <AgentEditor agent={agent} active={asking} send={send} busy={busy}
-      start={() => select("request")} submitted={() => select(null)} />}
+    {displaced && <small role="status">Your draft is outside this list. Your note will return if the draft reappears while this panel is open.</small>}
+    {editor && <AgentEditor key={editor} agent={agent} review={chosen} text={notes.get(editor) ?? ""} send={send} busy={busy}
+      edit={value => { select(editor); save(editor, value); }}
+      submitted={() => { save(editor, ""); select(null); }} />}
     {agent.working && (asking || reviews.length > 0) && <small role="status">Another draft is being prepared.</small>}
     {!asking && !agent.canReply && <small>{agent.external ? "Activity is managed by the connected service." :
       agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, type Data } from "./model";
+import { agentPanel, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -18,6 +18,40 @@ function organization(): Data {
     hasMore: false, hasMoreBatches: false, hasMoreFlows: false, canCreate: true,
   };
 }
+
+describe("agent review selection", () => {
+  const question = (stepId: string) => ({
+    runId: "run-" + stepId, stepId, question: "Review?", review: "Proposal", askedAt: new Date(0).toISOString(),
+  });
+  const agent: Data["agents"][number] = {
+    id: "writer", name: "Mira", key: "proposal-drafting", circleIds: [], external: false,
+    status: "WAITING_APPROVAL", ...question("new"), canAsk: true, canReply: true,
+  };
+
+  it("keeps an off-page note without displaying or targeting another draft", () => {
+    const notes = new Map([["old", "Keep this only with the first review"]]);
+    expect(agentPanel({ ...agent, moreReviews: true }, "old", notes)).toMatchObject({
+      expired: [], displaced: true, chosen: undefined, editor: undefined, inspect: null,
+    });
+    expect(agentPanel({ ...agent, otherReviews: [question("old")] }, "old", notes)).toMatchObject({
+      expired: [], editor: "old", inspect: "run-old",
+    });
+    expect(agentPanel(agent, "old", notes)).toMatchObject({ expired: ["old"], editor: "new" });
+  });
+
+  it("keeps a new request while a different revision runs and clears it on loss of permission", () => {
+    const notes = new Map([["request", "New work"]]);
+    const busy = { ...agent, canAsk: false, working: true };
+    expect(agentPanel(busy, "request", notes)).toMatchObject({ expired: [], editor: "request", inspect: null });
+    expect(agentPanel({ ...busy, working: false }, "request", notes).expired).toEqual(["request"]);
+  });
+
+  it("watches a visible question for changes on another device without polling every idle colleague", () => {
+    expect(watchAgents([agent], { kind: "agent", id: agent.id })).toBe(true);
+    expect(watchAgents([agent], home)).toBe(false);
+    expect(watchAgents([{ ...agent, working: true }], home)).toBe(true);
+  });
+});
 
 describe("shared world navigation", () => {
   it("finds a handoff recipient by name, role and its own circle in a large directory", () => {
