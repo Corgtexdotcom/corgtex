@@ -107,7 +107,8 @@ export function incomingHandoffs(data: Data, { people, handoffTask, circleNames 
     }
     const circleId = handoffTask(m)?.circleId;
     const circle = circleId && circleNames.get(circleId);
-    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", detail: circle ? circle + " · " + detail : detail };
+    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", due: m.actionDue,
+      detail: circle ? circle + " · " + detail : detail };
   });
 }
 
@@ -205,6 +206,16 @@ export function entryKey(entry: Focus) {
 
 export function count(n: number, unit: string) {
   return n + " " + unit + (n === 1 ? "" : "s");
+}
+
+// Use the same calendar day as Today and Focus on both sides of a handoff.
+const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+export function taskDate(value: string) {
+  return dateFormat.format(new Date(value));
+}
+
+export function handoffLabel(task: Entry) {
+  return [task.due && "Due " + taskDate(task.due), task.detail, task.name].filter(Boolean).join(" · ");
 }
 
 export function dueFirst(a: Entry, b: Entry) {

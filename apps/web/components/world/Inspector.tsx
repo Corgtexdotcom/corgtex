@@ -2,7 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentPanel, agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, incomingHandoffs, personId, roleStages, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentPanel, agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, handoffLabel, incomingHandoffs, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { watchVisiblePage } from "./revalidate";
@@ -109,13 +109,16 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
   const task = index.handoffTask(item);
   const circle = task?.circleId && index.circleNames.get(task.circleId);
+  const due = item.actionDue && taskDate(item.actionDue);
+  const dateLabel = item.status === "pending" ? "Due" : "Current due date";
   const owner = task && task.assigneeId && index.people.get(task.assigneeId);
   const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
   const answer = (kind: string) => send({ kind, offerId: item.id },
     kind === "ACCEPT" ? "Handoff accepted" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
   return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}
     ref={card} tabIndex={selected ? -1 : undefined} data-selected={selected || undefined}
-    role={item.actionTitle ? "group" : undefined} aria-label={item.actionTitle ?? undefined}>
+    role={item.actionTitle ? "group" : undefined}
+    aria-label={item.actionTitle && due ? `${item.actionTitle} · ${dateLabel} ${due}` : item.actionTitle ?? undefined}>
     <small>{sent ? "You" : data.people.find(p => p.id === item.senderId)?.name} · <time dateTime={item.createdAt}>
       {new Date(item.createdAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" })} UTC</time></small>
     {result && <strong>{result}{item.status && " · " + item.status}</strong>}
@@ -128,7 +131,10 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
       ? <button className={s.link} onClick={() => go("task", task.id)}>{item.actionTitle}<ChevronRight size={14} /></button>
       : item.actionTitle && <span>{item.actionTitle}</span>}
     {owner && item.status !== "pending" && <small>{task.assigneeId === data.viewer.id ? "Assigned to you" : "Assigned to " + owner}</small>}
-    {circle && <small>{circle}</small>}
+    {(circle || due) && <small>
+      {circle}{circle && due && " · "}
+      {due && item.actionDue && <strong>{dateLabel} <time dateTime={item.actionDue}>{due}</time></strong>}
+    </small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.status === "pending" && (sent ?
       <button disabled={busy} onClick={() => answer("WITHDRAW")}>Withdraw offer</button> :
@@ -149,19 +155,26 @@ function History({ data, older, history, latest }: Props) {
 function Conversation(props: Props) {
   const { data, index, focus, send, busy, offer } = props;
   const peer = focus.id;
-  const [taskId, setTaskId] = useState<string | null>(offer ?? null);
+  // A refresh must not silently move a drafted note to a revised assignment.
+  function selectTask(id: string) {
+    const task = data.actions.find(a => a.id === id && a.canComplete);
+    return { id, version: task?.version, updatedAt: task?.updatedAt };
+  }
+  const [selection, setSelection] = useState(() => offer ? selectTask(offer) : null);
   const [draft, setDraft] = useState("");
   const [more, setMore] = useState(false);
-  const action = data.actions.find(a => a.id === taskId && a.canComplete);
+  const action = selection && data.actions.find(a => a.id === selection.id && a.canComplete
+    && a.version === selection.version && a.updatedAt === selection.updatedAt);
+  const selectedTask = action && index.mine.find(t => t.id === action.id);
   const handoffId = props.history ? undefined : focus.handoffId;
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (props.loadingInbox || (taskId !== null && !action)) return;
+    if (props.loadingInbox || (selection && !action)) return;
     const text = { recipientId: peer, body: draft.trim() };
     const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
       action ? "Handoff offered. You own it until accepted." : "Message sent");
-    if (result) { setDraft(""); setTaskId(null); }
+    if (result) { setDraft(""); setSelection(null); }
   }
   return <>
     {selected ? <Message key={selected.id} {...props} item={selected} selected /> :
@@ -170,21 +183,25 @@ function Conversation(props: Props) {
     {pending.map(m => <Message key={m.id} {...props} item={m} />)}
     {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
     <form onSubmit={submit}>
-      {taskId !== null && <label>Offer one of your tasks
-        <select value={taskId} onChange={e => setTaskId(e.target.value)} required>
-          <option value="">Select a task</option>
-          {index.mine.map(t => <option key={t.id} value={t.id}>{t.detail ? t.detail + " · " + t.name : t.name}</option>)}
-        </select>
+      {selection && <>
+        <label>Offer one of your tasks
+          <select value={action?.id ?? ""} onChange={e => setSelection(selectTask(e.target.value))} required>
+            <option value="">Select a task</option>
+            {index.mine.map(t => <option key={t.id} value={t.id}>{handoffLabel(t)}</option>)}
+          </select>
+        </label>
+        {selection.id && !action && <p role="alert">The task changed or is unavailable. Choose a task again before sending.</p>}
+        {selectedTask && <p role="status"><strong>{handoffLabel(selectedTask)}</strong></p>}
         <small>You stay responsible until they accept.</small>
-      </label>}
+      </>}
       <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000}
-        placeholder={taskId !== null ? "Add a handoff note…" : "Write a private message…"} required={taskId === null} />
+        placeholder={selection ? "Add a handoff note…" : "Write a private message…"} required={!selection} />
       <div className={s.row}>
-        <button className={s.primary} disabled={busy || props.loadingInbox || (taskId !== null ? !action : !draft.trim())}>
-          <Send size={15} />{taskId !== null ? "Offer task" : "Send"}
+        <button className={s.primary} disabled={busy || props.loadingInbox || (selection ? !action : !draft.trim())}>
+          <Send size={15} />{selection ? "Offer task" : "Send"}
         </button>
-        {taskId !== null ? <button type="button" onClick={() => setTaskId(null)}>Cancel</button> :
-          !!index.mine.length && <button type="button" onClick={() => setTaskId("")}><ArrowRightLeft size={15} />Hand over</button>}
+        {selection ? <button type="button" onClick={() => setSelection(null)}>Cancel</button> :
+          !!index.mine.length && <button type="button" onClick={() => setSelection(selectTask(""))}><ArrowRightLeft size={15} />Hand over</button>}
       </div>
     </form>
     {!props.loadingInbox && (regular.length > 1 || data.inbox.nextBefore || props.history) && <>
@@ -379,7 +396,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
         <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
           checklistItemId: current.next!.id }, "Step completed")}><Check size={16} />Finish step</button>}
     </div>}
-    {task.due && <p>Due {new Date(task.due).toLocaleDateString("en", { dateStyle: "medium", timeZone: "UTC" })}</p>}
+    {task.due && <p>Due <time dateTime={task.due}>{taskDate(task.due)}</time></p>}
     <div className={s.row}>
       {owner && <button onClick={() => go("person", task.assigneeId!)}>Assigned to {owner}</button>}
       {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffLabel, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -392,7 +392,7 @@ describe("company map", () => {
 });
 
 describe("handoff revalidation", () => {
-  const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionUpdatedAt: "v1" } as const;
+  const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionDue: null, actionUpdatedAt: "v1" } as const;
   const reply = { ...open, id: "reply" };
   const hidden = { id: open.id, actionId: null, actionStatus: null, actionUpdatedAt: null };
 
@@ -427,6 +427,22 @@ describe("handoff revalidation", () => {
     expect(conversationItems(data, "1", first.id)).toEqual({ selected: accepted, pending: [second], regular: [] });
     data.inbox.items = [second];
     expect(conversationItems(data, "1", first.id).selected).toBeUndefined();
+  });
+
+  it("identifies the day before the title and keeps it on pending offers outside the directory", () => {
+    const data = organization();
+    const pickup = { kind: "task", id: "task", name: "Pickup", detail: "Routes" };
+    const due = ["2026-12-31T23:45:00.000Z", "2027-01-01T00:00:00.000Z"];
+    expect(due.map(date => handoffLabel({ ...pickup, due: date }))).toEqual([
+      "Due Dec 31, 2026 · Routes · Pickup", "Due Jan 1, 2027 · Routes · Pickup",
+    ]);
+    expect(handoffLabel(pickup)).toBe("Routes · Pickup");
+    expect(handoffLabel({ ...pickup, detail: "" })).toBe("Pickup");
+    data.inbox.items = due.map((actionDue, i) => ({
+      ...open, id: "offer" + i, actionId: "missing" + i, actionDue, kind: "OFFER", actionTitle: pickup.name,
+      senderId: "1", recipientId: "0", body: "", status: "pending", offerId: null, createdAt: "2026-12-23T21:15:00Z",
+    }));
+    expect(incomingHandoffs(data, makeIndex(data)).map(row => row.due)).toEqual(due);
   });
 
   it("distinguishes identical titles, including two empty notes sent in the same minute", () => {

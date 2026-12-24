@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
   Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, Truck, Warehouse, MapPin, UserRound, Users } from "lucide-react";
 import type { Viewport } from "./scene";
-import { entryKey, matches, type Entry, type Focus, type PanelProps, type Scene } from "./model";
+import { entryKey, matches, taskDate, type Entry, type Focus, type PanelProps, type Scene } from "./model";
 import type { FactoryLot } from "./factory";
 import s from "./world.module.css";
 
@@ -18,14 +18,14 @@ export function Badge({ entry }: { entry: Entry }) {
 }
 
 export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
-  const due = entry.due && new Date(entry.due);
-  const overdue = due && due.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10);
+  const due = entry.due;
+  const overdue = due && due.slice(0, 10) < new Date().toISOString().slice(0, 10);
   return <button className={s.item} data-kind={entry.kind} data-offer={entry.kind === "handoff" ? entry.id : undefined}
     aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}
       {due && <small className={overdue ? s.overdue : undefined}>
-        {overdue ? "Overdue" : "Due"} · <time dateTime={entry.due!}>{due.toLocaleDateString("en", { dateStyle: "medium", timeZone: "UTC" })}</time>
+        {overdue ? "Overdue" : "Due"} · <time dateTime={due}>{taskDate(due)}</time>
       </small>}
     </span>
     <Badge entry={entry} /><ChevronRight size={15} aria-hidden />

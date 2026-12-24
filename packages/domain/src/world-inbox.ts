@@ -35,6 +35,7 @@ export type WorldInboxItem = {
   offerId: string | null;
   actionId: string | null;
   actionTitle: string | null;
+  actionDue: string | null;
   actionStatus: Action["status"] | null;
   actionUpdatedAt: string | null;
   status: "pending" | "stale" | "accepted" | "declined" | "withdrawn" | null;
@@ -234,8 +235,9 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
   return {
     id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
     body: kind === "CHAT" || action ? row.body : "", actionId: action?.id ?? null, actionTitle: action?.title ?? null,
-    // The offer decision is historical. Only the currently admitted task can
-    // supply its state. The result and evidence stay on the full record.
+    // The decision is historical. The date and status belong to the currently
+    // admitted task, even when it is no longer in the open-work directory.
+    actionDue: action?.dueAt?.toISOString() ?? null,
     actionStatus: action?.status ?? null, actionUpdatedAt: action?.updatedAt.toISOString() ?? null,
   };
 }

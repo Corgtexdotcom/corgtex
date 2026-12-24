@@ -14,7 +14,7 @@ async function fixture() {
   const { owner, partner, workspaceId } = team;
   const action = await createAction(owner.actor, {
     workspaceId, assigneeMemberId: owner.memberId, isPrivate: false, title: "Confirm the kiln shipment",
-    bodyMd: "Details stay in the action",
+    bodyMd: "Details stay in the action", dueAt: new Date("2027-01-01T00:00:00Z"),
   });
   const offer = {
     kind: "OFFER", requestId: randomUUID(), recipientId: partner.memberId, body: "Can you check this before dispatch?",
@@ -42,7 +42,7 @@ describe("direct conversations and consensual action handoffs", () => {
       const { items } = await readWorldInbox(viewer.actor, workspaceId);
       expect(items).toEqual([{
         id: one.id, senderId: owner.memberId, recipientId: partner.memberId, kind: "CHAT", body: "Need some help?",
-        actionId: null, actionTitle: null, actionStatus: null, actionUpdatedAt: null,
+        actionId: null, actionTitle: null, actionDue: null, actionStatus: null, actionUpdatedAt: null,
         status: null, offerId: null, createdAt: expect.any(String),
       }]);
     }
@@ -64,7 +64,8 @@ describe("direct conversations and consensual action handoffs", () => {
     await expect(commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() }))
       .rejects.toMatchObject({ code: "OFFER_PENDING" });
     const { items } = await readWorldInbox(partner.actor, workspaceId);
-    expect(items).toMatchObject([{ id: sent.id, status: "pending", actionTitle: action.title, body: offer.body }]);
+    expect(items).toMatchObject([{ id: sent.id, status: "pending", actionTitle: action.title,
+      actionDue: action.dueAt?.toISOString(), body: offer.body }]);
     expect(JSON.stringify(items)).not.toContain(action.bodyMd);
     for (const invalid of [owner, admin, observer]) {
       await expect(commandWorldInbox(invalid.actor, workspaceId, reply("ACCEPT", sent.id))).rejects.toMatchObject({ status: 404 });
@@ -94,7 +95,8 @@ describe("direct conversations and consensual action handoffs", () => {
     const completedVia = "Inspection passed, evidence in the dispatch log.";
     const done = await updateAction(partner.actor, { ...target, status: "COMPLETED", completedVia });
     const completed = await conversation();
-    const result = { actionId: action.id, actionStatus: "COMPLETED", actionUpdatedAt: done.updatedAt.toISOString() };
+    const result = { actionId: action.id, actionStatus: "COMPLETED", actionDue: "2027-01-01T00:00:00.000Z",
+      actionUpdatedAt: done.updatedAt.toISOString() };
     expect(completed).toMatchObject([
       { ...result, id: sent.id, kind: "OFFER", status: "accepted", body: offer.body },
       { ...result, id: accepted.id, kind: "ACCEPT", offerId: sent.id },
@@ -108,7 +110,7 @@ describe("direct conversations and consensual action handoffs", () => {
     expect(await conversation()).toMatchObject([{ ...open, status: "accepted" }, { ...open, kind: "ACCEPT" }]);
 
     await returnActionToDraft(admin.actor, target);
-    const hidden = { actionId: null, actionTitle: null, actionStatus: null, actionUpdatedAt: null, body: "" };
+    const hidden = { actionId: null, actionTitle: null, actionDue: null, actionStatus: null, actionUpdatedAt: null, body: "" };
     expect(await conversation()).toMatchObject([{ ...hidden, status: "accepted" }, { ...hidden, kind: "ACCEPT" }]);
   });
 
@@ -141,6 +143,18 @@ describe("direct conversations and consensual action handoffs", () => {
     expect((await readWorldInbox(owner.actor, workspaceId)).items.filter(row => row.status === "stale")).toHaveLength(1);
   });
 
+  it("retires an offer when the day changes and only reports the current shared deadline", async () => {
+    const { workspaceId, owner, partner, action, offer, current } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    const dueAt = new Date("2027-01-04T00:00:00Z");
+    await updateAction(owner.actor, { workspaceId, actionId: action.id, expectedVersion: action.version, dueAt });
+    await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
+      .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect(await current()).toMatchObject({ dueAt, assigneeMemberId: owner.memberId });
+    expect((await readWorldInbox(partner.actor, workspaceId)).items)
+      .toMatchObject([{ id: sent.id, status: "stale", actionDue: dueAt.toISOString() }]);
+  });
+
   it("rejects stale timestamps even when versions match and redacts inaccessible work", async () => {
     const { workspaceId, owner, partner, observer, offer, action } = await fixture();
     await expect(commandWorldInbox(observer.actor, workspaceId, offer)).rejects.toMatchObject({ status: 409 });
@@ -152,7 +166,7 @@ describe("direct conversations and consensual action handoffs", () => {
     expect((await readWorldInbox(partner.actor, workspaceId)).items).toMatchObject([{ status: "stale" }]);
     await prisma.action.update({ where: { id: action.id }, data: { isPrivate: true, status: "DRAFT" } });
     expect((await readWorldInbox(partner.actor, workspaceId)).items)
-      .toMatchObject([{ status: "stale", body: "", actionTitle: null, actionId: null }]);
+      .toMatchObject([{ status: "stale", body: "", actionTitle: null, actionDue: null, actionId: null }]);
     await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
       .rejects.toMatchObject({ status: 404, code: "HANDOFF_TASK_UNAVAILABLE" });
     const current = await readWorld(partner.actor, workspaceId, { watch: sent.id });
