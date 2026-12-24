@@ -147,18 +147,34 @@ async function exercise(browser: Browser, origin: string, screen: typeof screens
     const reminder = page.locator('[data-pick="' + second.id + '"][data-placement=REMIND]');
     await reminder.focus();
     const before = await reminder.innerText();
+    const due = second.dueAt!.toISOString();
+    const deadline = reminder.locator('time[datetime="' + due + '"]');
+    assert.equal(await reminder.locator("time").count(), 2);
+    assert.ok((await deadline.innerText()).includes(due.slice(0, 4)));
+
+    stage = label + " retry a failed queue refresh without opening a different card";
+    const restore = () => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await page.route(endpoint, route => route.abort("internetdisconnected"), { times: 1 });
+    await restore();
+    await page.locator("[data-check-task]:focus").press("Enter");
+    await reminder.and(page.locator(":focus")).waitFor();
+    assert.equal(await reminder.innerText(), before);
+
+    stage = label + " wake the same reminder";
     // Advance only this fixture's reminder. The changed row text proves that
     // the background read and the move between sections have both rendered.
     await prisma.actionFocus.update({
       where: { workspaceId_memberId_actionId: { workspaceId, memberId, actionId: second.id } },
       data: { remindAt: new Date(Date.now() - 1000) },
     });
-    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await restore();
     await page.waitForFunction(({ id, before }) => {
       const row = document.querySelector<HTMLElement>('[data-pick="' + id + '"]');
       return row && row.innerText !== before && row === document.activeElement;
     }, { id: second.id, before });
     assert.equal(await page.locator("button[data-queue]").getAttribute("aria-expanded"), "true");
+    assert.equal(await reminder.locator("time").count(), 1);
+    assert.ok(await deadline.isVisible());
     await capture("returned-reminder");
     await page.keyboard.press("Enter");
     await page.locator('[data-focus-task="' + second.id + '"] [data-dismiss-reminder]').click();
