@@ -89,6 +89,7 @@ export async function readWorldMap(
 
 const updateQuery = query.extend({
   part: z.enum(["agents", "operations", "inbox"]),
+  acceptance: z.uuid().optional(),
   flowId: z.uuid().optional(), stage: z.coerce.number().int().min(0).max(7).optional(),
 });
 
@@ -97,19 +98,26 @@ const updateQuery = query.extend({
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage, acceptance } = parsed.data;
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  // A receipt identifies an event, never an entitlement or a client-selected
+  // task. Keep the single verified assignment outside the full actions list.
+  let assignment: WorldSnapshot["actions"][number] | undefined;
   async function update(): Promise<Partial<WorldSnapshot>> {
     if (part === "inbox") {
       const { items, nextBefore } = await readWorldInbox(actor, workspaceId, { peerId, before });
       const participants = [...new Set([access.memberId, ...(peerId ? [peerId] : []),
         ...items.flatMap(m => [m.senderId, m.recipientId])])];
-      const directory = await readWorldDirectory(actor, workspaceId, { participants });
+      const receipt = items.find(m => m.id === acceptance && m.kind === "ACCEPT" && m.senderId === access.memberId);
+      const directory = await readWorldDirectory(actor, workspaceId, { participants, actionId: receipt?.actionId ?? undefined });
       const members = new Set(directory.people.map(p => p.id));
       invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
-      return { inbox: { items: items.filter(m => members.has(m.senderId) && members.has(m.recipientId)),
-        nextBefore, peerId: peerId ?? null } };
+      const visible = items.filter(m => members.has(m.senderId) && members.has(m.recipientId));
+      if (receipt && visible.includes(receipt)) {
+        assignment = directory.actions.find(a => a.id === receipt.actionId && a.updatedAt === receipt.actionUpdatedAt && a.canComplete);
+      }
+      return { inbox: { items: visible, nextBefore, peerId: peerId ?? null } };
     }
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const circles = directory.circles.map(c => c.id);
@@ -131,7 +139,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
   invariant(isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Access changed. Refresh this workspace.");
   if (part === "inbox" && watch) await requireConversation(workspaceId, access, watch);
-  return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes, owners };
+  return { memberId: access.memberId, workspaceId, accessRevision: accessRevision(workspaceId, access), changes, owners, assignment };
 }
 
 export async function commandWorld(actor: AppActor, workspaceId: string, body: unknown) {

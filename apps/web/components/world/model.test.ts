@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { agentPanel, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -358,6 +358,21 @@ describe("handoff revalidation", () => {
   const open = { id: "offer", actionId: "report", actionStatus: "OPEN", actionUpdatedAt: "v1" } as const;
   const reply = { ...open, id: "reply" };
   const hidden = { id: open.id, actionId: null, actionStatus: null, actionUpdatedAt: null };
+
+  it("uses a single assignment only for the confirmed transfer and falls back for later or unrelated changes", () => {
+    const task = organization().actions[1];
+    const expected = { offerId: "offer", receiptId: "reply", task };
+    const assigned = { ...task, version: task.version + 1, updatedAt: "v2", assigneeId: "0", canComplete: true };
+    const receipt = { ...reply, actionId: task.id, actionUpdatedAt: assigned.updatedAt, senderId: "0", recipientId: "1",
+      actionTitle: task.title, kind: "ACCEPT", body: "", status: null, createdAt: "v2", offerId: "offer" } as const;
+    const changed = new Set([task.id]);
+    expect(acceptedTask(expected, "0", [receipt], changed, assigned)).toEqual(assigned);
+    expect(acceptedTask(expected, "0", [], changed, assigned)).toBeUndefined();
+    expect(acceptedTask(expected, "0", [{ ...receipt, offerId: "other" }], changed, assigned)).toBeUndefined();
+    expect(acceptedTask(expected, "0", [receipt], changed, { ...assigned, version: assigned.version + 1 })).toBeUndefined();
+    expect(acceptedTask(expected, "0", [receipt], changed, { ...assigned, assigneeId: "2" })).toBeUndefined();
+    expect(acceptedTask(expected, "0", [receipt], new Set([task.id, "other"]), assigned)).toBeUndefined();
+  });
 
   it("keeps two decisions from the same colleague distinct through selection and acceptance", () => {
     const data = organization();

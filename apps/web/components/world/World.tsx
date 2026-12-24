@@ -7,8 +7,8 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
-  type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
+  acceptedTask, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
+  type Acceptance, type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
 import s from "./world.module.css";
@@ -105,7 +105,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     setPages(first);
   }, []);
 
-  const refresh = useCallback(async (next: Pages, part?: Part): Promise<boolean> => {
+  const refresh = useCallback(async (next: Pages, part?: Part, acceptance?: Acceptance): Promise<boolean> => {
     request.current?.abort();
     const control = new AbortController();
     request.current = control;
@@ -126,6 +126,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       const { receipts, ...params } = next;
       for (const [k, v] of Object.entries(params)) if (v) query.set(k, String(v));
       if (part) query.set("part", part);
+      if (acceptance) query.set("acceptance", acceptance.receiptId);
       if (selectedBatch.current && (!part || part === "operations")) {
         query.set("batchId", selectedBatch.current);
         if (receipts?.batchId === selectedBatch.current) query.set("receiptPage", String(receipts.page));
@@ -178,6 +179,19 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         lastPage.current = { inbox: patch.inbox, before: next.before };
         setLoadingInbox(false);
         if (!next.before && !next.peerId) seen.current = patch.inbox.items.at(-1)?.id ?? null;
+        if (acceptance && partial && changed) {
+          const task = acceptedTask(acceptance, me, patch.inbox.items, changed, fresh.assignment);
+          if (task) {
+            // Only this decision was refreshed. Keep the normal full-read
+            // deadline and recheck the roster before another handoff.
+            if (next.peerId) seen.current = acceptance.receiptId;
+            setDirectoryReady(false);
+            setData(previous => ({ ...previous, ...patch, actions: previous.actions.map(a => a.id === task.id ? task : a) }));
+            commitPages();
+            return true;
+          }
+          changed.add(acceptance.task.id);
+        }
         if (changed && changed.size) {
           // Remove superseded rows immediately, even if restoring the current
           // directory fails. Keep the conversation mounted and its draft intact.
@@ -471,10 +485,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         || result.version !== command.version + 1)) throw Error();
       retry.current = null;
       const next = kind === "createFlow" ? first : { ...pages, before: undefined, batchPage: ["expect", "receive", "arrive"].includes(kind) ? 1 : pages.batchPage };
+      const offer = kind === "ACCEPT" && data.inbox.items.find(item => item.id === offerId && item.status === "pending");
+      const task = offer && data.actions.find(a => a.id === offer.actionId && a.updatedAt === offer.actionUpdatedAt);
+      const acceptance = offer && task && typeof result?.id === "string"
+        ? { offerId: offer.id, receiptId: result.id, task } : undefined;
       const part = kind.startsWith("AGENT_") ? "agents" :
-        ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
+        acceptance || ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
-      const refreshed = await refresh(next, part);
+      const refreshed = await refresh(next, part, acceptance);
       if (completionId) {
         if (!refreshed) {
           forgetTask(completionId);

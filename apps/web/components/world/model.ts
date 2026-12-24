@@ -40,6 +40,19 @@ export function retireBatch(data: Data, id: string): Data {
 }
 
 type Message = Data["inbox"]["items"][number];
+export type Acceptance = { offerId: string; receiptId: string; task: Data["actions"][number] };
+
+// A retry can replay an old acceptance after someone has reassigned the work.
+// Use the small update only for the exact transfer and no other changed tasks.
+export function acceptedTask(expected: Acceptance, viewer: string, items: Message[], changed: Set<string>, task?: WorldUpdate["assignment"]) {
+  if (!task || task.id !== expected.task.id || task.version !== expected.task.version + 1 ||
+    task.circleId !== expected.task.circleId || task.assigneeId !== viewer || !task.canComplete) return;
+  if ([...changed].some(id => id !== task.id)) return;
+  const matches = items.some(item => item.id === expected.receiptId && item.offerId === expected.offerId &&
+    item.kind === "ACCEPT" && item.senderId === viewer && item.actionId === task.id && item.actionUpdatedAt === task.updatedAt);
+  return matches ? task : undefined;
+}
+
 type Handoff = Pick<Message, "id" | "actionId" | "actionStatus" | "actionUpdatedAt"> & { status?: Message["status"] };
 export function changedHandoffs(previous: Handoff[], current: Handoff[], sameLatestPage = false) {
   const known = new Map(previous.map(item => [item.id, item]));

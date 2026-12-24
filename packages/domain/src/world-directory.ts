@@ -103,7 +103,7 @@ async function scan<T extends { id: string }>(
 
 // Narrow a partial read before scanning. All scopes use the same admission
 // and release checks, including active membership and assignment expiry.
-type Scope = "all" | "circles" | { participants: string[] } | { circleId: string; roleId?: string };
+type Scope = "all" | "circles" | { participants: string[]; actionId?: string } | { circleId: string; roleId?: string };
 async function collectDirectory(actor: AppActor, workspaceId: string, { access, memberId, admin }: Access, scope: Scope) {
   const proofs: LineageRoot[][] = [];
   async function admit<T extends { id: string }>(kind: DirectoryKind, records: T[]) {
@@ -117,7 +117,8 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   proofs.push(names.roots);
 
   const owners = typeof scope === "object" && "circleId" in scope ? scope : undefined;
-  const participants = typeof scope === "object" && "participants" in scope ? scope.participants : undefined;
+  const conversation = typeof scope === "object" && "participants" in scope ? scope : undefined;
+  const participants = conversation?.participants;
   const active = { workspaceId, archivedAt: null, ...(owners && { id: owners.circleId }) };
   const openRole = { archivedAt: null, circle: active, ...(owners?.roleId && { id: owners.roleId }) };
   const assignments = { role: openRole, ...activeRoleAssignmentWhere() };
@@ -142,9 +143,10 @@ async function collectDirectory(actor: AppActor, workspaceId: string, { access, 
   const viewer = { id: memberId, name: roster.get(memberId)?.name ?? "You", admin };
 
   const circles: { id: string; name: string; purpose: string; parentId: string | null }[] = [];
-  if (!participants && access.circles !== "none") {
+  if ((!participants || conversation?.actionId) && access.circles !== "none") {
+    const taskCircle = conversation?.actionId ? { actions: { some: { workspaceId, id: conversation.actionId } } } : {};
     await scan(75, after => prisma.circle.findMany({
-      where: { AND: [active], ...(after && { id: { gt: after } }) },
+      where: { AND: [active], ...taskCircle, ...(after && { id: { gt: after } }) },
       select: { id: true, name: true, purposeMd: true, parentCircleId: true }, orderBy: { id: "asc" }, take: 75,
     }), async rows => {
       for (const { id, name, purposeMd, parentCircleId } of await admit("Circle", rows)) {
@@ -212,14 +214,15 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
   const { value, heads } = await captureArtifactReadHeadObservation(() => collectDirectory(actor, workspaceId, access, scope));
   const { view, proofs, roster, circleIds, expiresAt } = value;
   const actions: WorldAction[] = [];
-  if (scope === "all" && access.access.actions !== "none") {
+  const actionId = typeof scope === "object" && "participants" in scope ? scope.actionId : undefined;
+  if ((scope === "all" || actionId) && access.access.actions !== "none") {
     const work = await collectWorkItemReadSnapshot(workspaceId, async tx => {
       const items: WorldAction[] = [];
       const observations = new Map<string, string>();
       const roots: LineageRoot[] = [];
       await scan(100, after => tx.action.findMany({
         where: { workspaceId, archivedAt: null, isPrivate: false, duplicateOfActionId: null,
-          status: { in: ["OPEN", "IN_PROGRESS"] }, ...(after && { id: { gt: after } }) },
+          status: { in: ["OPEN", "IN_PROGRESS"] }, id: actionId ?? (after ? { gt: after } : undefined) },
         orderBy: { id: "asc" }, take: 100,
       }), async rows => {
         // Canonical full rows are needed for lineage verification, but only
