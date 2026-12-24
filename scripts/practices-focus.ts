@@ -286,6 +286,16 @@ async function main() {
     await desktop.locator("button[data-queue]").click();
     await desktop.locator("button[data-queue]").click();
     assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
+    // A connection failure hides both drafts until a fresh check confirms
+    // the same assignment. Restoring the edit must not prompt the model again.
+    await desktop.route(queueUrl, route => route.abort("internetdisconnected"), { times: 1 });
+    await desktop.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await desktop.locator("[data-check-task]").waitFor();
+    assert.equal(await next.count(), 0);
+    await desktop.locator("[data-check-task]").press("Enter");
+    await next.locator("[data-dismiss-suggestion]").waitFor();
+    assert.equal(await message(desktop).inputValue(), "Which platform should we test first?");
+    assert.equal(requests.length, 1);
     await next.locator("[data-dismiss-suggestion]").click();
     assert.equal(await intent(next), "call");
     assert.equal(await message(desktop).inputValue(), privateDraft);

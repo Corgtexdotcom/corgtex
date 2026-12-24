@@ -176,7 +176,10 @@ export function focusDiscussion<T extends DeliberationEntry>(member: FocusMember
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).slice(-3);
   const evidence = recent.map(entry => [entry.id, lineageContentFingerprint("DeliberationEntry", entry)]);
   const revision = createHash("sha256").update(JSON.stringify([member.id, member.practiceEpoch, actionId, evidence])).digest("hex");
-  return { recent, revision };
+  // The conversation can change without ending the member's assignment.
+  // Keep that distinction without sending internal membership data to the UI.
+  const draftScope = createHash("sha256").update(JSON.stringify([member.id, member.practiceEpoch, actionId])).digest("hex");
+  return { recent, revision, draftScope };
 }
 
 export async function requireFocusDiscussion(

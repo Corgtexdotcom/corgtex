@@ -180,6 +180,7 @@ it("rejects drafts based on changed discussion even when the task version and ti
     expectedVersion: version, expectedUpdatedAt, expectedDiscussionRevision, kind: "comment", body: "Proposed setup",
   });
   const empty = await read();
+  expect(empty.draftScope).toMatch(/^[a-f0-9]{64}$/);
   expect(empty.discussionRevision).toMatch(/^[a-f0-9]{64}$/);
   expect((await reply("invalid")).status).toBe(400);
   await postDeliberationEntry(partner.actor, {
@@ -188,6 +189,7 @@ it("rejects drafts based on changed discussion even when the task version and ti
   expect(await read()).toMatchObject({ discussion: [], discussionRevision: empty.discussionRevision });
   const entry = await postDeliberationEntry(partner.actor, { ...thread, entryType: "REACTION", bodyMd: "Use the lobby." });
   const original = await read();
+  expect(original.draftScope).toBe(empty.draftScope);
   expect(original.discussion).toMatchObject([{ body: "Use the lobby.", resolved: false }]);
   expect((await reply(empty.discussionRevision)).status).toBe(409);
   await updateDeliberationEntry(partner.actor, { workspaceId, entryId: entry.id, bodyMd: "The lobby is closed." });

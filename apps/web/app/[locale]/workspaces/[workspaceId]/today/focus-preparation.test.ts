@@ -10,7 +10,7 @@ const item: FocusItem = {
 };
 const task: FocusDetail = {
   ...item, canEdit: true, canDiscuss: true, canSuggest: false, discussion: [],
-  discussionRevision: "rev", body: "Waiting for the venue keys.",
+  draftScope: "scope", discussionRevision: "rev", body: "Waiting for the venue keys.",
   checklist: { done: 0, total: 0, nextId: null, next: null },
 };
 const en = focusCopy("en");
