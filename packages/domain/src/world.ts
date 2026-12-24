@@ -15,7 +15,7 @@ const id = z.string().trim().min(1).max(191);
 const page = z.coerce.number().int().min(1).max(100000).optional();
 const query = z.strictObject({
   peerId: id.optional(), before: z.uuid().optional(), flowPage: page, batchPage: page, batchId: worldBatchId.optional(),
-  watch: z.uuid().optional(), receiptPage: page,
+  watch: z.uuid().optional(), receiptPage: page, verifyRequest: z.uuid().optional(),
 });
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
 const taskRevision = z.strictObject({
@@ -53,7 +53,7 @@ export async function readWorld(actor: AppActor, workspaceId: string, options: u
   invariant(!peerId || members.has(peerId), 404, "NOT_FOUND", "Colleague unavailable.");
   const [agents, operations, messages] = await Promise.all([
     readWorldAgents(actor, workspaceId, circles),
-    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage }),
+    readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage, verifyRequest: parsed.data.verifyRequest }),
     members.has(directory.viewer.id) ? readWorldInbox(actor, workspaceId, { peerId, before }) : null,
   ]);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
@@ -122,7 +122,7 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const circles = directory.circles.map(c => c.id);
     return part === "agents" ? readWorldAgents(actor, workspaceId, circles)
-      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage });
+      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage, verifyRequest: parsed.data.verifyRequest });
   }
   const changes = await update();
   // Only a visible route can select a roster. Follow the lot if it changed stages.

@@ -53,6 +53,32 @@ describe("World production operations", () => {
     for (const key of ["people", "actions", "roles"]) expect(after.changes).not.toHaveProperty(key);
   });
 
+  it("confirms only the viewer's exact move on a visible batch after another update", async () => {
+    const { workspaceId, admin, owner, partner, visible, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    const other = await command(owner.actor, workspaceId, receive(flowId));
+    const move = advance(batchId, 1);
+    await command(owner.actor, workspaceId, move);
+    await command(admin.actor, workspaceId, advance(batchId, 2));
+    const query = { part: "operations", batchId, verifyRequest: move.requestId };
+    const result = await readWorldUpdate(owner.actor, workspaceId, query);
+    expect(result.changes.selectedBatch).toMatchObject({ version: 3, confirmedVersion: 2 });
+    expect(JSON.stringify(result)).not.toContain(move.requestId);
+    for (const hidden of [
+      await readWorldUpdate(partner.actor, workspaceId, query),
+      await readWorldUpdate(owner.actor, workspaceId, { ...query, batchId: other.batchId }),
+      await readWorldUpdate(owner.actor, workspaceId, { ...query, verifyRequest: randomUUID() }),
+      await readWorldUpdate(owner.actor, workspaceId, { part: "operations", batchId }),
+    ]) {
+      expect(hidden.changes.selectedBatch).toBeTruthy();
+      expect(hidden.changes.selectedBatch?.confirmedVersion).toBeUndefined();
+    }
+    expect((await read(owner.actor, workspaceId, visible.slice(0, 1), {
+      batchId: batchId!, verifyRequest: move.requestId,
+    })).selectedBatch).toBeNull();
+  });
+
   it("moves authority with the batch, records a quality exception and ships exactly the released quantity", async () => {
     const { workspaceId, admin, owner, partner, visible, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);

@@ -33,7 +33,7 @@ describe("Focus delivery", () => {
   });
 
   it("shows the active dispatch even on a former inbound order and clears it on confirmation or reassignment", async () => {
-    const trip = { ...delivery, direction: "outbound", destination: "Lakeside" };
+    const trip = { ...delivery, direction: "outbound", destination: "Lakeside", carrier: "Oak Express" };
     const selected = {
       ...batch, status: "shipped", delivery: trip, dispatchEta: "2026-12-24T04:30:00.000Z", received: 20,
     };
@@ -41,7 +41,7 @@ describe("Focus delivery", () => {
     vi.stubGlobal("fetch", fetch);
     expect(await read()).toEqual({
       label: "Oak A", direction: "outbound", flow: "Mill", stage: "Intake", roleId: "receiver",
-      shipped: 12, unit: "logs", destination: trip.destination, eta: trip.eta, dispatchEta: selected.dispatchEta,
+      shipped: 12, unit: "logs", destination: trip.destination, carrier: "Oak Express", eta: trip.eta, dispatchEta: selected.dispatchEta,
     });
     for (const change of [{ canAct: false }, { delivery: { ...trip, arrivedAt: trip.eta } }, { delivery }]) {
       fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: { ...selected, ...change } } }));

@@ -183,13 +183,14 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
   return { page, items, more: rows.length > limit, balance: await deliveryBalance(tx, workspaceId, source, flow) };
 }
 
-type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number };
+type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; verifyRequest?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
-  { flowPage = 1, batchPage = 1, batchId, receiptPage }: Page = {},
+  { flowPage = 1, batchPage = 1, batchId, receiptPage, verifyRequest }: Page = {},
 ): Promise<WorldOperations> {
   invariant([flowPage, batchPage, receiptPage ?? 1].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
     && (receiptPage === undefined || batchId !== undefined)
+    && (verifyRequest === undefined || (batchId !== undefined && z.uuid().safeParse(verifyRequest).success))
     && (batchId === undefined || worldBatchId.safeParse(batchId).success),
     400, "INVALID_INPUT", "Invalid operations page.");
   return prisma.$transaction(async tx => {
@@ -299,6 +300,19 @@ export async function readWorldOperations(
     }
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selectedBatch = batchId ? visible.get(batchId) ?? null : null;
+    // A newer version could be someone else's shipment. Check the writer's
+    // receipt in this snapshot without exposing request IDs or replaying a move.
+    if (selectedBatch && verifyRequest) {
+      const receipt = await tx.worldFlowEvent.findUnique({
+        where: {
+          workspaceId_requestId: { workspaceId, requestId: verifyRequest },
+          actorMemberId: viewer.memberId, flowId: selectedBatch.flowId, batchId: selectedBatch.id,
+          version: { lte: selectedBatch.version },
+        },
+        select: { version: true },
+      });
+      if (receipt) selectedBatch.confirmedVersion = receipt.version;
+    }
     if (receiptPage && selectedBatch?.latestReceiptBatchId) {
       selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage);
     }

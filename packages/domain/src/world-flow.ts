@@ -88,6 +88,8 @@ export type WorldBatch = WorldBatchState & {
   latestReceiptBatchId?: string;
   receipts?: { page: number; more: boolean; items: PartialReceipt[]; balance: DeliveryBalance };
   dispatchEta?: string;
+  // Only on an explicitly selected batch, for this viewer's requested receipt.
+  confirmedVersion?: number;
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {
