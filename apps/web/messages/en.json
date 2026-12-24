@@ -422,7 +422,16 @@
     "counterHint": "This replaces the proposal. It stays private until the other person accepts.",
     "declineHint": "Closes this offer. Existing work stays in place.",
     "saving": "Saving…",
-    "saved": "Offer saved. Check its status in the list.",
+    "receipt": {
+      "OFFER": "Offer sent",
+      "COUNTER": "Counteroffer sent · Version {version}",
+      "ACCEPT": "Accepted version {version}",
+      "DECLINE": "Declined version {version}",
+      "WITHDRAW": "Withdrew version {version}"
+    },
+    "viewOffer": "View this offer",
+    "viewAgreement": "View agreed action",
+    "retry": "Retry same request",
     "reload": "Reload offers",
     "conflict": "The offer or your previous request changed. Review the latest terms before continuing.",
     "unavailable": "This offer or member is unavailable.",

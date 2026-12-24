@@ -1,13 +1,14 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
-import { AppError, requireWorkspaceMembership, submitCommitment } from "@corgtex/domain";
+import { AppError, requireWorkspaceMembership, submitCommitment, type CommitmentSummary } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { enforceDemoGuard } from "@/lib/demo-guard";
 import { refresh } from "../../action-utils";
 
+export type CommitmentReceipt = Pick<CommitmentSummary, "threadId" | "version" | "kind" | "title" | "actionId">;
 export type CommitmentResult =
-  | { status: "saved"; requestId: string }
+  | { status: "saved"; requestId: string; receipt: CommitmentReceipt }
   | { status: "invalid" | "conflict" | "unavailable" | "failed" };
 
 function field(data: FormData, name: string) {
@@ -27,14 +28,17 @@ export async function saveCommitment(data: FormData): Promise<CommitmentResult> 
     return { status: "invalid" };
   }
 
+  let saved: CommitmentSummary;
   try {
-    await requireWorkspaceMembership({ actor, workspaceId });
+    const member = await requireWorkspaceMembership({ actor, workspaceId });
+    // Request IDs are scoped to the sender. Never replay a pending offer as a different member.
+    if (!member || member.id !== field(data, "memberId")) return { status: "unavailable" };
     await enforceDemoGuard(workspaceId);
     if (kind === "OFFER") {
       const title = field(data, "title");
       const partnerMemberId = field(data, "partnerMemberId");
       if (!title || title.length > 160 || !partnerMemberId) return { status: "invalid" };
-      await submitCommitment(actor, { workspaceId, requestId, kind, partnerMemberId, title, terms });
+      saved = await submitCommitment(actor, { workspaceId, requestId, kind, partnerMemberId, title, terms });
     } else {
       const threadId = field(data, "threadId");
       const expectedVersion = Number(field(data, "expectedVersion"));
@@ -43,9 +47,9 @@ export async function saveCommitment(data: FormData): Promise<CommitmentResult> 
       }
       const target = { workspaceId, requestId, threadId, expectedVersion };
       if (kind === "COUNTER") {
-        await submitCommitment(actor, { ...target, kind, terms });
+        saved = await submitCommitment(actor, { ...target, kind, terms });
       } else if (kind === "ACCEPT" || kind === "DECLINE" || kind === "WITHDRAW") {
-        await submitCommitment(actor, { ...target, kind });
+        saved = await submitCommitment(actor, { ...target, kind });
       } else {
         return { status: "invalid" };
       }
@@ -59,5 +63,6 @@ export async function saveCommitment(data: FormData): Promise<CommitmentResult> 
     return { status: "failed" };
   }
   refresh(workspaceId);
-  return { status: "saved", requestId: randomUUID() };
+  const { threadId, version, title, actionId } = saved;
+  return { status: "saved", requestId: randomUUID(), receipt: { threadId, version, kind: saved.kind, title, actionId } };
 }

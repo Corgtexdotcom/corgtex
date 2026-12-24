@@ -83,6 +83,8 @@ describe("private offer detail", () => {
     expect(log).toContain(first.terms);
     expect(log.indexOf(first.terms)).toBeLessThan(log.indexOf(counter.terms));
     expect(log).not.toContain("<form");
+    expect(html).toContain('id="offer-history"');
+    expect(html).toContain('role="status" aria-atomic="true"');
   });
 
   it("gives the active sender only withdrawal", async () => {
