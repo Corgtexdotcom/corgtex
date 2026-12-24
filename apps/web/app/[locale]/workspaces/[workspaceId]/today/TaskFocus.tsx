@@ -305,6 +305,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
                 void refresh({ id: task.id });
               }}>
               <strong>{task.title}</strong>
+              {task.circleName && <span className={styles.circle}>{task.circleName}</span>}
               {task.remindAt && group === "REMIND" ?
                 <span>{t.returns} {date(task.remindAt, true)}</span> : task.due && <span>{t.due} {date(task.due)}</span>}
             </button>)}
@@ -327,6 +328,7 @@ export function TaskFocus({ workspaceId, base, initialAction }: { workspaceId: s
             active={hold !== "REMIND" && hold !== "BACKLOG"} onMove={move}/>
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
+        {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{t.returns} {date(item.remindAt, true)}</p>}
         <TaskNotes detail={current.detail} t={t}/>

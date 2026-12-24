@@ -4,6 +4,7 @@ export type FocusItem = {
   version: number;
   updatedAt: string;
   title: string;
+  circleName?: string;
   status: "OPEN" | "IN_PROGRESS";
   due: string | null;
   placement: Placement;

@@ -134,7 +134,7 @@ async function main() {
     const form = founder.locator(ownWork);
     await form.waitFor();
     timing("Setup to first form", open);
-    assert.equal(founder.url(), base + "/today?start=1");
+    assert.equal(founder.url(), base + "/today?start=welcome");
     assert.ok((await getUserWorkspaceOnboardingState(admin.actor, { workspaceId })).completedAt);
     assert.equal(await founder.locator("[data-start-path=offer]").count(), 0);
     for (const method of methods) assert.equal(await founder.locator("[data-start-path=" + method + "]").count(), 0);

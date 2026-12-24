@@ -84,6 +84,8 @@
 .info time { color: var(--muted); }
 .shortDate { display: none; }
 .meta, .choice span { font-size: var(--text-sm); color: var(--muted); }
+.root .circle { font-size: var(--text-sm); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.root p.circle { margin: -6px 0 12px; }
 .note { white-space: pre-wrap; }
 .root summary { display: block; cursor: pointer; }
 .thread, .root .next { margin-top: 10px; }

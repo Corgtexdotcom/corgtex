@@ -16,6 +16,7 @@ import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 type Tx = Prisma.TransactionClient;
 type Placement = FocusPlacement | "NORMAL";
 type FocusItem = Pick<Action, "id" | "title" | "version"> & {
+  circleName?: string;
   updatedAt: string;
   status: "OPEN" | "IN_PROGRESS";
   due: string | null;
@@ -42,6 +43,7 @@ export async function requireFocusMember(actor: AppActor, workspaceId: string, d
   const access = resolveAllModuleAccess(context, getModuleManifests());
   invariant((access.actions ?? "none") !== "none", 403, "FORBIDDEN", "Work is unavailable.");
   return { id: member.id, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo",
+    canReadCircles: (access.circles ?? "none") !== "none",
     canReadProposals: (access.proposals ?? "none") !== "none" };
 }
 
@@ -63,6 +65,7 @@ export async function readActionFocus(actor: AppActor, workspaceId: string) {
     });
     const byId = new Map(saved.map(row => [row.actionId, row]));
     const items: FocusItem[] = [];
+    const byCircle = new Map<string, FocusItem[]>();
     // Admit the same bounded canonical pages as the Actions list. Retain only
     // the compact authorized cards, never a second inventory of task bodies.
     await readableWorkItemPage<Action>({
@@ -71,23 +74,39 @@ export async function readActionFocus(actor: AppActor, workspaceId: string) {
         where, take: 100, ...(after && { cursor: { id: after.id }, skip: 1 }),
         orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }],
       }),
-      includeInResult: ({ id, version, updatedAt, title, status, dueAt }) => {
+      includeInResult: ({ id, version, updatedAt, title, status, dueAt, circleId }) => {
         invariant(status === "OPEN" || status === "IN_PROGRESS", 409, "SOURCE_CHANGED", "Work changed.");
         const previous = byId.get(id);
         // Status-only transitions and checklist updates can keep the same
         // content version. Revisit that work even when a task was reopened.
         const current = previous?.actionVersion === version
           && previous.actionUpdatedAt.getTime() === updatedAt.getTime() ? previous : null;
-        items.push({ id, version, updatedAt: updatedAt.toISOString(), title, status, due: dueAt?.toISOString() ?? null,
-          placement: current?.placement ?? "NORMAL", remindAt: current?.remindAt?.toISOString() ?? null });
+        const item: FocusItem = { id, version, updatedAt: updatedAt.toISOString(), title, status, due: dueAt?.toISOString() ?? null,
+          placement: current?.placement ?? "NORMAL", remindAt: current?.remindAt?.toISOString() ?? null };
+        items.push(item);
+        if (member.canReadCircles && circleId) {
+          if (!byCircle.has(circleId)) byCircle.set(circleId, []);
+          byCircle.get(circleId)!.push(item);
+        }
         return true;
       },
     });
+    // Resolve each referenced circle once, under the queue's own release proof.
+    const ids = [...byCircle.keys()];
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const circles = await db.circle.findMany({
+        where: { workspaceId, archivedAt: null, id: { in: ids.slice(offset, offset + 100) } },
+      });
+      const { records } = await release.capture("Circle", circles);
+      for (const circle of records) {
+        for (const item of byCircle.get(circle.id)!) item.circleName = circle.name;
+      }
+    }
     return { member, items };
   }, "Action");
 
   const latest = await requireFocusMember(actor, workspaceId);
-  invariant(latest.id === member.id && latest.practiceEpoch === member.practiceEpoch,
+  invariant(latest.id === member.id && latest.practiceEpoch === member.practiceEpoch && latest.canReadCircles === member.canReadCircles,
     409, "SOURCE_CHANGED", "Membership changed.");
   return { now: new Date().toISOString(), canOrganize: latest.canWrite, items };
 }

@@ -51,8 +51,11 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
       throw new AppError(409, "SOURCE_CHANGED", "Work changed during the read.");
     }
     const assignee = action.assigneeMember?.isActive ? action.assigneeMember.id : null;
+    const circle = access.circles && access.circles !== "none" && action.circle?.workspaceId === workspaceId
+      && !action.circle.archivedAt ? action.circle : null;
     return {
       id: action.id, title: action.title, version: action.version, status: action.status,
+      ...(circle && { circleName: circle.name }),
       owner: assignee && brief.ownerLabels && Object.hasOwn(brief.ownerLabels, assignee) ? brief.ownerLabels[assignee] : null,
       due: action.dueAt?.toISOString() ?? null,
     };

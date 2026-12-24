@@ -19,6 +19,29 @@ async function fixture() {
 }
 
 describe("private focus for assigned actions", () => {
+  it("distinguishes matching titles by active readable circle without exposing its ID or private notes", async () => {
+    const { workspaceId, owner } = await fixture();
+    const circles = await prisma.circle.findMany({ where: { workspaceId }, orderBy: { sortOrder: "asc" } });
+    const create = (circleId: string) => createAction(owner.actor, {
+      workspaceId, circleId, assigneeMemberId: owner.memberId, title: "Confirm scope", isPrivate: false,
+      bodyMd: "Notes for the full card",
+    });
+    const first = await create(circles[0].id);
+    const second = await create(circles[1].id);
+    const read = async () => (await readActionFocus(owner.actor, workspaceId)).items;
+    const visible = await read();
+    expect(visible.find(row => row.id === first.id)?.circleName).toBe(circles[0].name);
+    expect(visible.find(row => row.id === second.id)?.circleName).toBe(circles[1].name);
+    expect(JSON.stringify(visible)).not.toContain("Notes for the full card");
+    expect(JSON.stringify(visible)).not.toContain(circles[0].id);
+    // The second circle's label no longer matches its original source receipt.
+    await prisma.circle.update({ where: { id: circles[1].id }, data: { name: "Unverified change" } });
+    const next = await read();
+    expect(next.find(row => row.id === second.id)).toMatchObject({ title: "Confirm scope" });
+    expect(next.find(row => row.id === second.id)).not.toHaveProperty("circleName");
+    expect(next.find(row => row.id === first.id)?.circleName).toBe(circles[0].name);
+  });
+
   it("preserves a 48-hour reminder and personal moves without changing the shared action", async () => {
     const { owner, workspaceId, key, action } = await fixture();
     const read = () => readActionFocus(owner.actor, workspaceId);

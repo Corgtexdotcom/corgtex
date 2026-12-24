@@ -108,6 +108,17 @@ describe("Focus entry from Today", () => {
     expect(mocks.focus).not.toHaveBeenCalled();
   });
 
+  it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {
+    const first = { start: "welcome" };
+    expect((await open(first)).type).toBe(StartWork);
+    mocks.actions.mockResolvedValue({ items: [{ id: "A", title: "Check scope", status: "OPEN" }], total: 1 });
+    expect((await open(first)).type).toBe(DayPanel);
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    mocks.actions.mockResolvedValue({ items: [], total: 0 });
+    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 1, items: [{ kind: "commitment" }], hasPeer: true });
+    expect((await open(first)).type).toBe(DayPanel);
+  });
+
   it("retains page validation, the Team dashboard and the Start work brief", async () => {
     await expect(open({ focus: "1", work: "0" })).rejects.toThrow("not found");
     expect((await open({ focus: "1" }, "team")).type).toBe(DayPanel);

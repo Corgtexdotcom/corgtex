@@ -26,7 +26,7 @@ interface TourStep {
   };
 }
 
-type SetupMode = "setup" | "setupReturn" | null;
+type SetupMode = "welcome" | "setup" | "setupReturn" | null;
 
 function currentUrl() {
   return `${window.location.pathname}${window.location.search}`;
@@ -244,7 +244,7 @@ export function WorkspaceOnboardingTour({
       completedRef.current = true;
       setCompleted(true);
       if (intent === "work") {
-        window.location.assign(`/${locale}/workspaces/${encodeURIComponent(workspaceId)}/today?start=1`);
+        window.location.assign(`/${locale}/workspaces/${encodeURIComponent(workspaceId)}/today?start=welcome`);
         return;
       }
       setRetryTour(false);
@@ -395,6 +395,8 @@ export function WorkspaceOnboardingTour({
     if (!restart.replayed && !completedRef.current && !isMapRoute && targetStepIndexRef.current === null) {
       if (onboardingRequested || !hasContextRef.current) {
         setSetupMode((current) => current ?? "setup");
+      } else if (workFirst) {
+        setSetupMode("welcome");
       } else {
         autoStartTimerRef.current = setTimeout(() => {
           autoStartTimerRef.current = null;
@@ -415,7 +417,7 @@ export function WorkspaceOnboardingTour({
         driverRef.current?.destroy();
       }
     };
-  }, [initDriver, isMapRoute, onboardingRequested, restartTour, workspaceId]);
+  }, [initDriver, isMapRoute, onboardingRequested, restartTour, workFirst, workspaceId]);
 
   useEffect(() => {
     const targetIndex = targetStepIndexRef.current;
@@ -448,6 +450,27 @@ export function WorkspaceOnboardingTour({
               {t("saveLater")}
             </button>
           </div>
+        </div>
+      </Dialog>
+    );
+  }
+
+  if (setupMode === "welcome") {
+    return (
+      <Dialog open title={t("welcomeTitle")} onClose={() => { if (!starting) setSetupMode(null); }}>
+        <div className="stack">
+          <p>{t("welcomeWork")}</p>
+          <div className="actions-inline">
+            <div data-work-first>
+              <button type="button" onClick={() => void complete("work")} disabled={starting}>
+                {t(starting ? "workWait" : "openWork")}
+              </button>
+            </div>
+            <button type="button" className="secondary" disabled={starting} onClick={startTour}>
+              {t("setupSkipTour")}
+            </button>
+          </div>
+          {startError && <p role="alert" className="form-message form-message-error">{t("workError")}</p>}
         </div>
       </Dialog>
     );

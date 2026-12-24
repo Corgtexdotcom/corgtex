@@ -36,6 +36,23 @@ afterEach(() => {
 });
 
 describe("member day paging", () => {
+  it("includes only a visible local circle name in the revision and work list", async () => {
+    const circle = { workspaceId: "studio", name: "North Quay", archivedAt: null, purposeMd: "Details" };
+    const withCircle = (value: object | null) => mocks.actions.mockResolvedValue({ items: [{ ...task, circle: value }], total: 1 });
+    withCircle(circle);
+    const denied = await read();
+    expect(denied.tasks[0]).not.toHaveProperty("circleName");
+    mocks.access.mockResolvedValue({ actions: "read", circles: "read" });
+    const allowed = await read();
+    expect(allowed.tasks[0].circleName).toBe(circle.name);
+    expect(JSON.stringify(allowed)).not.toContain("Details");
+    expect(allowed.revision).not.toBe(denied.revision);
+    for (const hidden of [null, { ...circle, workspaceId: "elsewhere" }, { ...circle, archivedAt: new Date() }]) {
+      withCircle(hidden);
+      expect((await read()).revision).toBe(denied.revision);
+    }
+  });
+
   it("uses positive, bounded page numbers and keeps work independent of signals", () => {
     expect(dayPages(undefined, null)).toEqual(first);
     expect(dayPages("3", "2")).toEqual({ page: 3, work: 2 });
