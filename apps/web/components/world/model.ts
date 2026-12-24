@@ -310,9 +310,8 @@ export function makeIndex(data: Data, mapOnly = false) {
     descriptions.set(entryKey(entry), [r.purpose, ...r.accountabilities]);
     return { ...entry, detail: [circleNames.get(r.circleId), summary].filter(Boolean).join(" · ") };
   });
-  const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.journeys.map(j => ({
-    ...j.entry, detail: [j.entry.detail, j.batch.delivery?.carrier].filter(Boolean).join(" · "),
-  })), ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
+  const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.deliveries,
+    ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
   const byKey = new Map(search.map(e => [entryKey(e), e]));
   const mine = tasks.filter((_, i) => data.actions[i].canComplete).sort(dueFirst);
   return { company, byCircle, roles, roleLabel, responsibilities, directory, locations, places, people, batches, search,

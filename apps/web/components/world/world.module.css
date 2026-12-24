@@ -147,11 +147,19 @@
 .bubble small, .outgoing small { font-size: 12px; }
 .panel [data-selected] { box-shadow: inset 0 0 0 2px var(--teal); scroll-margin-block: 90px; }
 .receipts { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
-.receipts :is(a,button,h3) { scroll-margin-block: 90px; }
+.receipts :is(a,button,h3), .panel .warning[tabindex] { scroll-margin-block: 90px; }
 .receipts a { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: white; overflow-wrap: anywhere; }
 .receipts a:hover { border-color: var(--teal); }
 .receipts small, .receipts strong { display: block; margin-top: 2px; }
 .receipts strong[data-loss] { color: var(--amber); }
+.balance { background: var(--wash); border-radius: 12px; padding: 12px; overflow-wrap: anywhere; min-width: 0; }
+.balance h4, .balance dd { margin: 0; }
+.balance dl { display: grid; margin: 9px 0 0; }
+.balance dl > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 4px 0; }
+.balance dl > div:last-child { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.balance dd { font-variant-numeric: tabular-nums; font-weight: 650; }
+.balance a.hold { display: flex; justify-content: space-between; margin-top: 10px; color: var(--amber); border-color: #f3d4ad; background: #fff4e5; }
+.balance .hold small { color: var(--amber); }
 .panel [data-selected]:focus-visible { outline: 3px solid #15877d; outline-offset: 2px; }
 .finished { display: flex; align-items: center; gap: 4px; color: var(--teal); font-size: 13px; }
 .copy { white-space: pre-wrap; font-size: 14px; }

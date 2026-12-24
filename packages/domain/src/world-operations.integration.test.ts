@@ -271,6 +271,9 @@ describe("World production operations", () => {
       { id: stockId, label: "Run 24 · 1–60", received: 60 },
       { id: secondId, label: "Run 24 · 61–75", received: 15 },
     ] });
+    expect(traced.selectedBatch?.receipts?.balance).toEqual({
+      active: [{ stage: 0, units: 15 }, { stage: 1, units: 60 }], holds: [], due: 0, shipped: 25, scrap: 0,
+    });
     expect((await read(owner.actor, workspaceId, [], { batchId, receiptPage: 1 })).selectedBatch).toBeNull();
   });
 
@@ -300,10 +303,45 @@ describe("World production operations", () => {
     const later = (await view(2)).receipts!;
     expect(earlier.more).toBe(true);
     expect(later.more).toBe(false);
+    expect(earlier.balance).toEqual({ active: [{ stage: 0, units: 80 }], holds: [], due: 10, shipped: 0, scrap: 10 });
+    expect(later.balance).toEqual(earlier.balance);
     expect(earlier.items[0]).toMatchObject({ id: first, received: 10, scrap: 10, status: "rejected" });
     expect([...earlier.items, ...later.items].map(r => r.label)).toEqual(
       Array.from({ length: 9 }, (_, i) => `Run 24 · ${i * 10 + 1}–${i * 10 + 10}`));
     await expect(view(0)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("keeps a proposed loss on hold across pages and counts only this delivery through the final receipt", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const expectStock = () => submit({ ...receive(flowId), kind: "expect", eta: new Date(Date.now() + 3600000).toISOString() });
+    const { batchId } = await expectStock();
+    const other = await expectStock();
+    const arrive = (id: string | null, version: number, units?: number) =>
+      submit({ kind: "arrive", requestId: randomUUID(), batchId: id, version, ...(units && { units }) });
+    await arrive(other.batchId, 1, 40);
+    for (let i = 1; i <= 7; i++) await arrive(batchId, i, 10);
+    const stock = async (receiptPage = 1) => (await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId, receiptPage,
+    })).changes.selectedBatch!.receipts!;
+    const held = (await stock(2)).items[0].id;
+    await submit(advance(held, 1, 10));
+    await submit(advance(held, 2, 10));
+    await command(partner.actor, workspaceId, advance(held, 3, 7));
+    expect((await stock()).balance).toEqual({
+      active: [{ stage: 0, units: 60 }], holds: [{ stage: 2, units: 10, count: 1, batchId: held }],
+      due: 30, shipped: 0, scrap: 0,
+    });
+    await command(partner.actor, workspaceId, {
+      kind: "resolve", requestId: randomUUID(), batchId: held, version: 4, decision: "release", note: "Verified damage",
+    });
+    await arrive(batchId, 8);
+    const final = await stock(2);
+    expect(final.items[0]).toMatchObject({ stage: 3, received: 10, units: 7, scrap: 3 });
+    expect(final.balance).toEqual({
+      active: [{ stage: 0, units: 90 }, { stage: 3, units: 7 }], holds: [], due: 0, shipped: 0, scrap: 3,
+    });
   });
 
   it("rolls back the balance change when the original order cannot be verified", async () => {
