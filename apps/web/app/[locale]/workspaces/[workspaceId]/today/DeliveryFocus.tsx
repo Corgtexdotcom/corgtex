@@ -17,10 +17,11 @@ function Estimate({ label, value }: { label: string; value: string }) {
   })}</time></dd></div>;
 }
 
-type Inbound = Extract<Delivery, { direction: "inbound" }>;
+type Trip = Extract<Delivery, { direction: "inbound" | "outbound" }>;
 
-function HeldLots({ holds, unit, worldLink, focusLink, paged }: {
-  holds: NonNullable<Inbound["holds"]>; unit: string; worldLink: (id: string) => string; focusLink: string; paged: boolean;
+function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
+  holds: NonNullable<Trip["holds"]>; unit: string; worldLink: (id: string) => string; focusLink: string; paged: boolean;
+  outbound: boolean;
 }) {
   const locale = useLocale();
   const t = focusCopy(locale).delivery;
@@ -33,7 +34,8 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged }: {
     }
   }, [paged]);
   return <section className={styles.holds} aria-labelledby="held-lots">
-    <h2 id="held-lots" tabIndex={-1} ref={heading}>{t.onHold} · {holds.units.toLocaleString(locale)} {unit}</h2>
+    <h2 id="held-lots" tabIndex={-1} ref={heading}>{outbound ? t.otherHolds : t.onHold} · {holds.units.toLocaleString(locale)} {unit}</h2>
+    {outbound && <p>{t.sameDelivery}</p>}
     {holds.items.map(lot => <a key={lot.id} className={styles.lot} href={worldLink(lot.id)}>
       <span>
         <strong dir="auto">{lot.label}</strong>
@@ -99,12 +101,12 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
             <div><dt>{t.remaining}</dt><dd><strong>{delivery.remaining.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
             {delivery.received !== undefined &&
               <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
-            {delivery.holds && delivery.holds.units > 0 && <div>
-              <dt>{t.onHold}</dt>
-              <dd><a href="#held-lots">{delivery.holds.units.toLocaleString(locale)} {delivery.unit}
-                <ChevronRight size={16} aria-hidden /></a></dd>
-            </div>}
           </>}
+          {delivery.direction !== "held" && delivery.holds && delivery.holds.units > 0 && <div>
+            <dt>{delivery.direction === "outbound" ? t.otherHolds : t.onHold}</dt>
+            <dd><a href="#held-lots">{delivery.holds.units.toLocaleString(locale)} {delivery.unit}
+              <ChevronRight size={16} aria-hidden /></a></dd>
+          </div>}
           {delivery.direction !== "outbound" && <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>}
           {delivery.direction !== "held" && <>
             {delivery.carrier && <div><dt>{t.carrier}</dt><dd dir="auto">{delivery.carrier}</dd></div>}
@@ -116,8 +118,9 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
-        {delivery.direction === "inbound" && delivery.holds && delivery.holds.units > 0 &&
-          <HeldLots holds={delivery.holds} unit={delivery.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage} />}
+        {delivery.direction !== "held" && delivery.holds && delivery.holds.units > 0 &&
+          <HeldLots holds={delivery.holds} unit={delivery.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage}
+            outbound={delivery.direction === "outbound"} />}
       </>}
     </section>
   </div>;

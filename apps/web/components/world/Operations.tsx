@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
-import { loadDetails, outboundSummary, visibleBatches } from "./company";
+import { deliveryHolds, loadDetails, outboundSummary, visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
 import { BatchFocusLink, DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
@@ -288,7 +288,30 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
 
 type ReceiptLinksProps = BatchProps & { link: (id: string) => string };
 
-function StockBalance({ batch, flow, focus, link, busy, turn }: ReceiptLinksProps & { turn: (page: number) => void }) {
+type HoldProps = ReceiptLinksProps & { turn: (page: number) => void };
+
+function HoldLinks({ batch, flow, focus, link, busy, turn, holds, single }: HoldProps & {
+  holds: NonNullable<Batch["receipts"]>["holds"]; single?: boolean;
+}) {
+  return <>
+    {holds.items.map(lot => <a key={lot.id} className={s.hold}
+      href={lot.id === batch.id && focus.kind === "batch" ? "#world-hold" : link(lot.id)}>
+      <span className={s.grow}>
+        {lot.id === batch.id ? "Final receipt" : lot.label}
+        <strong>{count(lot.units)} {single ? "on hold" : flow.unit} · {flow.stages[lot.stage].name}</strong>
+        <small>{lot.question}</small>
+      </span>
+      <ChevronRight size={16} aria-hidden/>
+    </a>)}
+    {holds.pages > 1 && <div className={s.row}>
+      {holds.page > 1 && <button aria-disabled={busy} onClick={() => turn(holds.page - 1)}>Previous holds</button>}
+      {holds.page < holds.pages && <button aria-disabled={busy} onClick={() => turn(holds.page + 1)}>Next holds</button>}
+    </div>}
+  </>;
+}
+
+function StockBalance(props: HoldProps) {
+  const { batch, flow, link } = props;
   if (!batch.receipts || !batch.expectedUnits) return null;
   const { balance: stock, holds } = batch.receipts;
   const next = stock.nextShipment;
@@ -300,19 +323,7 @@ function StockBalance({ batch, flow, focus, link, busy, turn }: ReceiptLinksProp
     {held > 1 && stock.holds.map(row => <strong className={s.heldTotal} key={row.stage}>
       {count(row.units)} on hold · {flow.stages[row.stage].name}
     </strong>)}
-    {holds.items.map(lot => <a key={lot.id} className={s.hold}
-      href={lot.id === batch.id && focus.kind === "batch" ? "#world-hold" : link(lot.id)}>
-      <span className={s.grow}>
-        {lot.id === batch.id ? "Final receipt" : lot.label}
-        <strong>{count(lot.units)} {held === 1 ? "on hold" : flow.unit} · {flow.stages[lot.stage].name}</strong>
-        <small>{lot.question}</small>
-      </span>
-      <ChevronRight size={16} aria-hidden/>
-    </a>)}
-    {holds.pages > 1 && <div className={s.row}>
-      {holds.page > 1 && <button aria-disabled={busy} onClick={() => turn(holds.page - 1)}>Previous holds</button>}
-      {holds.page < holds.pages && <button aria-disabled={busy} onClick={() => turn(holds.page + 1)}>Next holds</button>}
-    </div>}
+    <HoldLinks {...props} holds={holds} single={held === 1} />
     <dl>
       {stock.active.map(row => <div key={row.stage}><dt>{flow.stages[row.stage].name}</dt><dd>{count(row.units)}</dd></div>)}
       <div><dt>Shipped</dt><dd>{count(stock.shipped)}</dd></div>
@@ -347,15 +358,16 @@ function PartialReceipts(props: ReceiptLinksProps) {
   const retry = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<{ trigger: Element | null; number: number } | null>(null);
   const page = receiptPage && batch.receipts?.page === receiptPage ? batch.receipts : undefined;
+  const preview = !page && batch.status !== "held" ? deliveryHolds(batch) : undefined;
   useEffect(() => {
     const request = pendingFocus.current;
-    if (loading || !request || request.number !== (failed?.page ?? page?.page)) return;
+    if (loading || !request || request.number !== (failed?.page ?? page?.page ?? receiptPage)) return;
     pendingFocus.current = null;
     if (document.activeElement !== request.trigger && document.activeElement !== document.body) return;
     const target = failed ? retry.current : heading.current;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center", behavior: "instant" });
-  }, [loading, failed, page?.page]);
+  }, [loading, failed, page?.page, receiptPage]);
   async function change(number?: number, holdPage?: number) {
     if (!changeReceipts || loading || busy) return;
     const trigger = document.activeElement;
@@ -365,10 +377,17 @@ function PartialReceipts(props: ReceiptLinksProps) {
     setLoading(false);
     setFailed(!ok && number ? { page: number, holdPage } : undefined);
   }
+  if (batch.sourceBatchId && !preview && !failed) return null;
   return <div className={s.receipts}>
-    <button aria-expanded={!!page} aria-disabled={loading || busy} onClick={() => change(page ? undefined : 1)}>
+    {preview && preview.units > 0 && <section className={s.balance} aria-label="Other stock on hold">
+      <h3 ref={heading} tabIndex={-1}>Other stock on hold · {count(preview.units)} {flow.unit}</h3>
+      <small>From the same delivery · {batch.supplier}</small>
+      {preview.pages > 1 && <small>Holds · Page {preview.page} of {preview.pages}</small>}
+      <HoldLinks {...props} holds={preview} busy={busy || loading} turn={n => change(1, n)} />
+    </section>}
+    {!batch.sourceBatchId && <button aria-expanded={!!page} aria-disabled={loading || busy} onClick={() => change(page ? undefined : 1)}>
       {page ? "Hide partial receipts" : "View partial receipts"}
-    </button>
+    </button>}
     {loading && <small role="status">Checking receipts…</small>}
     {failed && <div className={s.warning}>
       <span role="alert">Couldn’t load {failed.holdPage ? "holds" : "receipts"} for page {failed.holdPage ?? failed.page}.</span>
@@ -403,10 +422,13 @@ function PartialReceipts(props: ReceiptLinksProps) {
 function ReceiptLinks(props: BatchProps) {
   const { batch, flow, base, flowPage = 1 } = props;
   const link = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
-  if (batch.sourceBatchId && base) return <a href={link(batch.sourceBatchId)}>View source delivery</a>;
+  if (batch.sourceBatchId && base) return <>
+    <a href={link(batch.sourceBatchId)}>View source delivery</a>
+    {props.changeReceipts && <PartialReceipts {...props} link={link} />}
+  </>;
   const last = batch.latestReceiptBatchId;
   const stock = last && base && <>
-    <a href={link(last)}>Open received stock</a>
+    <a href={link(last)}>Open latest partial receipt</a>
     {props.changeReceipts && <PartialReceipts {...props} link={link} />}
   </>;
   if (batch.status === "incoming" || !batch.expectedUnits || batch.expectedUnits <= batch.received) return stock ?? null;
@@ -558,10 +580,7 @@ function Route(props: RouteProps) {
 export function Operations(props: PanelProps) {
   const { data, focus, go } = props;
   if (focus.kind === "create" && data.canCreate) return <CreateFlow {...props} />;
-  const batch = focus.kind === "batch" || focus.kind === "delivery"
-    ? data.batches.find(b => b.id === focus.id) ?? data.deliveries?.find(b => b.id === focus.id)
-      ?? (data.selectedBatch?.id === focus.id ? data.selectedBatch : undefined)
-    : undefined;
+  const batch = focus.kind === "batch" || focus.kind === "delivery" ? visibleBatches(data).get(focus.id) : undefined;
   const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
   if (flow && batch) return <BatchDetails key={`${batch.id}-${batch.version}`} {...props} flow={flow} batch={batch} />;
   if (flow && focus.kind === "receive" && flow.canReceive) return <Receive key={flow.id} {...props} flow={flow} />;

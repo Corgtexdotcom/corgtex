@@ -1,4 +1,5 @@
 import type { readWorldUpdate } from "@corgtex/domain";
+import { deliveryHolds } from "@/components/world/company";
 
 export type DeliverySelection = {
   memberId: string; workspaceId: string; batchId: string; flowPage: number; holdPage?: number;
@@ -34,20 +35,18 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   }
   if (!batch.delivery || batch.delivery.arrivedAt || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
   const { direction, eta, destination, carrier } = batch.delivery;
-  const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier };
+  const related = deliveryHolds(batch);
+  const holds = related && {
+    ...related, items: related.items.map(lot => ({ ...lot, stage: flow.stages[lot.stage].name })),
+  };
+  const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier, holds };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
     return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta } as const;
   }
   if (direction !== "inbound" || batch.status !== "incoming") return null;
   const expected = batch.expectedUnits;
-  const receipts = batch.receipts;
-  const holds = receipts && {
-    units: receipts.balance.holds.reduce((sum, row) => sum + row.units, 0),
-    page: receipts.holds.page, pages: receipts.holds.pages,
-    items: receipts.holds.items.map(lot => ({ ...lot, stage: flow.stages[lot.stage].name })),
-  };
   return {
-    ...route, direction, supplier: batch.supplier, remaining: batch.units, holds,
+    ...route, direction, supplier: batch.supplier, remaining: batch.units,
     received: expected !== undefined && expected >= batch.units ? expected - batch.units : undefined,
   } as const;
 }

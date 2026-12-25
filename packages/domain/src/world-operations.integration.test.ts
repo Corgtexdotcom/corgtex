@@ -356,7 +356,7 @@ describe("World production operations", () => {
     await submit({ kind: "arrive", batchId, version: 8 });
     await submit({ kind: "arrive", batchId: other.batchId, version: 1 });
     await submit({ kind: "hold", batchId: other.batchId, version: 2, question: "Unrelated" });
-    const [first, second] = (await view()).items;
+    const [first, second, third] = (await view()).items;
     const [seventh] = (await view(1, 2)).items;
     // Deliberately apply holds out of order.
     await submit({ kind: "hold", batchId, version: 9, question: "Quarantine final lot" });
@@ -375,8 +375,21 @@ describe("World production operations", () => {
     expect((await view(2)).holds).toMatchObject({ page: 2, items: [
       { id: batchId, question: "Quarantine final lot", units: 30 },
     ] });
+    // The third portion is independent of the four decisions on its own
+    // source order. The namesake order's hold must not appear on this job.
+    const dispatch = async (holdPage: number) => (await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId: third.id, batchPage: 2, receiptPage: 1, holdPage,
+    })).changes;
+    const selection = await dispatch(2);
+    expect(selection.batches).toEqual([]);
+    expect(selection.selectedBatch?.receipts).toBeUndefined();
+    expect(selection.selectedBatch?.sourceHolds).toMatchObject({
+      units: 60, page: 2, pages: 2, items: [{ id: batchId, question: "Quarantine final lot", units: 30 }],
+    });
+    expect((await dispatch(1)).selectedBatch?.sourceHolds?.items).toEqual(page.holds.items);
     await submit({ kind: "resolve", batchId: first.id, version: 2, decision: "reject", note: "Broken" });
     const after = await view(2);
+    expect((await dispatch(2)).selectedBatch?.sourceHolds).toEqual({ ...after.holds, units: 50 });
     expect(after.holds.page).toBe(1);
     expect(after.holds.items.map(item => item.id)).toEqual([second.id, seventh.id, batchId]);
     expect(after.balance.scrap).toBe(10);

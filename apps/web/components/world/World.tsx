@@ -80,6 +80,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const pendingBatch = (focus.kind === "batch" || focus.kind === "delivery") && batchRecovery?.id === focus.id
     ? batchRecovery : undefined;
   const index = useMemo(() => makeIndex(data, opening), [data, opening]);
+  const batch = focus.kind === "batch" || focus.kind === "delivery" ? index.company.records.get(focus.id) : undefined;
+  const split = !!(batch?.sourceBatchId || batch?.latestReceiptBatchId);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
   const company = place.kind === "campus" && !place.id ? companyView(index.company, focus) : null;
   const pageSize = place.kind === "campus" ? 7 : place.kind === "room" ? 6 : 8;
@@ -235,6 +237,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     else lastOperations.current = fullRead.current = Date.now();
     return () => request.current?.abort();
   }, [mapOnly, refresh, start]);
+  // Map and list rows deliberately omit related holds. Read only the chosen
+  // delivery, without interrupting a pending write or retrying a failed read.
+  useEffect(() => {
+    if (split && data.selectedBatch?.id !== focus.id && !reading && !busy && !denied && !notice?.error) {
+      void refresh(pages, "operations");
+    }
+  }, [split, data.selectedBatch?.id, focus.id, reading, busy, denied, notice?.error, refresh, pages]);
   useEffect(() => {
     if (notice?.handoff || pendingBatch) focusRecovery(retryButton.current);
     // A background read can restore the batch before someone presses Refresh.
@@ -310,7 +319,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
         const expired = Date.now() - fullRead.current > 180000;
         const showsStages = focus.kind === "role" || focus.kind === "circle";
-        const updateRoutes = (foreground && pages.receipts?.batchId === focus.id)
+        const updateRoutes = (foreground && (split || pages.receipts?.batchId === focus.id))
           || ((place.kind !== "room" || showsStages) && Date.now() - lastOperations.current > 20000);
         const updateAgent = watchAgent && Date.now() - last > 5500;
         // A new chat must not replace the page of history someone is reading.
@@ -327,7 +336,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
-  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing, loadingInbox]);
+  }, [api, me, initial.workspace.id, initial.accessRevision, opening, denied, focus.kind, focus.id, split, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing, loadingInbox]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);
