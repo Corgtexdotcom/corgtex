@@ -22,12 +22,12 @@ export function AdviceRequestWindowNotice({ page, path, search, labels }: {
   page: { items: readonly unknown[]; complete: boolean; nextCursor: string | null };
   path: string;
   search: Search;
-  labels: { limited: string; older: string; newest: string; all: string; unavailable: string };
+  labels: { limited: string; older: string; newest: string; selected?: { all: string; unavailable: string } };
 }) {
-  if (search.adviceRequestId !== undefined) {
+  if (labels.selected && search.adviceRequestId !== undefined) {
     return <div className="nr-caption" role="status">
-      {!page.items.length && <p>{labels.unavailable}</p>}
-      <a href={adviceRequestWindowHref(path, search, null)}>{labels.all}</a>
+      {!page.items.length && <p>{labels.selected.unavailable}</p>}
+      <a href={adviceRequestWindowHref(path, search, null)}>{labels.selected.all}</a>
     </div>;
   }
   const continued = typeof search.adviceCursor === "string" && Boolean(search.adviceCursor);

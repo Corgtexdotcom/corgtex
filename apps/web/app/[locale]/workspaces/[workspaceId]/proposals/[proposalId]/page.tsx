@@ -489,7 +489,7 @@ export default async function ProposalDetailPage({
             <WorkItemConversationSurface title={t("sectionAdviceRequests")} className="work-request-surface" anchorId="advice-requests">
               <AdviceRequestWindowNotice page={adviceWindow} path={`/workspaces/${workspaceId}/proposals/${proposalId}`} search={resolvedSearch}
                 labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests"),
-                  all: tWork("allAdviceRequests"), unavailable: tWork("adviceRequestUnavailable") }} />
+                  selected: { all: tWork("allAdviceRequests"), unavailable: tWork("adviceRequestUnavailable") } }} />
               <WorkItemRequestList
                 requests={adviceRequestCards}
                 labels={{
