@@ -1,4 +1,5 @@
-import { AdviceRequestWindowNotice } from "@/lib/components/AdviceRequestWindowNotice";
+import { adviceRequestUrl } from "@/lib/workspace-entity-url";
+import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
 import { AppError, getTension, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listTensions, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
@@ -106,7 +107,7 @@ export default async function TensionDetailPage({
     }),
     archivedSafeRead(isArchived, listWorkItemEvidence(actor, { workspaceId, entityType: "Tension", entityId: tensionId }), []),
     archivedSafeRead(isArchived, listExternalResourceAttachments(actor, { workspaceId, entityType: "Tension", entityId: tensionId }), []),
-    isArchived ? Promise.resolve({ items: [], complete: true, nextCursor: null }) : listAdviceRequestWindow(actor, { workspaceId, subjectType: "TENSION", subjectId: tensionId, cursor: typeof resolvedSearch.adviceCursor === "string" ? resolvedSearch.adviceCursor : undefined }),
+    isArchived ? Promise.resolve({ items: [], complete: true, nextCursor: null }) : listAdviceRequestWindow(actor, { workspaceId, subjectType: "TENSION", subjectId: tensionId, ...adviceRequestSelection(resolvedSearch) }),
     isArchived
       ? archivedSafeRead(true, getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Tension", entityId: tension.id }, archiveRelease), null)
       : Promise.resolve(null),
@@ -185,7 +186,7 @@ export default async function TensionDetailPage({
     ? tension.circleId
     : circleRequestOptions[0]?.value ?? "";
   const dateTimeLabel = (value: Date | string | null | undefined) => value
-    ? format.dateTime(new Date(value), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    ? format.dateTime(new Date(value), { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })
     : null;
   const channelLabel = (channel: string) => {
     const labels: Record<string, string> = {
@@ -222,10 +223,9 @@ export default async function TensionDetailPage({
     t("inputCopyableSubject", { title: tension.title }),
     request.messageMd,
     request.deadlineAt ? t("inputCopyableDeadline", { date: dateTimeLabel(request.deadlineAt) ?? "" }) : null,
-    t("inputCopyableLink", { url: tensionUrl }),
+    t("inputCopyableLink", { url: adviceRequestUrl(tensionUrl, request.id) }),
   ].filter(Boolean).join("\n\n");
-  const requestIds = new Set(inputRequests.map((request) => request.id));
-  const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId || !requestIds.has(entry.adviceRequestId));
+  const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId);
   const canReplyToInputRequest = (request: (typeof inputRequests)[number]) => {
     return canActorReplyToAdviceRequest(request, {
       userId: actorUserId,
@@ -442,11 +442,11 @@ export default async function TensionDetailPage({
         </section>
       )}
 
-      {(canRequestInput || inputRequests.length > 0 || !adviceWindow.complete || Boolean(resolvedSearch.adviceCursor)) && (
-        <WorkItemConversationSurface title={t("sectionInputRequests")} className="work-request-surface">
-          <div id="advice-requests" />
+      {(canRequestInput || inputRequests.length > 0 || !adviceWindow.complete || Boolean(resolvedSearch.adviceCursor) || resolvedSearch.adviceRequestId !== undefined) && (
+        <WorkItemConversationSurface title={t("sectionInputRequests")} className="work-request-surface" anchorId="advice-requests">
           <AdviceRequestWindowNotice page={adviceWindow} path={`/workspaces/${workspaceId}/tensions/${tensionId}`} search={resolvedSearch}
-            labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests") }} />
+            labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests"),
+              all: tWork("allAdviceRequests"), unavailable: tWork("adviceRequestUnavailable") }} />
           <WorkItemRequestList
             requests={inputRequestCards}
             labels={{

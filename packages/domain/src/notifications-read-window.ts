@@ -34,7 +34,7 @@ export async function readNotificationPage(actor: AppActor, workspaceId: string,
   const unreadOnly = Boolean(opts?.unreadOnly);
   let after = decodeCursor(opts?.cursor, unreadOnly);
   type Row = Awaited<ReturnType<typeof prisma.notification.findMany>>[number];
-  const items: Row[] = [];
+  const items: (Row & { adviceRequestId?: string })[] = [];
   if (actor.kind !== "user" || !take) return { items, nextCursor: null, hasMore: false, complete: true };
   sealArtifactInputActor(actor);
   await requireWorkspaceMembership({ actor, workspaceId });
@@ -58,9 +58,13 @@ export async function readNotificationPage(actor: AppActor, workspaceId: string,
       examined++; consumed++;
       if (!admitted.has(row.id)) continue;
       // Counted/skipped records also contribute to this exact result window.
-      release.add(captured.proofs.get(row.id)!);
+      const proof = captured.proofs.get(row.id)!;
+      release.add(proof);
       if (skipped < skip) { skipped++; continue; }
-      items.push(row);
+      // Only route to an unambiguous request already verified for this recipient.
+      const requests = ["advice.requested", "advice.reminder_due", "advice.reply_posted"].includes(row.type)
+        ? proof.filter(root => root.kind === "AdviceRequest") : [];
+      items.push(requests.length === 1 ? { ...row, adviceRequestId: requests[0].id } : row);
       if (items.length === take) break;
     }
     if (consumed === rows.length && rows.length < batchSize) { complete = true; break; }

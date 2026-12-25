@@ -13,6 +13,7 @@ vi.mock("./producer-lineage", () => ({
 
 const { prismaMock, tx, requireWorkspaceMembershipMock } = vi.hoisted(() => {
   const txMock = {
+    $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
     member: {
       findUnique: vi.fn(),

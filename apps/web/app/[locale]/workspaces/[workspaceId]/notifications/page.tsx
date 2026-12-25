@@ -108,7 +108,7 @@ export default async function NotificationsPage({
       ) : (
         <ul className="notifications-list">
           {notifications.map((notification) => {
-            const href = resolveWorkspaceEntityUrl(workspaceId, notification.entityType, notification.entityId);
+            const href = resolveWorkspaceEntityUrl(workspaceId, notification.entityType, notification.entityId, notification.adviceRequestId);
             const isUnread = !notification.readAt;
             const absoluteCreatedAt = format.dateTime(notification.createdAt, {
               dateStyle: "medium",

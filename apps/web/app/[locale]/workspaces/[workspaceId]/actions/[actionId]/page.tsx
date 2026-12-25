@@ -1,4 +1,5 @@
-import { AdviceRequestWindowNotice } from "@/lib/components/AdviceRequestWindowNotice";
+import { adviceRequestUrl } from "@/lib/workspace-entity-url";
+import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
 import { AppError, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
@@ -91,7 +92,7 @@ export default async function ActionDetailPage({
     archivedSafeRead(isArchived, listActionChecklistItems(actor, { workspaceId, actionId }), []),
     archivedSafeRead(isArchived, listExternalResourceAttachments(actor, { workspaceId, entityType: "Action", entityId: actionId }), []),
     archivedSafeRead(isArchived, listDeliberationEntries(actor, { workspaceId, parentType: "ACTION", parentId: actionId }), []),
-    isArchived ? Promise.resolve({ items: [], complete: true, nextCursor: null }) : listAdviceRequestWindow(actor, { workspaceId, subjectType: "ACTION", subjectId: actionId, cursor: typeof resolvedSearch.adviceCursor === "string" ? resolvedSearch.adviceCursor : undefined }),
+    isArchived ? Promise.resolve({ items: [], complete: true, nextCursor: null }) : listAdviceRequestWindow(actor, { workspaceId, subjectType: "ACTION", subjectId: actionId, ...adviceRequestSelection(resolvedSearch) }),
     isArchived
       ? archivedSafeRead(true, getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Action", entityId: action.id }, archiveRelease), null)
       : Promise.resolve(null),
@@ -187,7 +188,7 @@ export default async function ActionDetailPage({
     ? action.circleId
     : circleRequestOptions[0]?.value ?? "";
   const dateTimeLabel = (value: Date | string | null | undefined) => value
-    ? format.dateTime(new Date(value), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    ? format.dateTime(new Date(value), { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })
     : null;
   const channelLabel = (channel: string) => {
     const labels: Record<string, string> = {
@@ -224,10 +225,9 @@ export default async function ActionDetailPage({
     t("inputCopyableSubject", { title: action.title }),
     request.messageMd,
     request.deadlineAt ? t("inputCopyableDeadline", { date: dateTimeLabel(request.deadlineAt) ?? "" }) : null,
-    t("inputCopyableLink", { url: actionUrl }),
+    t("inputCopyableLink", { url: adviceRequestUrl(actionUrl, request.id) }),
   ].filter(Boolean).join("\n\n");
-  const requestIds = new Set(inputRequests.map((request) => request.id));
-  const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId || !requestIds.has(entry.adviceRequestId));
+  const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId);
   const inputRequestCards = inputRequests.map((request) => {
     const linkedReplies = mappedEntries.filter((entry) => entry.adviceRequestId === request.id);
     return {
@@ -504,11 +504,11 @@ export default async function ActionDetailPage({
         </section>
       )}
 
-      {(canRequestInput || inputRequests.length > 0 || !adviceWindow.complete || Boolean(resolvedSearch.adviceCursor)) && (
-        <WorkItemConversationSurface title={t("sectionInputRequests")} className="work-request-surface">
-          <div id="advice-requests" />
+      {(canRequestInput || inputRequests.length > 0 || !adviceWindow.complete || Boolean(resolvedSearch.adviceCursor) || resolvedSearch.adviceRequestId !== undefined) && (
+        <WorkItemConversationSurface title={t("sectionInputRequests")} className="work-request-surface" anchorId="advice-requests">
           <AdviceRequestWindowNotice page={adviceWindow} path={`/workspaces/${workspaceId}/actions/${actionId}`} search={resolvedSearch}
-            labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests") }} />
+            labels={{ limited: tWork("adviceWindowLimited"), older: tWork("olderAdviceRequests"), newest: tWork("newestAdviceRequests"),
+              all: tWork("allAdviceRequests"), unavailable: tWork("adviceRequestUnavailable") }} />
           <WorkItemRequestList
             requests={inputRequestCards}
             labels={{

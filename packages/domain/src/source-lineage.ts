@@ -1606,6 +1606,13 @@ async function evaluateRoot(db: LineageClient, actor: AppActor, workspaceId: str
     // visibility envelope, not its body (which may itself use the discussion).
     if (!isRecord(parent) || !await evaluateRoot(db, actor, workspaceId, membership, domains,
       { kind, id: String(row.parentId), fingerprint: lineageContentFingerprint(kind, parent) }, visited, memo, true)) return false;
+    // A linked answer also inherits the request's current audience, even after completion.
+    if (row.adviceRequestId != null) {
+      const request = { kind: "AdviceRequest" as const, id: String(row.adviceRequestId) };
+      const advice = await loadArtifact(db, workspaceId, request);
+      if (!isRecord(advice) || !await evaluateRoot(db, actor, workspaceId, membership, domains,
+        { ...request, fingerprint: lineageContentFingerprint(request.kind, advice) }, visited, memo, true)) return false;
+    }
   }
   if (root.kind === "AgentFeedbackInput") {
     const parent = await db.agentRun.findFirst({ where: { id: String(row.agentRunId), workspaceId } });

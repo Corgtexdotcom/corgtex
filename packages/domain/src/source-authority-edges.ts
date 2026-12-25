@@ -264,6 +264,7 @@ export async function discoverSourceAuthorityEdges(context: AuthorityDiscoveryCo
   }
   if (kind === "DeliberationEntry") {
     const parent = discussionKinds[String(content.parentType)]; invariant(parent, 409, "SOURCE_LOCK_UNSUPPORTED", "Discussion authority is unsupported."); field(parent, "parentId");
+    field("AdviceRequest", "adviceRequestId", false);
   }
   if (kind === "BrainSource" && ["DOC", "FILE_UPLOAD"].includes(String(content.sourceType))) add("Document", authorityRecord(content.metadata)?.documentId);
   if (["CrmQualification", "CrmQualificationEmailInput", "CrmQualificationFormInput"].includes(kind)) field("DemoLeadIntakeInput", "demoLeadId");

@@ -3948,12 +3948,17 @@ a.meeting-agenda-item:hover {
   .work-request-surface {
     margin-top: 32px;
   }
+  #advice-requests {
+    scroll-margin-block-start: 96px;
+  }
   .work-request-list {
     display: grid;
     gap: 14px;
   }
   .work-request-card {
     display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
     gap: 14px;
     padding: 16px;
     border: 1px solid var(--line);
@@ -3963,6 +3968,7 @@ a.meeting-agenda-item:hover {
   }
   .work-request-card-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
@@ -3990,6 +3996,14 @@ a.meeting-agenda-item:hover {
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 6px;
+  }
+  .work-request-card-tags .tag {
+    white-space: normal;
+  }
+  @media (max-width: 600px) {
+    .work-request-card-tags {
+      justify-content: flex-start;
+    }
   }
   .work-request-message {
     color: var(--text);

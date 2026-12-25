@@ -1,5 +1,5 @@
 import { DigestReadRelease } from "./digest-lineage";
-import type { DeliberationEntry, Prisma } from "@prisma/client";
+import type { AdviceRequest, DeliberationEntry, Prisma } from "@prisma/client";
 import type { AppActor } from "@corgtex/shared";
 import { prisma } from "@corgtex/shared";
 import { requireWorkspaceMembership, actorUserIdForWorkspace } from "./auth";
@@ -17,14 +17,7 @@ const VALID_ENTRY_TYPES = ["REACTION", "OBJECTION"];
 const VALID_PARENT_TYPES = ["PROPOSAL", "TENSION", "MEETING", "BRAIN_ARTICLE", "ACTION"];
 const MENTION_PATTERN = /(^|[^\p{L}\p{N}_])@([\p{L}\p{N}][\p{L}\p{N}._-]{0,80})/gu;
 const NOTIFICATION_EXCERPT_LIMIT = 240;
-type LinkedAdviceRequest = {
-  id: string;
-  workspaceId: string;
-  status: string;
-  requestedByUserId: string;
-  audienceType: string;
-  targetCircleId: string | null;
-  processId: string;
+type LinkedAdviceRequest = AdviceRequest & {
   process: { subjectType: string; subjectId: string };
   recipients: Array<{ memberId: string }>;
 };
@@ -461,27 +454,14 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
     let linkedAdviceRequest: LinkedAdviceRequest | null = null;
     let completesAdviceRequest = false;
     if (params.adviceRequestId) {
+      // Serialize replies against other replies and withdrawal before reading the active version.
+      await tx.$queryRaw`SELECT id FROM "AdviceRequest"
+        WHERE "workspaceId" = ${params.workspaceId} AND id = ${params.adviceRequestId} FOR UPDATE`;
       linkedAdviceRequest = await tx.adviceRequest.findUnique({
         where: { id: params.adviceRequestId },
-        select: {
-          id: true,
-          workspaceId: true,
-          status: true,
-          requestedByUserId: true,
-          audienceType: true,
-          targetCircleId: true,
-          processId: true,
-          recipients: {
-            select: {
-              memberId: true,
-            },
-          },
-          process: {
-            select: {
-              subjectType: true,
-              subjectId: true,
-            },
-          },
+        include: {
+          recipients: { select: { memberId: true } },
+          process: { select: { subjectType: true, subjectId: true } },
         },
       });
       invariant(
@@ -571,13 +551,18 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
     });
 
     if (linkedAdviceRequest && completesAdviceRequest) {
-      await tx.adviceRequest.update({
+      const artifact = { kind: "AdviceRequest" as const, id: linkedAdviceRequest.id };
+      const requestReceipt = await prepareProducerLineage({ tx, actor, workspaceId: params.workspaceId,
+        artifact, before: linkedAdviceRequest, allowSystemTransition: true });
+      const completed = await tx.adviceRequest.update({
         where: { id: linkedAdviceRequest.id },
         data: {
           status: "COMPLETED",
           completedAt: new Date(),
         },
       });
+      await finishProducerLineage({ tx, actor, workspaceId: params.workspaceId,
+        artifact, content: completed, receipt: requestReceipt });
       await tx.auditLog.create({
         data: {
           workspaceId: params.workspaceId,
