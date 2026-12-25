@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createAction, createActionChecklistItem, createAdviceRequest, createProposal, getAction, listAdviceRequestWindow, listDeliberationEntries,
-  postDeliberationEntry, readWorldTask, resolveProposal, returnProposalToDraft, setActionFocus, updateAction, updateDeliberationEntry,
+  postDeliberationEntry, readWorldTask, resolveProposal, returnProposalToDraft, setActionFocus, submitCommitment, updateAction, updateDeliberationEntry,
 } from "@corgtex/domain";
 import { env, prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "../../../../../../../../packages/domain/src/testing/commitment-fixtures";
@@ -28,6 +29,48 @@ async function fixture() {
   };
   return { workspaceId, actionId, owner, partner, observer, request, version, expectedUpdatedAt: updatedAt.toISOString() };
 }
+
+it("compares only published work across handoff, brief edits and restoration in Focus and World", async () => {
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_COMMITMENTS", "1");
+  const [{ workspaceId, owner, partner, admin, observer }] = await seedCommitmentOrganizations(["startup"]);
+  const title = "Gallery proof", terms = "Sign off the foil colour";
+  const offer = { workspaceId, kind: "OFFER" as const, title, partnerMemberId: partner.memberId, terms: "Private first quote" };
+  const { threadId } = await submitCommitment(owner.actor, { ...offer, requestId: randomUUID() });
+  await submitCommitment(partner.actor, { workspaceId, threadId, kind: "COUNTER", expectedVersion: 1, requestId: randomUUID(), terms });
+  const accepted = await submitCommitment(owner.actor, { workspaceId, threadId, kind: "ACCEPT", expectedVersion: 2, requestId: randomUUID() });
+  const actionId = accepted.actionId!;
+  await submitCommitment(owner.actor, { ...offer, terms: "Pending alternative", requestId: randomUUID() });
+  const task = { workspaceId, actionId };
+  const read = async (person: typeof owner) => {
+    auth.mockResolvedValue(person.actor);
+    const req = new NextRequest(new URL(`/api/workspaces/${workspaceId}/focus/${actionId}`, env.APP_URL));
+    const response = await GET(req, { params: Promise.resolve(task) });
+    expect(response.status).toBe(200);
+    const focus = await response.json();
+    const world = await readWorldTask(person.actor, workspaceId, actionId);
+    expect(focus.agreement).toEqual(world.agreement);
+    for (const privateValue of [offer.terms, "Pending alternative", threadId, partner.memberId]) {
+      expect(JSON.stringify([focus, world])).not.toContain(privateValue);
+    }
+    return focus;
+  };
+  const same = { titleChanged: false, notesChanged: false, dueAdded: false, assigneeChanged: false, vacant: false };
+  expect((await read(owner)).agreement).toEqual(same);
+  const assigned = await updateAction(admin.actor, { ...task, expectedVersion: 1, assigneeMemberId: observer.memberId });
+  expect((await read(observer)).agreement).toEqual({ ...same, assigneeChanged: true });
+  const edited = await updateAction(admin.actor, { ...task, expectedVersion: assigned.version,
+    title: "Final proof", bodyMd: "Add a second cover", dueAt: new Date(Date.now() + 86_400_000) });
+  const changed = await read(observer);
+  expect(changed.agreement).toEqual({ ...same, assigneeChanged: true, titleChanged: true, notesChanged: true, dueAdded: true });
+  expect(JSON.stringify(changed)).not.toContain(terms);
+  expect((await getAction(observer.actor, task)).taskAgreement).toBeUndefined();
+  await updateAction(admin.actor, { ...task, expectedVersion: edited.version, title, bodyMd: terms, dueAt: null });
+  expect((await read(observer)).agreement).toEqual({ ...same, assigneeChanged: true });
+  vi.stubEnv("CORGTEX_COMMITMENTS", "0");
+  expect((await read(observer)).agreement).toBeNull();
+});
 
 it("keeps invitations personal and lets another contributor reply after task completion", async () => {
   vi.stubEnv("CORGTEX_WORLD", "1");

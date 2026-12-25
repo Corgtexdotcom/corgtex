@@ -208,8 +208,10 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
   const viewer = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
-  async function active(includeTaskProposal = false) {
-    const record = await getAction(actor, { workspaceId, actionId, includeTaskProposal });
+  async function active(detail = false) {
+    const record = await getAction(actor, {
+      workspaceId, actionId, includeTaskProposal: detail && viewer.canReadProposals, includeTaskAgreement: detail,
+    });
     invariant(!record.isPrivate && !record.archivedAt && !record.duplicateOfActionId &&
       (record.status === "OPEN" || record.status === "IN_PROGRESS"), 404, "NOT_FOUND", "Task unavailable.");
     return record;
@@ -223,7 +225,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
       : null,
     assigned ? readTaskInvitations(actor, workspaceId, actionId) : null,
   ]);
-  const current = await active(viewer.canReadProposals);
+  const current = await active(true);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(current.version === before.version && current.updatedAt.getTime() === before.updatedAt.getTime() &&
     current.assigneeMemberId === before.assigneeMemberId && isDeepStrictEqual(viewer, access),
@@ -233,6 +235,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     memberId: viewer.memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer),
     id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: current.taskProposal ?? null,
+    agreement: current.taskAgreement ?? null,
     invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({

@@ -5,6 +5,7 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
 import { TaskProposal } from "@/components/TaskProposal";
+import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
 import { TaskInvitations } from "@/components/TaskInvitations";
 import { ChooseWorkspace } from "@/components/WorkspaceRecovery";
 import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
@@ -344,6 +345,8 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         </div>
         <h1 ref={heading} tabIndex={-1}>{item.title}</h1>
         {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
+        {current.detail.agreement && <TaskAgreement agreement={current.detail.agreement}
+          historyHref={item.version > 1 ? taskHistoryHref(base, item.id) : undefined} />}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
         <TaskInvitations base={base} task={current.detail} />

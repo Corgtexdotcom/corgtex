@@ -1,4 +1,5 @@
 import { adviceRequestUrl } from "@/lib/workspace-entity-url";
+import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
 import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
 import { AppError, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
@@ -58,7 +59,7 @@ export default async function ActionDetailPage({
   const isDemo = (await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } }))?.slug === "jnj-demo";
   let action: Awaited<ReturnType<typeof getAction>>;
   try {
-    action = await getAction(actor, { workspaceId, actionId, includeArchived: true });
+    action = await getAction(actor, { workspaceId, actionId, includeArchived: true, includeTaskAgreement: true });
   } catch (error) {
     if (error instanceof AppError && error.code === "NOT_FOUND") {
       const archiveRecord = await getWorkspaceArchiveRecord(actor, {
@@ -82,7 +83,7 @@ export default async function ActionDetailPage({
     throw error;
   }
   const isArchived = Boolean(action.archivedAt);
-  const [versionHistory, evidence, checklistItems, externalResourceAttachments, deliberationEntries, adviceWindow, archiveRecord, members, agreement] = await Promise.all([
+  const [versionHistory, evidence, checklistItems, externalResourceAttachments, deliberationEntries, adviceWindow, archiveRecord, members] = await Promise.all([
     archivedSafeRead(isArchived, listWorkItemVersions(actor, { workspaceId, entityType: "ACTION", entityId: actionId }), {
       entityType: "Action" as const,
       entityId: actionId,
@@ -98,19 +99,12 @@ export default async function ActionDetailPage({
       ? archivedSafeRead(true, getWorkspaceArchiveRecord(actor, { workspaceId, entityType: "Action", entityId: action.id }, archiveRelease), null)
       : Promise.resolve(null),
     isArchived ? Promise.resolve([]) : listHumanMembers(workspaceId),
-    // Compare only an already readable public Action to its publication. No private turns or identities leave the server.
-    process.env.CORGTEX_COMMITMENTS === "1" && !isArchived && !action.isPrivate
-      ? prisma.commitmentTurn.findFirst({
-        where: { workspaceId, actionId: action.id, kind: "ACCEPT" },
-        select: { title: true, terms: true, ownerMemberId: true },
-      })
-      : Promise.resolve(null),
   ]);
-  const changedSinceAgreement = agreement && (agreement.title !== action.title || agreement.terms !== action.bodyMd
-    || agreement.ownerMemberId !== action.assigneeMemberId || action.dueAt !== null);
+  const agreement = action.taskAgreement;
+  const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   const threadId = agreement && await getActionCommitmentThreadId(actor, workspaceId, action.id);
   const agreementLink = threadId && (
-    <a className="nr-link underline" href={`/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}/actions/commitments?thread=${encodeURIComponent(threadId)}`}>
+    <a className="nr-link underline" href={`${base}/actions/commitments?thread=${encodeURIComponent(threadId)}`}>
       {t("viewAgreedTerms")}
     </a>
   );
@@ -294,7 +288,7 @@ export default async function ActionDetailPage({
           <span>{t("createdLabel", { date: format.dateTime(new Date(action.createdAt), { dateStyle: "medium" }) })}</span>
           <span>
             {versionHistory.versions.length > 0 ? (
-              <Link href={`/workspaces/${workspaceId}/versions?entityType=ACTION&entityId=${encodeURIComponent(action.id)}`}>v{action.version}</Link>
+              <Link href={taskHistoryHref(base, action.id)}>v{action.version}</Link>
             ) : (
               <>v{action.version}</>
             )}
@@ -379,11 +373,9 @@ export default async function ActionDetailPage({
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
         {agreement && (
-          <p className={changedSinceAgreement ? "form-message bg-[var(--warning-soft)] text-[var(--warning)]" : "nr-item-meta"}>
-            {!action.assigneeMemberId && (action.status === "OPEN" || action.status === "IN_PROGRESS")
-              ? t("commitmentVacant") : changedSinceAgreement ? t("commitmentChanged") : t("commitmentOrigin")}
-            {" "}{agreementLink}
-          </p>
+          <TaskAgreement agreement={agreement} historyHref={versionHistory.versions.length ? taskHistoryHref(base, action.id) : undefined}>
+            {agreementLink}
+          </TaskAgreement>
         )}
         <div className="nr-item">
           {action.bodyMd ? (

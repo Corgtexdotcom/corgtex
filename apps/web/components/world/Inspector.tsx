@@ -1,5 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
+import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
@@ -432,6 +433,8 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   return <>
     <small className={s.eyebrow}>{task.status === "OPEN" ? "Open task" : "In progress"}</small>
     <h2>{task.title}</h2>
+    {current?.agreement && <TaskAgreement agreement={current.agreement}
+      historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {base && current && <TaskInvitations base={base} task={current} />}
