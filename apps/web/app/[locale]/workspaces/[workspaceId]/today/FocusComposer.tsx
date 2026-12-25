@@ -68,12 +68,14 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
 
   const intent = preview ? preview.intent ?? "question" :
     draft.intent && options.includes(draft.intent) ? draft.intent : preparation.intent;
+  const reviewResult = intent === "complete" && !!draft.resultRevision && draft.resultRevision !== detail.discussionRevision;
   const replying = replies.some(key => key === intent);
   const actions = options.filter(option => option !== intent && !replies.some(key => key === option));
   const hasActions = !preview && actions.length > 0;
   function choose(next: Intent) {
     setShowActions(false);
-    edit({ intent: next, preview: undefined });
+    edit({ intent: next, preview: undefined,
+      ...(next === "complete" && !draft.messages?.complete && { resultRevision: detail.discussionRevision }) });
     // Switching answers should leave native radio and text focus intact.
     if (!replying || !replies.some(key => key === next)) requestAnimationFrame(() => {
       const selector = replies.some(key => key === next) ? "[data-replies] input:checked" :
@@ -84,6 +86,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   function write(message: Message, text: string) {
     if (preview) edit({ preview: { ...preview, draft: text } });
     else edit({ intent: message, messages: { ...draft.messages, [message]: text },
+      ...(message === "complete" && { resultRevision: draft.resultRevision ?? detail.discussionRevision }),
       ...(preparation.draft && message === preparation.intent && (message === "question" || message === "note") && {
         basis: detail.discussionRevision, prepared: { intent: message, original: preparation.draft },
       }) });
@@ -107,7 +110,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (disabled || review || state === "pending") return;
+    if (disabled || review || reviewResult || state === "pending") return;
     request.current?.abort();
     request.current = null;
     setState(undefined);
@@ -123,6 +126,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       if (intent === "start") return updateFocusTask(workspaceId, item.id, item.version, { status: "IN_PROGRESS" }, item.updatedAt);
       if (intent === "complete") return updateFocusTask(workspaceId, item.id, item.version, {
         status: "COMPLETED", completedVia: drafts.complete.trim(),
+        expectedDiscussionRevision: draft.resultRevision ?? detail.discussionRevision,
       }, item.updatedAt);
       return postFocusReply(workspaceId, item.id, intent, drafts[intent], item.version, item.updatedAt, detail.discussionRevision);
     });
@@ -158,7 +162,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       message && <div className={styles.draft}>
         <textarea key={preview ? "preview" : intent} rows={3} maxLength={2000} name="message" required value={drafts[message]}
           aria-label={intent === "complete" ? t.result : intent === "note" ? t.notes : t.message}
-          aria-describedby={preview ? "focus-source focus-effect" : "focus-effect"} readOnly={review}
+          aria-describedby={preview ? "focus-source focus-effect" : "focus-effect"} readOnly={review || reviewResult}
           placeholder={intent === "complete" ? t.result : undefined}
           onChange={e => write(message, e.target.value)} />
       </div>}
@@ -172,13 +176,16 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       <p id="focus-effect" aria-live="polite" className={styles.meta}>
         {intent === "note" ? t.appendNote : intent === "step" ? t.stepNote : intent === "wait" ? t.waitNote :
           intent === "call" ? t.unbooked : intent === "edit" ? t.editNote : intent === "start" ? t.startNote
-          : intent === "complete" ? t.completeNote : t.shared}
+          : reviewResult ? t.resultChanged : intent === "complete" ? t.completeNote : t.shared}
       </p>
       {!preview && !replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
         onClick={() => choose("comment")}><Reply size={16} aria-hidden/>{t.reply}</button>}
     </div>
     <div className={styles.actions}>
-      {review ? <button type="button" data-review-draft onClick={() => {
+      {reviewResult ? <button key="result-review" type="button" data-review-result onClick={() => {
+        edit({ resultRevision: detail.discussionRevision });
+        requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
+      }}>{t.reviewResult}</button> : review ? <button type="button" data-review-draft onClick={() => {
         edit({ preview: { ...preview, reviewed: true } });
         requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
       }}>{t.reviewDraft}</button> :

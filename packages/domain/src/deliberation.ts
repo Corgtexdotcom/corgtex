@@ -522,6 +522,11 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
       });
       skipManualMentionParsing = true;
     }
+    // A general task reply changes the evidence an assignee reviews before
+    // completing work, even though it does not increment the action version.
+    if (params.parentType === "ACTION" && !params.targetMemberId && !params.targetCircleId && !params.adviceRequestId) {
+      await acquireWorkItemAdvisoryLock(tx, "Action", params.parentId);
+    }
     await assertDeliberationAllowedForParent(tx, {
       workspaceId: params.workspaceId,
       parentType: params.parentType,
@@ -726,6 +731,17 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
   return transaction ? run(transaction) : prisma.$transaction(run);
 }
 
+async function lockEntryForUpdate(tx: Prisma.TransactionClient, workspaceId: string, entryId: string) {
+  // Parent identity is immutable. Take the action lock before any child row
+  // lock so edits, resolutions and completion all serialize in the same order.
+  const taskReply = await tx.deliberationEntry.findFirst({
+    where: { id: entryId, workspaceId, parentType: "ACTION", targetMemberId: null, targetCircleId: null, adviceRequestId: null },
+    select: { parentId: true },
+  });
+  if (taskReply) await acquireWorkItemAdvisoryLock(tx, "Action", taskReply.parentId);
+  await tx.$queryRaw`SELECT id FROM "DeliberationEntry" WHERE id = ${entryId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+}
+
 export async function resolveDeliberationEntry(actor: AppActor, params: ProducerLineageParams & {
   workspaceId: string;
   entryId: string;
@@ -738,7 +754,7 @@ export async function resolveDeliberationEntry(actor: AppActor, params: Producer
   invariant(resolvedNote.length > 0, 400, "INVALID_INPUT", "Resolution note is required.");
 
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "DeliberationEntry" WHERE id = ${params.entryId} AND "workspaceId" = ${params.workspaceId} FOR UPDATE`;
+    await lockEntryForUpdate(tx, params.workspaceId, params.entryId);
     const entry = await tx.deliberationEntry.findUnique({
       where: { id: params.entryId }
     });
@@ -793,7 +809,7 @@ export async function updateDeliberationEntry(actor: AppActor, params: ProducerL
   const isAdmin = membership ? membership.role === "ADMIN" : actor.kind === "agent";
 
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "DeliberationEntry" WHERE id = ${params.entryId} AND "workspaceId" = ${params.workspaceId} FOR UPDATE`;
+    await lockEntryForUpdate(tx, params.workspaceId, params.entryId);
     const entry = await tx.deliberationEntry.findUnique({
       where: { id: params.entryId },
     });

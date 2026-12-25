@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
-import { completeFocusStep } from "./action-focus";
+import { completeFocusStep, readAssignedDiscussion } from "./action-focus";
 import { getAction, listActionChecklistItems } from "./actions";
 import { invariant } from "./errors";
 import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
@@ -24,6 +24,7 @@ const taskRevision = z.strictObject({
 const stepCommand = taskRevision.extend({ kind: z.literal("STEP"), checklistItemId: id });
 const completion = taskRevision.extend({
   kind: z.literal("COMPLETE"), completedVia: z.string().trim().min(1).max(2000).optional(),
+  expectedDiscussionRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 // Clients compare this value only to discard stale views. The server always
@@ -213,17 +214,26 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     return record;
   }
   const before = await active();
-  const items = await listActionChecklistItems(actor, { workspaceId, actionId });
+  const [items, thread] = await Promise.all([
+    listActionChecklistItems(actor, { workspaceId, actionId }),
+    before.assigneeMemberId === viewer.memberId && viewer.access.members !== "none"
+      ? readAssignedDiscussion(actor, workspaceId, { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch }, actionId)
+      : null,
+  ]);
   const current = await active(viewer.canReadProposals);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(current.version === before.version && current.updatedAt.getTime() === before.updatedAt.getTime() &&
-    isDeepStrictEqual(viewer, access),
+    current.assigneeMemberId === before.assigneeMemberId && isDeepStrictEqual(viewer, access),
   409, "SOURCE_CHANGED", "Refresh this task.");
   const pending = items.find(item => !item.completedAt);
   return {
     memberId: viewer.memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer),
     id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: current.taskProposal ?? null,
+    discussionRevision: thread?.revision ?? null,
+    discussion: thread?.recent.map(entry => ({
+      id: entry.id, body: entry.bodyMd, mine: entry.authorUserId === viewer.userId, resolved: !!entry.resolvedAt,
+    })) ?? [],
     body: current.bodyMd, total: items.length, done: items.filter(i => i.completedAt).length,
     next: pending ? { id: pending.id, title: pending.title } : null,
     stepsEnabled: process.env.CORGTEX_MEMBER_HOME === "1" && current.assigneeMemberId === viewer.memberId,

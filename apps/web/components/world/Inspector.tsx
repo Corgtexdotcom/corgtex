@@ -275,48 +275,65 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
 }
 
 function TaskCompletion({ current, busy, finish, children }: {
-  current?: WorldTask; busy: boolean; finish: (outcome: string) => Promise<void>; children: ReactNode;
+  current?: WorldTask; busy: boolean; finish: (outcome: string, discussionRevision: string) => Promise<void>; children: ReactNode;
 }) {
-  const [draft, setDraft] = useState<string>();
+  const [draft, setDraft] = useState<{ text: string; revision: string }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const revision = current?.discussionRevision;
+  const latest = current?.discussion?.at(-1);
+  const review = !!draft && !!revision && draft.revision !== revision;
+  const discussion = current && latest && <details key={revision} className={s.block} open={review}>
+    <summary>Recent discussion{!review && latest.body && " · " + (latest.body.length > 120 ? latest.body.slice(0, 120) + "…" : latest.body)}</summary>
+    {current.discussion.map(entry => <p key={entry.id} className={s.copy}>
+      <strong>{entry.mine ? "You" : "Team member"}{entry.resolved && " · Resolved"}</strong> · {entry.body}
+    </p>)}
+  </details>;
+  function edit(text: string) {
+    if (!revision || busy) return;
+    setDraft({ text, revision });
+    requestAnimationFrame(() => {
+      field.current?.focus({ preventScroll: true });
+      field.current?.scrollIntoView({ block: "center" });
+    });
+  }
   function cancel() {
     if (busy) return;
     setDraft(undefined);
     requestAnimationFrame(() => trigger.current?.focus());
   }
   if (draft === undefined) return <>
-    <button ref={trigger} className={current?.next ? undefined : s.primary} disabled={busy || !current}
-      onClick={() => {
-        setDraft("");
-        requestAnimationFrame(() => {
-          field.current?.focus({ preventScroll: true });
-          field.current?.scrollIntoView({ block: "center" });
-        });
-      }}><Check size={17} />Mark complete</button>
+    {discussion}
+    <button ref={trigger} className={current?.next ? undefined : s.primary} disabled={busy || !revision}
+      onClick={() => edit("")}><Check size={17} />Mark complete</button>
     {children}
   </>;
-  const outcome = draft.trim();
-  const disabled = busy || !current || !outcome;
+  const outcome = draft.text.trim();
+  const disabled = busy || !revision || review || !outcome;
   return <form autoComplete="off" onSubmit={event => {
     event.preventDefault();
-    if (!disabled) void finish(outcome);
+    if (!disabled) void finish(outcome, draft.revision);
   }} onKeyDown={event => {
     if (event.key === "Escape" && !event.nativeEvent.isComposing) {
       event.stopPropagation();
       cancel();
     }
   }}>
+    {discussion}
     <label>What did you finish?
-      <textarea ref={field} required rows={3} maxLength={2000} value={draft} readOnly={busy}
-        aria-describedby="world-result-info" onChange={event => setDraft(event.target.value)} />
+      <textarea ref={field} required rows={3} maxLength={2000} value={draft.text} readOnly={busy || review || !revision}
+        aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value })} />
     </label>
     <div id="world-result-info" className={s.stack}>
+      {review && <small className={s.warning} role="status">The discussion changed. Check your result before completing the task.</small>}
       {current?.next && <small className={s.warning}>Some steps are still open. Check them before closing this task.</small>}
       <small>Anyone who can open this task can read the result.</small>
     </div>
     <div className={s.row}>
-      <button type="submit" className={s.primary} disabled={disabled}><Check size={16} />Save and complete</button>
+      {review ? <button key="review" type="button" className={s.primary} data-review-result disabled={busy}
+        onClick={() => edit(draft.text)}>Review my result</button> :
+        <button key="save" type="submit" className={s.primary} disabled={disabled}
+          onClick={event => { if (event.detail > 1) event.preventDefault(); }}><Check size={16} />Save and complete</button>}
       <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
     </div>
   </form>;
@@ -402,9 +419,9 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
     </div>
     {task.canComplete && <>
-      <TaskCompletion key={task.version + "/" + task.updatedAt} current={current} busy={busy} finish={async completedVia => {
+      <TaskCompletion key={task.version + "/" + task.updatedAt} current={current} busy={busy} finish={async (completedVia, expectedDiscussionRevision) => {
         setCompletion("attempted");
-        if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia }, "Task completed")) setCompletion("saved");
+        if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia, expectedDiscussionRevision }, "Task completed")) setCompletion("saved");
       }}>
         <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
           <ArrowRightLeft size={15} />{choosing ? "Cancel" : "Hand over"}

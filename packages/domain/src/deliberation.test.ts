@@ -206,6 +206,8 @@ const { prismaMock, state } = vi.hoisted(() => {
         return entry;
       }),
       findUnique: vi.fn(async ({ where }: any) => store.entries.find((entry) => entry.id === where.id) ?? null),
+      findFirst: vi.fn(async ({ where }: any) => store.entries.find(entry => entry.id === where.id &&
+        matchesEntryWhere(entry, where) && !entry.targetMemberId && !entry.targetCircleId && !entry.adviceRequestId) ?? null),
       findMany: vi.fn(async ({ where }: any) => store.entries.filter((entry) => matchesEntryWhere(entry, where)).map(includeEntry)),
       update: vi.fn(async ({ where, data }: any) => {
         const index = store.entries.findIndex((item) => item.id === where.id);
@@ -913,6 +915,9 @@ describe("deliberation", () => {
     });
 
     expect(updated.bodyMd).toBe("Owner updated action context.");
+    await resolveDeliberationEntry(adminActor, { workspaceId, entryId: entry.id, resolvedNote: "Reviewed" });
+    expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(prismaMock.$executeRaw).toHaveBeenCalledWith(expect.anything(), `Action:${actionId}`);
   });
 
   it("prevents unrelated members from editing unresolved entries", async () => {

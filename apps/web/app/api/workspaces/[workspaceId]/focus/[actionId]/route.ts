@@ -62,7 +62,8 @@ const changes = z.union([
   z.strictObject({ ...revision, appendNote: z.string().trim().min(1).max(2000), expectedDiscussionRevision: thread }),
   z.strictObject({ ...revision, checklistItemId: z.string().trim().min(1) }),
   z.strictObject({ ...revision, status: z.literal("IN_PROGRESS") }),
-  z.strictObject({ ...revision, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000) }),
+  z.strictObject({ ...revision, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
+    expectedDiscussionRevision: thread.optional() }),
   z.strictObject({
     ...revision,
     title: z.string().trim().min(1).optional(),
@@ -83,6 +84,12 @@ export const PATCH = withWorkspaceRoute(async (req, { actor, workspaceId, params
       await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, input.expectedDiscussionRevision);
       const bodyMd = [action.bodyMd, input.appendNote].filter(Boolean).join("\n\n");
       await updateAction(actor, { workspaceId, actionId, expectedVersion: input.expectedVersion, bodyMd, _tx: tx });
+      return;
+    }
+    if ("status" in input && input.status === "COMPLETED") {
+      const { expectedDiscussionRevision, ...completion } = input;
+      await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, expectedDiscussionRevision);
+      await updateAction(actor, { ...completion, workspaceId, actionId, _tx: tx });
       return;
     }
     const data = "status" in input ? input : {

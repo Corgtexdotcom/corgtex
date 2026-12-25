@@ -10,6 +10,7 @@ export type FocusDraft = {
   scope: string;
   intent?: Intent;
   messages?: Partial<Record<Message, string>>;
+  resultRevision?: string;
   preview?: Preview;
   basis?: string;
   prepared?: Prepared;

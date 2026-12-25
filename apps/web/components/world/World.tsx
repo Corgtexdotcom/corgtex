@@ -480,6 +480,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           return null;
         }
         if ((completionId || batchId) && response.status >= 500) throw Error();
+        // Replies do not change the directory's task revision. Re-read the
+        // selected task immediately and keep its result draft for review.
+        if (completionId && response.status === 409 && code === "SOURCE_CHANGED") {
+          setTaskRefresh(previous => previous + 1);
+          return null;
+        }
         const needsRefresh = [403, 404, 409].includes(response.status);
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
