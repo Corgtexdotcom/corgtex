@@ -61,12 +61,12 @@ it("uses only the current title and notes and returns an editable choice without
   expect(await listDeliberationEntries(owner.actor, thread)).toHaveLength(1);
 });
 
-it.each(["before", "retry", "release"])("defers to a team reply at %s without sending it to the model", async phase => {
+it.each(["initial request", "retry", "release"])("defers to a team reply at %s without sending it to the model", async phase => {
   const { workspaceId, actionId, partner, request, extract } = await fixture();
   const settle = () => postDeliberationEntry(partner.actor, {
     workspaceId, parentType: "ACTION", parentId: actionId, entryType: "REACTION", bodyMd: "Use Market Hall.",
   });
-  if (phase === "before") await settle();
+  if (phase === "initial request") await settle();
   else extract.mockImplementationOnce(async ({ authorizeAttempt, signal }) => {
     await settle();
     if (phase === "retry") {
@@ -78,8 +78,8 @@ it.each(["before", "retry", "release"])("defers to a team reply at %s without se
   const response = await request();
   expect(response.status).toBe(409);
   expect(await response.text()).not.toMatch(/Market Hall|North Pier|draft/);
-  expect(extract).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
-  if (phase !== "before") expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(task);
+  expect(extract).toHaveBeenCalledTimes(phase === "initial request" ? 0 : 1);
+  if (phase !== "initial request") expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(task);
 });
 
 it("prepares a team update from an actionable task without posting it or changing the task", async () => {
