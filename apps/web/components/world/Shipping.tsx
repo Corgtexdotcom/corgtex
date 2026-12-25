@@ -155,7 +155,7 @@ export function Shipment(props: TripProps) {
   const ref = { batchId: batch.id, version: batch.version };
 
   return <>
-    <div className={s.block}>
+    <div className={s.block} id="world-shipment" tabIndex={-1}>
       <div className={css.route}>
         {inbound ? <button type="button" className={css.endpoint} aria-label={`Open supplier ${batch.supplier}`}
           onClick={() => go("supplier", batch.supplier.trim().toLowerCase())}>{batch.supplier}</button>

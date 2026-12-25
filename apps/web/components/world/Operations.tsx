@@ -291,6 +291,8 @@ type ReceiptLinksProps = BatchProps & { link: (id: string) => string };
 function StockBalance({ batch, flow, focus, link, busy, turn }: ReceiptLinksProps & { turn: (page: number) => void }) {
   if (!batch.receipts || !batch.expectedUnits) return null;
   const { balance: stock, holds } = batch.receipts;
+  const next = stock.nextShipment;
+  const untracked = stock.shipped - stock.delivered - stock.inTransit;
   const held = stock.holds.reduce((total, row) => total + row.count, 0);
   return <section className={s.balance} aria-label="Stock from this delivery">
     <h4>Stock from {batch.supplier}</h4>
@@ -315,8 +317,25 @@ function StockBalance({ batch, flow, focus, link, busy, turn }: ReceiptLinksProp
       {stock.active.map(row => <div key={row.stage}><dt>{flow.stages[row.stage].name}</dt><dd>{count(row.units)}</dd></div>)}
       <div><dt>Shipped</dt><dd>{count(stock.shipped)}</dd></div>
       <div><dt>Lost</dt><dd>{count(stock.scrap)}</dd></div>
-      <div><dt>Still due</dt><dd>{count(stock.due)}</dd></div>
+      <div><dt>Due from supplier</dt><dd>{count(stock.due)}</dd></div>
     </dl>
+    {stock.shipped > 0 && <div className={s.shipments}>
+      <h4>Of the {count(stock.shipped)} shipped</h4>
+      <dl>
+        <div><dt>Delivered</dt><dd>{count(stock.delivered)}</dd></div>
+        <div><dt>On the way</dt><dd>{count(stock.inTransit)}</dd></div>
+        {untracked > 0 && <div><dt>Without tracking</dt><dd>{count(untracked)}</dd></div>}
+      </dl>
+      {next && <a href={next.id === batch.id ? "#world-shipment" : link(next.id)}>
+        <span className={s.grow}>
+          {next.label}
+          <strong>{count(next.units)} {flow.unit} to {next.destination}</strong>
+          {next.carrier && <small>{next.carrier}</small>}
+          <small>ETA · <time dateTime={next.eta}>{when.format(new Date(next.eta))}</time></small>
+        </span>
+        <ChevronRight size={16} aria-hidden/>
+      </a>}
+    </div>}
   </section>;
 }
 
