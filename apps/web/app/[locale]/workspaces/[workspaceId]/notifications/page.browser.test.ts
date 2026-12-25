@@ -10,8 +10,8 @@ vi.mock("@corgtex/domain", () => ({
   listNotificationPage: async (_actor: unknown, _workspace: string, opts: { cursor?: string; unreadOnly: boolean }) => {
     fixture.cursors.push(opts.cursor);
     expect(opts.unreadOnly).toBe(true);
-    return opts.cursor ? { items: [{ id: "visible", title: "Visible older notification", type: "synthetic", entityType: null,
-      entityId: null, bodyMd: null, readAt: null, createdAt: new Date("2026-01-01") }], hasMore: false, nextCursor: null, complete: true }
+    return opts.cursor ? { items: [{ id: "visible", title: "Visible older notification", type: "advice.reply_posted", entityType: "Action",
+      entityId: "pickup", adviceRequestId: "gate", bodyMd: null, readAt: null, createdAt: new Date("2026-01-01") }], hasMore: false, nextCursor: null, complete: true }
       : { items: [], hasMore: true, nextCursor: "opaque-continuation", complete: false };
   },
 }));
@@ -26,11 +26,15 @@ import NotificationsPage from "./page";
 vi.stubGlobal("React", React);
 
 async function html(url: URL) {
-  const content = renderToStaticMarkup(await NotificationsPage({ params: Promise.resolve({ workspaceId: "synthetic-ws" }),
+  const content = renderToStaticMarkup(await NotificationsPage({ params: Promise.resolve({ workspaceId: "synthetic-ws", locale: "en" }),
     searchParams: Promise.resolve(Object.fromEntries(url.searchParams)) }));
   const css = (await Promise.all(["globals.css", "styles/tokens.css", "styles/components.css", "styles/animations.css", "styles/pages.css"].map(path => readFile(new URL(`../../../../${path}`, import.meta.url), "utf8")))).join("\n");
   return `<html><head><meta charset="utf-8"><style>${css}</style></head><body>${content}</body></html>`;
 }
+it("opens the exact localized request from both links on a reply", async () => {
+  const markup = await html(new URL("http://127.0.0.1/?filter=unread&cursor=older"));
+  expect(markup.split('href="/en/workspaces/synthetic-ws/actions/pickup?adviceRequestId=gate#advice-requests"')).toHaveLength(3);
+});
 it("keeps an empty hidden-history continuation reachable without claiming exact zero", async () => {
   const markup = await html(new URL("http://127.0.0.1/?filter=unread&page=999999"));
   expect(markup).toContain("No visible notifications here.");
