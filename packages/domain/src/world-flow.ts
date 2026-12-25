@@ -93,6 +93,8 @@ export type WorldBatch = WorldBatchState & {
   sourceBatchId?: string;
   latestReceiptBatchId?: string;
   receipts?: ReceiptPage;
+  // Only for a selected split delivery or portion, outside the full receipt ledger.
+  sourceHolds?: ReceiptPage["holds"] & { units: number };
   dispatchEta?: string;
   // Only on an explicitly selected batch, for this viewer's requested receipt.
   confirmedVersion?: number;

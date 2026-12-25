@@ -35,6 +35,12 @@ export function visibleBatches(data: Data) {
   return new Map(records.map(batch => [batch.id, batch]));
 }
 
+export function deliveryHolds(batch: Batch) {
+  if (!batch.receipts) return batch.sourceHolds;
+  const { balance, holds } = batch.receipts;
+  return { ...holds, units: balance.holds.reduce((sum, row) => sum + row.units, 0) };
+}
+
 // An inbound receipt names a workstation, not the eventual customer.
 export function outboundSummary(batch: Pick<Batch, "status" | "delivery">) {
   const trip = batch.delivery;

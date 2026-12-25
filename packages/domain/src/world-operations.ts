@@ -128,7 +128,8 @@ async function restoreReceiptLinks(tx: Tx, workspaceId: string, visible: Map<str
 
 // The original batch carries the remainder, then becomes the final receipt.
 // Count it once alongside its portions, regardless of page or destination.
-function deliveryLots(workspaceId: string, source: WorldBatch) {
+type DeliverySource = Pick<WorldBatch, "id" | "flowId" | "version">;
+function deliveryLots(workspaceId: string, source: DeliverySource) {
   return Prisma.sql`
     FROM (
       SELECT e.command->>'receiptBatchId' AS id, e.version
@@ -191,7 +192,7 @@ async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, 
 
 // A stage total cannot identify which pallet needs a decision. Only load
 // questions for this delivery, independently of its chronological receipt page.
-async function readHolds(tx: Tx, workspaceId: string, source: WorldBatch, requested: number, total: number) {
+async function readHolds(tx: Tx, workspaceId: string, source: DeliverySource, requested: number, total: number) {
   const limit = 3;
   const pages = Math.ceil(total / limit);
   const page = Math.max(1, Math.min(requested, pages));
@@ -207,6 +208,22 @@ async function readHolds(tx: Tx, workspaceId: string, source: WorldBatch, reques
     return { id, label, stage, units, question };
   });
   return { page, pages, items };
+}
+
+// A child can be in Dispatch while its original order is off both visible pages.
+// Follow the recorded source within the admitted flow, never the supplier or label.
+async function sourceHolds(tx: Tx, workspaceId: string, batch: WorldBatch, page = 1) {
+  const source = batch.sourceBatchId ? await tx.worldBatch.findFirst({
+    where: { id: batch.sourceBatchId, workspaceId, flowId: batch.flowId },
+    select: { id: true, flowId: true, version: true },
+  }) : batch;
+  if (!source) return;
+  const [held] = await tx.$queryRaw<{ total: bigint; units: bigint | null }[]>`
+    SELECT COUNT(*) AS total, SUM((stock.state->>'units')::int) AS units
+    ${deliveryLots(workspaceId, source)}
+    WHERE stock.state->>'status' = 'held'`;
+  if (!held.total) return;
+  return { units: Number(held.units), ...await readHolds(tx, workspaceId, source, page, Number(held.total)) };
 }
 
 // Page the source ledger in arrival order. Later deliveries append to the
@@ -351,7 +368,8 @@ export async function readWorldOperations(
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), canAct, events: history.get(id) ?? [] });
     }
     await restoreReceiptLinks(tx, workspaceId, visible);
-    const selectedBatch = batchId ? visible.get(batchId) ?? null : null;
+    const selected = batchId && visible.get(batchId);
+    const selectedBatch = selected ? { ...selected } : null;
     // A newer version could be someone else's shipment. Check the writer's
     // receipt in this snapshot without exposing request IDs or replaying a move.
     if (selectedBatch && verifyRequest) {
@@ -367,6 +385,9 @@ export async function readWorldOperations(
     }
     if (receiptPage && selectedBatch?.latestReceiptBatchId) {
       selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage, holdPage);
+    } else if (selectedBatch && selectedBatch.status !== "held" &&
+      (selectedBatch.sourceBatchId || selectedBatch.latestReceiptBatchId)) {
+      selectedBatch.sourceHolds = await sourceHolds(tx, workspaceId, selectedBatch, holdPage);
     }
     const moreBatches = rows.length > batchLimit;
     return {

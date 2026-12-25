@@ -102,6 +102,25 @@ describe("Focus delivery", () => {
     }
   });
 
+  it("distinguishes held sibling lots from units on the truck, including when the final receipt ships", async () => {
+    const lot = { id: "first", label: "First lot", units: 5, stage: 0, question: "Check the stain." };
+    const holds = { page: 1, pages: 1, items: [lot] };
+    const trip = { ...delivery, direction: "outbound", destination: "Lakeside" };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    for (const detail of [
+      { sourceBatchId: "source", sourceHolds: { ...holds, units: 5 } },
+      { receipts: { balance: { holds: [{ units: 5 }] }, holds } },
+    ]) {
+      fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: {
+        ...batch, status: "shipped", delivery: trip, ...detail,
+      } } }));
+      expect(await read()).toMatchObject({
+        direction: "outbound", shipped: 12, holds: { units: 5, items: [{ ...lot, stage: "Intake" }] },
+      });
+    }
+  });
+
   it("clears the view on reassignment, completion, mismatched identity or loss of access", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
