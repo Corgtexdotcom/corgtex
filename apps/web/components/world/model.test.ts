@@ -122,7 +122,7 @@ describe("shared world navigation", () => {
     const index = makeIndex(data);
     expect(index.find("EVIDENCE   check")).toMatchObject([{ kind: "circle", id: "c0", detail: data.circles[0].purpose }]);
     expect(index.find("publishing guide")).toMatchObject([{ kind: "role", id: "r0" }]);
-    expect(index.find("contraste verifier")).toMatchObject([{ kind: "role", id: "r0", detail: "Vérifier le contraste" }]);
+    expect(index.find("contraste verifier")).toMatchObject([{ kind: "role", id: "r0", detail: "Group 0 · Vérifier le contraste" }]);
     expect(index.find("record contraste")).toEqual([]);
     expect(index.find("exceptions evidence")).toEqual([]);
     expect(index.responsibilities.get("c0")).toMatchObject([{ name: "Review coordinator", detail: "Member 1" }]);
@@ -130,6 +130,17 @@ describe("shared world navigation", () => {
     expect(index.mine.map(t => t.id)).toEqual(["a0"]);
     data.roles = [];
     expect(makeIndex(data).find("contraste")).toEqual([]);
+  });
+
+  it("distinguishes identical responsibilities across circles without guessing a recipient", () => {
+    const data = organization();
+    for (const role of data.roles.slice(0, 2)) {
+      role.name = "Regional coordinator";
+      role.accountabilities = ["Check collection windows"];
+    }
+    const results = makeIndex(data).find("collection windows");
+    expect(results.map(row => row.detail)).toEqual(["Group 0 · Check collection windows", "Group 1 · Check collection windows"]);
+    expect(keyboardMatch(results, "collection windows")).toBeUndefined();
   });
 
   it("opens one exact name ahead of related results but leaves ambiguous matches for the reader", () => {

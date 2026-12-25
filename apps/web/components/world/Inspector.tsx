@@ -13,6 +13,8 @@ type Props = PanelProps & {
   api: string; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
   chooseColleague: (open: boolean) => void;
+  contactHolder: (role: Data["roles"][number], memberId: string) => void;
+  retryRole: () => void;
   loadingInbox: boolean;
   returnOffer?: string;
   directoryStatus: "ready" | "checking" | "failed";
@@ -27,11 +29,17 @@ function actionRevision(a: Data["actions"][number]) {
   return { actionId: a.id, expectedVersion: a.version, expectedUpdatedAt: a.updatedAt };
 }
 
-function RoleHolders({ entries, go }: { entries: Entry[]; go: PanelProps["go"] }) {
+function RoleHolders({ role, index, data, contactHolder, onReview }: Props & {
+  role: Data["roles"][number]; onReview?: () => void;
+}) {
   const [text, setText] = useState("");
+  const members = new Set(role.memberIds);
+  const entries = index.directory.filter(e => e.kind === "person" && members.has(e.id) && (!onReview || e.id !== data.viewer.id));
+  if (onReview && !entries.length) return <small>No other visible holders for {index.roleLabel(role)}.</small>;
   const query = text.trim().toLocaleLowerCase();
   const matches = entries.filter(entry => entry.name.toLocaleLowerCase().includes(query));
   return <>
+    {onReview && <small>Choose a holder of {index.roleLabel(role)} to review your draft. Your message history stays private.</small>}
     <h3>Current role holders</h3>
     {entries.length > 4 && <label>Find a role holder
       <input type="search" value={text} placeholder="Search by name"
@@ -47,7 +55,11 @@ function RoleHolders({ entries, go }: { entries: Entry[]; go: PanelProps["go"] }
     {entries.length > 4 && <small role="status">{query
       ? `Showing ${matches.length} of ${entries.length} visible role holders`
       : count(entries.length, "visible role holder")}</small>}
-    <Rows key={query} entries={matches} go={go} size={4}
+    <Rows key={query} entries={matches} size={4} go={(_, id) => {
+      if (!id) return;
+      onReview?.();
+      contactHolder(role, id);
+    }}
       empty={<small>{query ? "No role holders match your search. Try another name or clear the search." : "No visible role holders."}</small>} />
   </>;
 }
@@ -155,6 +167,15 @@ function History({ data, older, history, latest }: Props) {
 function Conversation(props: Props) {
   const { data, index, focus, send, busy, offer } = props;
   const peer = focus.id;
+  const via = focus.viaRole;
+  const role = via && data.roles.find(r => r.id === via.roleId && r.circleId === via.circleId);
+  const changed = !!via && !role?.memberIds.includes(peer);
+  const warning = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // A failed submission removes the focused Send button. Do not steal
+    // focus from somebody still editing when a background check finishes.
+    if (changed && document.activeElement === document.body) warning.current?.focus();
+  }, [changed, props.directoryStatus]);
   // A refresh must not silently move a drafted note to a revised assignment.
   function selectTask(id: string) {
     const task = data.actions.find(a => a.id === id && a.canComplete);
@@ -170,8 +191,8 @@ function Conversation(props: Props) {
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (props.loadingInbox || (selection && !action)) return;
-    const text = { recipientId: peer, body: draft.trim() };
+    if (changed || props.loadingInbox || (selection && !action)) return;
+    const text = { recipientId: peer, viaRole: via, body: draft.trim() };
     const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
       action ? "Handoff offered. You own it until accepted." : "Message sent");
     if (result) { setDraft(""); setSelection(null); }
@@ -183,9 +204,10 @@ function Conversation(props: Props) {
     {pending.map(m => <Message key={m.id} {...props} item={m} />)}
     {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
     <form onSubmit={submit}>
+      {role && !changed && <small>Private to <strong>{index.people.get(peer)}</strong> via {index.roleLabel(role)}</small>}
       {selection && <>
         <label>Offer one of your tasks
-          <select value={action?.id ?? ""} onChange={e => setSelection(selectTask(e.target.value))} required>
+          <select value={action?.id ?? ""} onChange={e => setSelection(selectTask(e.target.value))} required disabled={changed}>
             <option value="">Select a task</option>
             {index.mine.map(t => <option key={t.id} value={t.id}>{handoffLabel(t)}</option>)}
           </select>
@@ -194,16 +216,22 @@ function Conversation(props: Props) {
         {selectedTask && <p role="status"><strong>{handoffLabel(selectedTask)}</strong></p>}
         <small>You stay responsible until they accept.</small>
       </>}
-      <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000}
+      <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000} readOnly={changed}
         placeholder={selection ? "Add a handoff note…" : "Write a private message…"} required={!selection} />
-      <div className={s.row}>
+      {!changed && <div className={s.row}>
         <button className={s.primary} disabled={busy || props.loadingInbox || (selection ? !action : !draft.trim())}>
           <Send size={15} />{selection ? "Offer task" : "Send"}
         </button>
         {selection ? <button type="button" onClick={() => setSelection(null)}>Cancel</button> :
           !!index.mine.length && <button type="button" onClick={() => setSelection(selectTask(""))}><ArrowRightLeft size={15} />Hand over</button>}
-      </div>
+      </div>}
     </form>
+    {changed && <div className={s.stack} data-role-changed>
+      <p role="alert" ref={warning} tabIndex={-1} className={s.warning}>The role changed. Sending to this person is paused.</p>
+      {role ? <RoleHolders key={role.revision} role={role} {...props} onReview={() => setMore(false)} /> :
+        props.directoryStatus === "checking" ? <small role="status">Checking current holders…</small> :
+        <button disabled={busy} onClick={props.retryRole}>Check role again</button>}
+    </div>}
     {!props.loadingInbox && (regular.length > 1 || data.inbox.nextBefore || props.history) && <>
       {regular.length > 1 && <button className={s.link} onClick={() => setMore(!more)}>{more ? "Hide history" : "Conversation history"}</button>}
       {more && regular.slice(1).map(m => <Message key={m.id} {...props} item={m} />)}
@@ -579,7 +607,6 @@ export function Inspector(props: Props) {
       const role = data.roles.find(r => r.id === focus.id);
       if (!role) return <p>Role unavailable.</p>;
       const place = index.circles.find(c => c.id === role.circleId);
-      const memberIds = new Set(role.memberIds);
       const stages = roleStages(data.flows, role, place?.name ?? "this circle");
       const pagedFlows = data.hasMoreFlows || (props.flowPage ?? 1) > 1;
       return <><small className={s.eyebrow}>Role</small><h2>{role.name}</h2>
@@ -592,7 +619,7 @@ export function Inspector(props: Props) {
           <Rows entries={stages} go={go} size={4} empty={<small>No stages for this role on this page.</small>} />
           {pagedFlows && <small>Showing this page of flows. Use the flow pages to find more stages.</small>}
         </section>}
-        <RoleHolders key={role.revision} entries={index.directory.filter(e => e.kind === "person" && memberIds.has(e.id))} go={go} />
+        <RoleHolders key={role.revision} role={role} {...props} />
         {place && <Line entry={place} go={go} />}
         <RecordLink base={base} path={"/roles/" + encodeURIComponent(role.id)} name="Open role" /></>;
     }

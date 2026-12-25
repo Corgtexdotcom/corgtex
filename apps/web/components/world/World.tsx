@@ -88,7 +88,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
   const results = useMemo(() => index.find(q), [index, q]);
-  const watchedRole = focus.kind === "role" ? data.roles.find(role => role.id === focus.id) : undefined;
+  const watchedId = focus.kind === "role" ? focus.id : focus.viaRole?.roleId;
+  const watchedRole = watchedId ? data.roles.find(role => role.id === watchedId) : undefined;
   const watchedEvent = focus.kind === "person" ? snapshot.inbox.items.find(item => personId(item, snapshot) === focus.id)?.id : undefined;
   const watchHandoffs = data.inbox.items.some(item => item.kind !== "CHAT" && (
     focus.kind === "inbox" || (focus.kind === "person" && personId(item, data) === focus.id)
@@ -256,6 +257,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   useEffect(() => {
     if (denied) return;
     let last = Date.now();
+    let lastRoleCheck = 0;
     return watchVisiblePage(async (abort, foreground) => {
       if (request.current || sending.current) return;
       if (foreground && loadingInbox) {
@@ -275,9 +277,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       try {
         const query = new URLSearchParams({ signal: "1" });
         if (watchedEvent) query.set("watch", watchedEvent);
-        if (watchedRole) {
+        if (watchedRole && (foreground || Date.now() - lastRoleCheck >= 12000)) {
           query.set("circleId", watchedRole.circleId);
           query.set("roleId", watchedRole.id);
+          lastRoleCheck = Date.now();
         }
         const response = await fetch(api + "?" + query, { cache: "no-store", signal: abort });
         if (abort.aborted) return;
@@ -288,14 +291,6 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         if (signal.memberId !== me || signal.workspaceId !== initial.workspace.id ||
           signal.accessRevision !== initial.accessRevision) { setDenied(true); return; }
         if (opening) return;
-        if (watchedRole && signal.roleRevision !== undefined && signal.roleRevision !== watchedRole.revision) {
-          // Drop the superseded mandate and its search results even if the
-          // replacement directory fails. Preserve the selection for retry.
-          setData(previous => ({ ...previous, roles: previous.roles.filter(role => role.id !== watchedRole.id) }));
-          setOpening(true);
-          await refresh(pages);
-          return;
-        }
         if (watchedEvent && signal.watchExpired) {
           // The peer may no longer be in the directory. Drop the old thread,
           // including its draft and history cursor, before fetching fresh data.
@@ -303,6 +298,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           setOpening(true);
           setNotice({ text: "This conversation is no longer available." });
           await refresh(first);
+          return;
+        }
+        if (watchedRole && signal.roleRevision !== undefined && signal.roleRevision !== watchedRole.revision) {
+          // Hide the superseded role immediately. Keep a personal conversation
+          // mounted so only the sender can choose to readdress their draft.
+          setData(previous => ({ ...previous, roles: previous.roles.filter(role => role.id !== watchedRole.id) }));
+          if (focus.kind === "role") setOpening(true);
+          await refresh(pages);
           return;
         }
         const expired = Date.now() - fullRead.current > 180000;
@@ -391,9 +394,15 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     }
     const next = { kind, id, stage };
     if (kind === "home") return navigate([home]);
-    const prior = path.findIndex(f => matches(f, next));
+    // Opening a person from search or history is independent of a role selection.
+    const prior = path.findIndex(f => !f.viaRole && matches(f, next));
     const trail = ["receive", "create"].includes(focus.kind) ? path.slice(0, -1) : path;
     navigate(prior === -1 ? [...trail, next] : path.slice(0, prior + 1));
+  }
+  function contactHolder(role: Data["roles"][number], id: string) {
+    const trail = focus.viaRole ? path.slice(0, -1) : path;
+    navigate([...trail, { kind: "person", id, viaRole: { roleId: role.id, circleId: role.circleId } }]);
+    requestAnimationFrame(() => focusRecovery(panel.current?.querySelector("h2") ?? panel.current));
   }
   async function pageWork(next: Pages) {
     const target = panel.current;
@@ -470,6 +479,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       const completionId = kind === "COMPLETE" && typeof command.actionId === "string" ? command.actionId : undefined;
       if (!response.ok) {
         const code = result.error?.code;
+        if (code === "ROLE_CHANGED" && focus.viaRole) {
+          const { roleId } = focus.viaRole;
+          setData(previous => ({ ...previous, roles: previous.roles.filter(role => role.id !== roleId) }));
+          await refresh(pages);
+          return null;
+        }
         if (offerId && (code === "OFFER_STALE" || (response.status === 404 && code === "NOT_FOUND"))) {
           // A peer can leave or rejoin while the viewer still has access.
           // Forget that thread and recheck the workspace without its peer filter.
@@ -638,7 +653,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           </>}
           {base && <a href={base + "/actions"}>Open Actions</a>}
         </div> : <>
-          <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask} key={entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+          <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask}
+            key={focus.viaRole ? "contact/" + focus.viaRole.roleId : entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
+            contactHolder={contactHolder} retryRole={() => void refresh(pages)}
             receiptPage={pages.receipts?.batchId === focus.id ? pages.receipts.page : undefined}
             changeReceipts={changeReceipts}
             offer={offer} returnOffer={returnOffer} directoryStatus={directoryReady ? "ready" : reading ? "checking" : "failed"}

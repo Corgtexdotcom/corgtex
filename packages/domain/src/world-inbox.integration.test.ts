@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, returnActionToDraft, updateAction } from "./actions";
+import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
 import { commandWorldInbox, readWorldInbox } from "./world-inbox";
@@ -29,6 +30,43 @@ function reply(kind: "ACCEPT" | "DECLINE" | "WITHDRAW", offerId: string) {
 }
 
 describe("direct conversations and consensual action handoffs", () => {
+  it("rechecks the selected responsibility without forwarding private history or moving existing offers", async () => {
+    const { workspaceId, admin, owner, partner, observer, offer, current } = await fixture();
+    const role = (await readWorld(owner.actor, workspaceId)).roles.find(r => r.memberIds.includes(partner.memberId))!;
+    const viaRole = { circleId: role.circleId, roleId: role.id };
+    const send = (command: unknown) => commandWorldInbox(owner.actor, workspaceId, command);
+    const chat = { kind: "CHAT", requestId: randomUUID(), recipientId: partner.memberId, body: "Check the bay?" };
+    const first = await send({ ...chat, viaRole });
+    const pending = await send({ ...offer, viaRole });
+    const expiresAt = new Date(Date.now() + 60_000);
+    await reassignRole(admin.actor, { workspaceId, roleId: role.id,
+      fromMemberId: partner.memberId, toMemberId: observer.memberId, expiresAt });
+
+    const stale = { code: "ROLE_CHANGED", status: 409 };
+    const freshChat = { ...chat, requestId: randomUUID() };
+    await expect(send({ ...freshChat, viaRole })).rejects.toMatchObject(stale);
+    // Retry an already committed delivery after the rotation, never create a second one.
+    expect(await send({ ...chat, viaRole })).toEqual(first);
+    expect(await send({ ...offer, viaRole })).toEqual(pending);
+    expect((await readWorldInbox(observer.actor, workspaceId)).items).toEqual([]);
+    await send(freshChat);
+    await commandWorldInbox(partner.actor, workspaceId, reply("DECLINE", pending.id));
+    const retry = { ...offer, requestId: randomUUID(), viaRole };
+    await expect(send(retry)).rejects.toMatchObject(stale);
+    const revised = { ...retry, recipientId: observer.memberId };
+    await expect(send({ ...revised, viaRole: { ...viaRole, circleId: randomUUID() } })).rejects.toMatchObject(stale);
+    await send(revised);
+    expect((await readWorldInbox(observer.actor, workspaceId)).items).toMatchObject([
+      { kind: "OFFER", actionId: offer.actionId, status: "pending" },
+    ]);
+    expect((await current()).assigneeMemberId).toBe(owner.memberId);
+    vi.useFakeTimers({ toFake: ["Date"], now: expiresAt });
+    try {
+      await expect(send({ ...chat, viaRole, recipientId: observer.memberId, requestId: randomUUID() }))
+        .rejects.toMatchObject(stale);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps direct chat personal, stable under retries and isolated across workspaces", async () => {
     const [team, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
     const { workspaceId, owner, partner, admin, observer } = team;

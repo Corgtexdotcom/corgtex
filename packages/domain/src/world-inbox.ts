@@ -2,10 +2,12 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { Prisma, type Action, type WorldInboxEvent } from "@prisma/client";
 import { z } from "zod";
 import { updateAction } from "./actions";
+import { captureReadableDigestInputs } from "./digest-lineage";
 import { invariant } from "./errors";
 import { gatherModuleAccessContext } from "./module-access";
 import { getModuleByKey, resolveModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
+import { isRoleAssignmentActive } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
 import { readWorkItemListSnapshot } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
@@ -15,10 +17,11 @@ type Tx = Prisma.TransactionClient;
 const id = z.string().trim().min(1).max(191).regex(/^[^\0]+$/);
 const uuid = z.string().uuid();
 const body = z.string().trim().max(2000).regex(/^[^\0]*$/);
+const viaRole = z.strictObject({ circleId: id, roleId: id }).optional();
 const command = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("CHAT"), requestId: uuid, recipientId: id, body: body.min(1) }),
+  z.strictObject({ kind: z.literal("CHAT"), requestId: uuid, recipientId: id, viaRole, body: body.min(1) }),
   z.strictObject({
-    kind: z.literal("OFFER"), requestId: uuid, recipientId: id, body, actionId: id,
+    kind: z.literal("OFFER"), requestId: uuid, recipientId: id, viaRole, body, actionId: id,
     expectedVersion: z.number().int().positive(), expectedUpdatedAt: z.iso.datetime().transform(s => new Date(s).toISOString()),
   }),
   z.strictObject({ kind: z.enum(["ACCEPT", "DECLINE", "WITHDRAW"]), requestId: uuid, offerId: uuid }),
@@ -68,7 +71,29 @@ async function requireModules(db: Tx, workspaceId: string, member: Participant) 
 async function requireViewer(db: Tx, actor: AppActor, workspaceId: string) {
   const { memberId, userId, practiceEpoch, access } = await requireWorldAccess(db, actor, workspaceId);
   invariant(access.members !== "none" && access.actions !== "none", 403, "FORBIDDEN", "Conversations are unavailable.");
-  return { id: memberId, userId, practiceEpoch };
+  return { id: memberId, userId, practiceEpoch, canSeeRoles: access.roles !== "none" && access.circles !== "none" };
+}
+
+// A role is a precondition on a new message, never its address. Lock just this
+// assignment and its parents through insert. Existing correspondence stays personal.
+async function stillHoldsRole(tx: Tx, actor: AppActor, workspaceId: string, peer: Participant,
+  { circleId, roleId }: NonNullable<z.infer<typeof viaRole>>) {
+  const rows = await tx.$queryRaw<{ id: string; expiresAt: Date | null }[]>`
+    SELECT a.id, a."expiresAt" FROM "RoleAssignment" a
+    JOIN "Role" r ON r.id = a."roleId"
+    JOIN "Circle" c ON c.id = r."circleId"
+    WHERE c."workspaceId" = ${workspaceId} AND c.id = ${circleId} AND c."archivedAt" IS NULL
+      AND r.id = ${roleId} AND r."archivedAt" IS NULL AND a."memberId" = ${peer.id}
+    FOR SHARE OF a, r, c`;
+  if (!rows.length) return false;
+  const { records } = await captureReadableDigestInputs({
+    db: tx, actor, workspaceId, kind: "RoleAssignment", records: rows,
+    additionalInputs: () => [
+      { kind: "Circle", id: circleId }, { kind: "Role", id: roleId },
+      { kind: "Member", id: peer.id }, { kind: "User", id: peer.user.id },
+    ],
+  });
+  return records.length === 1 && isRoleAssignmentActive(records[0]);
 }
 
 function matchesRequest(row: WorldInboxEvent, data: WorldInboxCommand) {
@@ -167,6 +192,10 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
         // Keep the canonical writer's authorization, lineage, history, audit and outbox in this transaction.
         await updateAction(actor, { workspaceId, actionId, expectedVersion: actionVersion, assigneeMemberId: me.id, _tx: tx });
       }
+    }
+    if ("viaRole" in data && data.viaRole) {
+      invariant(viewer.canSeeRoles && await stillHoldsRole(tx, actor, workspaceId, peer, data.viaRole),
+        409, "ROLE_CHANGED", "The role changed. Check who holds it before sending.");
     }
     return tx.worldInboxEvent.create({
       data: {
