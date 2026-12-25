@@ -73,6 +73,7 @@ export function artifactPermissionParents(kind: LineageKind, row: Record<string,
     const sources: Record<string, LineageKind> = { PROPOSAL: "Proposal", TENSION: "Tension", MEETING: "Meeting", BRAIN_ARTICLE: "BrainArticle", ACTION: "Action" };
     const parent = sources[String(row.parentType)];
     if (parent) field(parent, "parentId");
+    field("AdviceRequest", "adviceRequestId");
   }
   if (kind === "BrainSource" && ["DOC", "FILE_UPLOAD"].includes(String(row.sourceType))) {
     const metadata = row.metadata;
@@ -113,7 +114,7 @@ const METADATA_FIELDS = new Set([
   "installationId", "externalChannelId", "communicationMessageId", "messageId", "connectionId", "externalContentSourceId",
   "variantOfArticleId", "targetKind", "targetId", "audienceType", "goalId", "actionId", "tensionId", "articleId", "threadId",
   "mapViewId", "constitutionId", "proposalId", "artifactId", "executionRequestId", "meetingId", "mode", "meetingAudioAssetId", "connectionId", "sourceRecordId", "recordingId", "transportArchiveId", "recorderAttemptId", "recorderMeetingId", "recorderBindingId", "recorderProvider",
-  "sessionId", "conversationId", "flowId", "subjectType", "subjectId", "sourceType", "sourceId", "parentType", "parentId",
+  "sessionId", "conversationId", "flowId", "subjectType", "subjectId", "sourceType", "sourceId", "parentType", "parentId", "adviceRequestId",
   "demoLeadId", "qualificationId", "accountId", "contactId", "dealId", "activityId", "targetWorkspaceId", "batchId", "documentId",
   "brainSourceId", "sourceBatchId", "reportId", "sourceCandidateId", "candidateId", "targetFactId", "factId", "appliedByUserId", "approvedByUserId", "kind", "beforeRevisionId", "afterRevisionId", "roleId", "status",
   "informationCategory", "isRestricted", "allowedRoleIds", "allowedCircleIds", "isPrivate", "visibility", "classification", "publicRevokedAt", "archivedAt", "isActive",

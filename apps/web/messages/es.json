@@ -1360,6 +1360,8 @@
   },
   "workItems": {
     "adviceCountWindow": "esta ventana",
+    "allAdviceRequests": "Ver todas las solicitudes",
+    "adviceRequestUnavailable": "Esta solicitud no está disponible.",
     "adviceWindowLimited": "Solo se muestran y cuentan las solicitudes de esta ventana. Puede haber otras solicitudes.",
     "olderAdviceRequests": "Solicitudes anteriores",
     "newestAdviceRequests": "Solicitudes más recientes",

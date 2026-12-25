@@ -1,14 +1,20 @@
+export function adviceRequestUrl(path: string, id: string) {
+  return `${path}?adviceRequestId=${encodeURIComponent(id)}#advice-requests`;
+}
+
 export function resolveWorkspaceEntityUrl(
   workspaceId: string,
   entityType: string | null,
   entityId: string | null,
+  adviceRequestId?: string,
 ): string | null {
   if (!entityType || !entityId) return null;
 
   const normalizedType = entityType.toLowerCase();
-  if (normalizedType === "proposal") return `/workspaces/${workspaceId}/proposals/${entityId}`;
-  if (normalizedType === "tension") return `/workspaces/${workspaceId}/tensions/${entityId}`;
-  if (normalizedType === "action") return `/workspaces/${workspaceId}/actions/${entityId}`;
+  if (["proposal", "tension", "action"].includes(normalizedType)) {
+    const path = `/workspaces/${workspaceId}/${normalizedType}s/${entityId}`;
+    return adviceRequestId ? adviceRequestUrl(path, adviceRequestId) : path;
+  }
   if (normalizedType === "brainarticle") return `/workspaces/${workspaceId}/brain/${entityId}`;
   if (normalizedType === "meeting") return `/workspaces/${workspaceId}/meetings/${entityId}`;
   if (normalizedType === "goal") return `/workspaces/${workspaceId}/goals?goalId=${encodeURIComponent(entityId)}`;

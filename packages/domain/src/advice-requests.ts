@@ -546,9 +546,14 @@ export async function listAdviceRequestWindow(actor: AppActor, params: {
   status?: AdviceRequestStatus;
   take?: number;
   cursor?: string;
+  requestId?: string;
 }) {
   await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
   const subjectType = params.subjectType ? normalizeSubjectType(params.subjectType) : undefined;
+  if (params.requestId !== undefined) {
+    invariant(subjectType && params.subjectId && !params.cursor && params.requestId.length > 0 && params.requestId.length <= 256,
+      400, "INVALID_INPUT", "Select one request on a specific subject.");
+  }
 
   const take = params.take ?? 50;
   invariant(Number.isSafeInteger(take) && take >= 0 && take <= 100, 400, "INVALID_INPUT", "Invalid advice request sample size.");
@@ -582,6 +587,7 @@ export async function listAdviceRequestWindow(actor: AppActor, params: {
     const rows: Row[] = await prisma.adviceRequest.findMany({
       where: {
         workspaceId: params.workspaceId,
+        ...(params.requestId ? { id: params.requestId } : {}),
         ...(params.processId ? { processId: params.processId } : {}),
         ...(params.status ? { status: params.status } : {}),
         ...(subjectType || params.subjectId ? { process: {
@@ -674,6 +680,8 @@ async function assertCanManageRequest(tx: Prisma.TransactionClient, actor: AppAc
 }) {
   invariant(actor.kind === "user", 400, "INVALID_ACTOR", "Only users can manage advice requests.");
 
+  await tx.$queryRaw`SELECT id FROM "AdviceRequest"
+    WHERE "workspaceId" = ${params.workspaceId} AND id = ${params.requestId} FOR UPDATE`;
   const request = await tx.adviceRequest.findUnique({
     where: { id: params.requestId },
     include: {

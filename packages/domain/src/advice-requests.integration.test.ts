@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { truncateAllTables } from "../../shared/src/db-test-utils";
-import { createAdviceRequest, listAdviceRequests, loadAdviceRequestCountSummaries } from "./advice-requests";
-import { isArtifactInputProofReadable, captureArtifactInputProof, recordArtifactInputLineage } from "./source-lineage";
+import { createAdviceRequest, listAdviceRequests, listAdviceRequestWindow, loadAdviceRequestCountSummaries } from "./advice-requests";
+import { listDeliberationEntries, postDeliberationEntry } from "./deliberation";
+import { isArtifactInputProofPubliclyShareable, isArtifactInputProofReadable, captureArtifactInputProof, recordArtifactInputLineage } from "./source-lineage";
 
 beforeEach(truncateAllTables);
 afterEach(() => vi.restoreAllMocks());
@@ -32,6 +33,34 @@ it("seals the final recipient epoch and accepts an identical producer retry", as
 it("withholds a private recipient request from a non-recipient list", async () => {
   const f = await fixture(); await createAdviceRequest(f.actors[0], f.params);
   expect(await listAdviceRequests(f.actors[2], { workspaceId: f.workspace.id })).toEqual([]);
+});
+
+it("keeps a completed question and answer together for the invited readers only", async () => {
+  const { actors: [owner, recipient, peer], members, params, subject, workspace } = await fixture();
+  const request = await createAdviceRequest(owner, params);
+  const selection = { workspaceId: workspace.id, subjectType: "ACTION", subjectId: subject.id, requestId: request.id };
+  const parent = { workspaceId: workspace.id, parentType: "ACTION", parentId: subject.id };
+  const comment = await postDeliberationEntry(owner, { ...parent, entryType: "REACTION", bodyMd: "Shared comment" });
+  const reply = { ...parent, entryType: "REACTION", bodyMd: "Private answer", adviceRequestId: request.id };
+  const answer = await postDeliberationEntry(recipient, reply);
+  await expect(postDeliberationEntry(recipient, reply)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+  for (const actor of [owner, recipient]) {
+    expect((await listAdviceRequestWindow(actor, selection)).items).toMatchObject([{ id: request.id, status: "COMPLETED" }]);
+    expect((await listDeliberationEntries(actor, parent)).map(row => row.id)).toEqual([comment.id, answer.id]);
+  }
+  expect((await listAdviceRequestWindow(owner, { ...selection, subjectId: randomUUID() })).items).toEqual([]);
+  expect((await listAdviceRequestWindow(peer, selection)).items).toEqual([]);
+  expect((await listDeliberationEntries(peer, parent)).map(row => row.id)).toEqual([comment.id]);
+  const proof = await captureArtifactInputProof(recipient, workspace.id, [{ kind: "DeliberationEntry", id: answer.id }]);
+  expect(await isArtifactInputProofReadable(peer, workspace.id, proof)).toBe(false);
+  expect(await isArtifactInputProofPubliclyShareable(recipient, workspace.id, proof)).toBe(false);
+  await prisma.adviceRequestRecipient.deleteMany({ where: { requestId: request.id, memberId: members[1].id } });
+  expect(await isArtifactInputProofReadable(recipient, workspace.id, proof)).toBe(false);
+  expect((await listDeliberationEntries(recipient, parent)).map(row => row.id)).toEqual([comment.id]);
+  await prisma.adviceRequestRecipient.create({ data: { requestId: request.id, memberId: members[2].id } });
+  expect((await listAdviceRequestWindow(peer, selection)).items).toEqual([]);
+  expect((await listDeliberationEntries(peer, parent)).map(row => row.id)).toEqual([comment.id]);
 });
 
 async function withDeniedTail(f: Awaited<ReturnType<typeof fixture>>) {

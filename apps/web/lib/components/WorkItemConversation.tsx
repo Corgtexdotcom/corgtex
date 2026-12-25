@@ -28,15 +28,17 @@ export function WorkItemConversationSurface({
   title,
   children,
   className = "",
+  anchorId,
 }: {
   title: string;
   children: ReactNode;
   className?: string;
+  anchorId?: string;
 }) {
   return (
     <section className={`work-conversation ${className}`.trim()}>
       <div className="work-conversation-header">
-        <h2 className="nr-section-header">{title}</h2>
+        <h2 id={anchorId} tabIndex={anchorId ? -1 : undefined} className="nr-section-header">{title}</h2>
       </div>
       <div className="work-conversation-body">
         {children}
@@ -80,7 +82,7 @@ export function WorkItemRequestList({
 
           <details className="work-request-copy">
             <summary className="work-request-action nr-hide-marker">{labels.copyableMessage}</summary>
-            <textarea readOnly rows={6} value={request.copyableMessage} />
+            <textarea aria-label={labels.copyableMessage} readOnly rows={6} value={request.copyableMessage} />
           </details>
 
           {request.linkedRepliesCount > 0 && request.replyThread && (

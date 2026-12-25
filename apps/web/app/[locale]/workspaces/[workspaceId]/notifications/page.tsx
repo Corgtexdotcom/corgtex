@@ -41,10 +41,10 @@ export default async function NotificationsPage({
   params,
   searchParams,
 }: {
-  params: Promise<{ workspaceId: string }>;
+  params: Promise<{ workspaceId: string; locale: string }>;
   searchParams: Promise<{ filter?: string; cursor?: string; page?: string }>;
 }) {
-  const { workspaceId } = await params;
+  const { workspaceId, locale } = await params;
   const { filter: filterParam, cursor } = await searchParams;
   const actor = await requirePageActor();
   const t = await getTranslations("notificationsPage");
@@ -108,7 +108,9 @@ export default async function NotificationsPage({
       ) : (
         <ul className="notifications-list">
           {notifications.map((notification) => {
-            const href = resolveWorkspaceEntityUrl(workspaceId, notification.entityType, notification.entityId);
+            const path = resolveWorkspaceEntityUrl(workspaceId, notification.entityType, notification.entityId, notification.adviceRequestId);
+            // Skip the locale redirect so the focused fragment survives a reload.
+            const href = path && notification.adviceRequestId ? `/${locale}${path}` : path;
             const isUnread = !notification.readAt;
             const absoluteCreatedAt = format.dateTime(notification.createdAt, {
               dateStyle: "medium",

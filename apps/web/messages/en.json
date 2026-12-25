@@ -1360,6 +1360,8 @@
   },
   "workItems": {
     "adviceCountWindow": "this window",
+    "allAdviceRequests": "View all requests",
+    "adviceRequestUnavailable": "This request is unavailable.",
     "adviceWindowLimited": "Only requests in this window are shown and counted. Other requests may exist.",
     "olderAdviceRequests": "Older requests",
     "newestAdviceRequests": "Newest requests",
