@@ -76,7 +76,8 @@ type PartialReceipt = Pick<WorldBatchState, "received" | "status" | "scrap" | "d
   id: string; label: string; at: string;
 };
 type DeliveryBalance = {
-  due: number; shipped: number; scrap: number;
+  due: number; shipped: number; scrap: number; delivered: number; inTransit: number;
+  nextShipment?: z.infer<typeof shipment> & { id: string; label: string; units: number };
   active: { stage: number; units: number }[];
   holds: { stage: number; units: number; count: number; batchId: string }[];
 };

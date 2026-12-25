@@ -141,15 +141,33 @@ function deliveryLots(workspaceId: string, source: WorldBatch) {
       AND stock."workspaceId" = ${workspaceId} AND stock."flowId" = ${source.flowId}`;
 }
 
+async function nextShipment(tx: Tx, workspaceId: string, source: WorldBatch) {
+  const [lot] = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue }[]>`
+    SELECT stock.id, stock.label, stock.state
+    ${deliveryLots(workspaceId, source)}
+    WHERE state->'delivery'->>'direction' = 'outbound' AND state->'delivery'->>'arrivedAt' IS NULL
+    ORDER BY (state->'delivery'->>'eta') COLLATE "C", stock.id LIMIT 1`;
+  const { units, delivery } = parseRecord(batchState.safeParse(lot?.state));
+  invariant(delivery?.direction === "outbound", 409, "INVALID_STATE", "Shipment unavailable.");
+  const { destination, carrier, eta } = delivery;
+  return { id: lot.id, label: lot.label, units, destination, carrier, eta };
+}
+
 async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow) {
+  // An untracked dispatch can still carry the inbound arrival. Only a
+  // tracked outbound trip tells us whether the customer received the goods.
   const rows = await tx.$queryRaw<{
+    delivered: boolean | null;
     stage: number; status: WorldBatch["status"]; id: string; batches: bigint; units: bigint; scrap: bigint;
   }[]>`
     SELECT (state->>'stage')::int AS stage, state->>'status' AS status,
+      CASE WHEN state->'delivery'->>'direction' = 'outbound' THEN state->'delivery'->>'arrivedAt' IS NOT NULL END AS delivered,
       MIN(stock.id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
     ${deliveryLots(workspaceId, source)}
-    GROUP BY 1, 2 ORDER BY 1`;
-  const balance: NonNullable<WorldBatch["receipts"]>["balance"] = { due: 0, shipped: 0, scrap: 0, active: [], holds: [] };
+    GROUP BY 1, 2, 3 ORDER BY 1`;
+  const balance: NonNullable<WorldBatch["receipts"]>["balance"] = {
+    due: 0, shipped: 0, scrap: 0, delivered: 0, inTransit: 0, active: [], holds: [],
+  };
   let total = 0;
   for (const row of rows) {
     const { stage, status } = row;
@@ -158,11 +176,16 @@ async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, 
     total += units + Number(row.scrap);
     balance.scrap += Number(row.scrap);
     if (status === "incoming") balance.due += units;
-    if (status === "shipped") balance.shipped += units;
+    if (status === "shipped") {
+      balance.shipped += units;
+      if (row.delivered === true) balance.delivered += units;
+      if (row.delivered === false) balance.inTransit += units;
+    }
     if (status === "active") balance.active.push({ stage, units });
     if (status === "held") balance.holds.push({ stage, units, count: Number(row.batches), batchId: row.id });
   }
   invariant(total === source.expectedUnits, 409, "INVALID_STATE", "Check the original delivery quantity.");
+  if (balance.inTransit) balance.nextShipment = await nextShipment(tx, workspaceId, source);
   return balance;
 }
 

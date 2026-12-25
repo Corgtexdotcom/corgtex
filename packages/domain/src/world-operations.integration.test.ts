@@ -299,6 +299,7 @@ describe("World production operations", () => {
     ] });
     expect(traced.selectedBatch?.receipts?.balance).toEqual({
       active: [{ stage: 0, units: 15 }, { stage: 1, units: 60 }], holds: [], due: 0, shipped: 25, scrap: 0,
+      delivered: 25, inTransit: 0,
     });
     expect((await read(owner.actor, workspaceId, [], { batchId, receiptPage: 1 })).selectedBatch).toBeNull();
   });
@@ -329,7 +330,9 @@ describe("World production operations", () => {
     const later = (await view(2)).receipts!;
     expect(earlier.more).toBe(true);
     expect(later.more).toBe(false);
-    expect(earlier.balance).toEqual({ active: [{ stage: 0, units: 80 }], holds: [], due: 10, shipped: 0, scrap: 10 });
+    expect(earlier.balance).toEqual({
+      active: [{ stage: 0, units: 80 }], holds: [], due: 10, shipped: 0, scrap: 10, delivered: 0, inTransit: 0,
+    });
     expect(later.balance).toEqual(earlier.balance);
     expect(earlier.items[0]).toMatchObject({ id: first, received: 10, scrap: 10, status: "rejected" });
     expect([...earlier.items, ...later.items].map(r => r.label)).toEqual(
@@ -382,6 +385,40 @@ describe("World production operations", () => {
       .rejects.toMatchObject({ status: 400 });
   });
 
+  it("follows customer arrivals across receipt pages without counting supplier arrivals as deliveries", async () => {
+    const { workspaceId, admin, owner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [create.stages[3]] });
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const eta = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const { batchId } = await submit({ ...receive(flowId), kind: "expect", eta: eta(1) });
+    const view = async (receiptPage = 1) => (await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId, receiptPage,
+    })).changes.selectedBatch!.receipts!;
+    for (let version = 1; version <= 7; version++) {
+      await submit({ kind: "arrive", requestId: randomUUID(), batchId, version, units: 10 });
+    }
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 8 });
+    const seventh = (await view(2)).items[0];
+    const delivery = { destination: "Hotel", carrier: "River", eta: eta(4) };
+    await submit(advance((await view()).items[0].id, 1, 10));
+    await submit({ ...advance(seventh.id, 1, 10), delivery });
+    await submit({ ...advance(batchId, 9, 30), delivery: { ...delivery, eta: eta(2) } });
+    expect((await view()).balance).toMatchObject({
+      shipped: 50, inTransit: 40, delivered: 0, nextShipment: { id: batchId, units: 30 },
+    });
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 10 });
+    const { balance } = await view();
+    expect(balance).toMatchObject({
+      shipped: 50, inTransit: 10, delivered: 30,
+      nextShipment: { id: seventh.id, label: seventh.label, units: 10, ...delivery },
+    });
+    expect((await view(2)).balance).toEqual(balance);
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId: seventh.id, version: 2 });
+    const final = (await view()).balance;
+    expect(final).toMatchObject({ shipped: 50, inTransit: 0, delivered: 40 });
+    expect(final.nextShipment).toBeUndefined();
+  });
+
   it("keeps a proposed loss on hold across pages and counts only this delivery through the final receipt", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
@@ -402,7 +439,7 @@ describe("World production operations", () => {
     await command(partner.actor, workspaceId, advance(held, 3, 7));
     expect((await stock()).balance).toEqual({
       active: [{ stage: 0, units: 60 }], holds: [{ stage: 2, units: 10, count: 1, batchId: held }],
-      due: 30, shipped: 0, scrap: 0,
+      due: 30, shipped: 0, scrap: 0, delivered: 0, inTransit: 0,
     });
     await command(partner.actor, workspaceId, {
       kind: "resolve", requestId: randomUUID(), batchId: held, version: 4, decision: "release", note: "Verified damage",
@@ -412,6 +449,7 @@ describe("World production operations", () => {
     expect(final.items[0]).toMatchObject({ stage: 3, received: 10, units: 7, scrap: 3 });
     expect(final.balance).toEqual({
       active: [{ stage: 0, units: 90 }, { stage: 3, units: 7 }], holds: [], due: 0, shipped: 0, scrap: 3,
+      delivered: 0, inTransit: 0,
     });
   });
 
