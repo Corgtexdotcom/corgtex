@@ -2,6 +2,7 @@ import type { Intent } from "./focus-copy";
 import type { FocusDetail, Suggestion } from "./focus-task";
 
 export type Message = Exclude<Intent, "edit" | "start" | "wait" | "step">;
+type Reply = "comment" | "question" | "call";
 type Prepared = { intent: "note" | "question"; original: string };
 type Preview = (Suggestion & { kind: "suggestion"; original: string })
   | { kind: "edit"; draft: string; intent: "comment" | Prepared["intent"]; reviewed: boolean };
@@ -10,6 +11,7 @@ export type FocusDraft = {
   scope: string;
   intent?: Intent;
   messages?: Partial<Record<Message, string>>;
+  replyRevisions?: Partial<Record<Reply, string>>;
   resultRevision?: string;
   preview?: Preview;
   basis?: string;
@@ -18,6 +20,14 @@ export type FocusDraft = {
   notes?: string;
   day?: string;
 };
+
+// A member may edit several alternatives before choosing one. Reviewing one
+// must never mark a different reply as current.
+export function replyNeedsReview(draft: FocusDraft, intent: Intent | undefined, revision: string) {
+  if (intent !== "comment" && intent !== "question" && intent !== "call") return false;
+  const basis = draft.replyRevisions?.[intent];
+  return !!basis && basis !== revision && !!draft.messages?.[intent]?.trim();
+}
 
 // Called only after the queue confirms the exact assignment version and timestamp.
 export function reconcileDraft(saved: FocusDraft, detail: FocusDetail, submittedDiscussion?: string): FocusDraft | undefined {
@@ -36,10 +46,14 @@ export function reconcileDraft(saved: FocusDraft, detail: FocusDetail, submitted
   const intent = preview?.intent ?? prepared?.intent ?? "question";
   const draft = preview?.draft ?? (prepared && messages[prepared.intent]) ?? "";
   const original = preview?.kind === "suggestion" ? preview.original : prepared?.original;
-  if (prepared) delete messages[prepared.intent];
+  const replyRevisions = { ...saved.replyRevisions };
+  if (prepared) {
+    delete messages[prepared.intent];
+    if (prepared.intent === "question") delete replyRevisions.question;
+  }
   const edited = !noteDenied && draft.trim() && draft.trim() !== original?.trim();
   return {
-    ...saved, messages, prepared: undefined,
+    ...saved, messages, replyRevisions, prepared: undefined,
     intent: prepared?.intent === saved.intent ? undefined : saved.intent,
     basis: edited ? detail.discussionRevision : undefined,
     preview: edited ? { kind: "edit", reviewed: false, draft, intent } : undefined,

@@ -9,6 +9,7 @@ type Answer = {
   recommended?: string;
   editLabel?: string;
   onEdit?: (text: string) => void;
+  readOnly?: boolean;
 };
 
 type Props = {
@@ -18,6 +19,7 @@ type Props = {
   otherLabel: string;
   placeholder: string;
   otherName: string;
+  otherReadOnly?: boolean;
   value: string;
   text: string;
   onSelect: (value: string) => void;
@@ -29,7 +31,7 @@ type Props = {
 // A choice changes a draft only. The parent owns confirmation, permissions
 // and the meaning of a written alternative (a reply or proposed terms).
 export function ReplyChoices({
-  label, name, options, otherLabel, placeholder, otherName, value, text,
+  label, name, options, otherLabel, placeholder, otherName, otherReadOnly, value, text,
   onSelect, onText, maxLength = 2000, disabled,
 }: Props) {
   const id = useId();
@@ -57,7 +59,7 @@ export function ReplyChoices({
             {!edit && <span>{option.label || option.editLabel}</span>}
             {option.recommended && <small>{option.recommended}</small>}
           </label>
-          {edit && <textarea className="cx-answer" name="message" rows={2}
+          {edit && <textarea className="cx-answer" name="message" rows={2} readOnly={option.readOnly}
             aria-label={option.editLabel ?? label} autoComplete="off" maxLength={maxLength}
             value={option.label} placeholder={option.editLabel} onChange={e => edit(e.target.value)}/>}
           {option.hint && <span className="cx-hint">{option.hint}</span>}
@@ -68,7 +70,7 @@ export function ReplyChoices({
       {radio("other", otherLabel)}
       <div className="cx-free">
         <label htmlFor={id + "-text"}>{otherLabel}</label>
-        <textarea className="cx-other" id={id + "-text"} rows={1} name={otherName} autoComplete="off"
+        <textarea className="cx-other" id={id + "-text"} rows={1} name={otherName} autoComplete="off" readOnly={otherReadOnly}
           aria-label={otherLabel} maxLength={maxLength} value={text} placeholder={placeholder}
           onClick={() => { if (value !== "other") onSelect("other"); }}
           onChange={e => {

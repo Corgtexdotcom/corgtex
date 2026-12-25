@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { defaultModelGateway } from "@corgtex/models";
 import { checkRateLimit, env, prisma, RATE_LIMITS, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
-import { requireFocusMember } from "./action-focus";
+import { readAssignedDiscussion, requireFocusMember } from "./action-focus";
 import { DigestReadRelease } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
 import { createVariantModelControls } from "./variant-model-attempt";
@@ -162,7 +162,7 @@ export async function suggestFocusStep(actor: AppActor, input: Request) {
 
   // No database transaction spans the model call. Validate the original
   // lineage and assignment before each attempt (including repair) and release.
-  const assertCurrent = () => release.finish(undefined, async tx => {
+  const checkAssignment = () => release.finish(undefined, async tx => {
     const latest = await requireFocusMember(actor, workspaceId, tx);
     invariant(latest.canWrite && latest.id === member.id && latest.practiceEpoch === member.practiceEpoch,
       403, "FORBIDDEN", "Membership changed.");
@@ -172,6 +172,13 @@ export async function suggestFocusStep(actor: AppActor, input: Request) {
     invariant(current, 409, "SOURCE_CHANGED", "The task changed. Refresh the queue.");
     invariant(await isFocusSuggestionAvailable(workspaceId, tx), 503, "SUGGESTION_UNAVAILABLE", unavailable);
   });
+  const assertCurrent = async () => {
+    // Team replies can settle a choice without changing the Action. Admit them
+    // in their own read, outside the sealed snapshot of the original Action.
+    const { recent } = await readAssignedDiscussion(actor, workspaceId, member, actionId);
+    invariant(!recent.length, 409, "SOURCE_CHANGED", "Review the latest discussion.");
+    await checkAssignment();
+  };
   // A clipped source can omit a constraint or a later resolution.
   const task = { title: action.title, notes: action.bodyMd ?? "" };
   invariant(task.title.length <= 500 && task.notes.length <= 4000, 503, "SUGGESTION_UNAVAILABLE", unavailable);
