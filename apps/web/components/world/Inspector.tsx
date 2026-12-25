@@ -1,5 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { TaskProposal } from "../TaskProposal";
+import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
 import { agentPanel, agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, handoffLabel, incomingHandoffs, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
@@ -433,6 +434,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     <h2>{task.title}</h2>
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
+    {base && current && <TaskInvitations base={base} task={current} />}
     {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}
     {!!current?.total && <div className={s.block}>
       <small>{current.done} of {current.total} steps complete</small>

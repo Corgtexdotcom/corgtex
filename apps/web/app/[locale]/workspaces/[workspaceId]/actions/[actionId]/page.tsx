@@ -16,6 +16,7 @@ import { DeliberationComposer } from "@/lib/components/DeliberationComposer";
 import { DeliberationThread } from "@/lib/components/DeliberationThread";
 import { WorkItemConversationSurface, WorkItemRequestList } from "@/lib/components/WorkItemConversation";
 import { WorkItemLifecycleBadge } from "@/lib/components/WorkItemControls";
+import { canActorReplyToAdviceRequest } from "@/lib/advice-request-audience";
 import { getDeliberationTargets } from "@/lib/deliberation-targets";
 import { canOpenPrivateDraft } from "@/lib/governance-open-guards";
 import { hasEligibleActionAssignee } from "../view-model";
@@ -230,6 +231,9 @@ export default async function ActionDetailPage({
   const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId);
   const inputRequestCards = inputRequests.map((request) => {
     const linkedReplies = mappedEntries.filter((entry) => entry.adviceRequestId === request.id);
+    const canReply = !isDemo && !isArchived && request.status === "ACTIVE"
+      && (action.status === "OPEN" || action.status === "IN_PROGRESS" || action.status === "COMPLETED")
+      && canActorReplyToAdviceRequest(request, { userId: actorUserId, memberId: actorMemberId, circleIds: actorCircleIds });
     return {
       id: request.id,
       audienceLabel: requestAudienceLabel(request),
@@ -255,7 +259,7 @@ export default async function ActionDetailPage({
           hiddenFields={{ workspaceId, parentId: actionId }}
         />
       ) : null,
-      replyForm: !isDemo && !isArchived && (action.status === "OPEN" || action.status === "IN_PROGRESS") && request.status === "ACTIVE" ? (
+      replyForm: canReply ? (
         <DeliberationComposer
           postAction={postActionDeliberationAction}
           hiddenFields={{ workspaceId, parentId: actionId, adviceRequestId: request.id }}

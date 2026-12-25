@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  createAction, createActionChecklistItem, createProposal, getAction, listDeliberationEntries,
+  createAction, createActionChecklistItem, createAdviceRequest, createProposal, getAction, listAdviceRequestWindow, listDeliberationEntries,
   postDeliberationEntry, readWorldTask, resolveProposal, returnProposalToDraft, setActionFocus, updateAction, updateDeliberationEntry,
 } from "@corgtex/domain";
 import { env, prisma } from "@corgtex/shared";
@@ -14,7 +14,7 @@ afterEach(() => { vi.unstubAllEnvs(); auth.mockReset(); });
 
 async function fixture() {
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
-  const [{ workspaceId, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
+  const [{ workspaceId, owner, partner, observer }] = await seedCommitmentOrganizations(["startup"]);
   const { id: actionId, version, updatedAt } = await createAction(partner.actor, {
     workspaceId, title: "Open the workshop", bodyMd: "Bring keys", isPrivate: false, assigneeMemberId: owner.memberId,
   });
@@ -26,8 +26,45 @@ async function fixture() {
     });
     return ({ GET, POST, PATCH })[method](req, { params: Promise.resolve({ workspaceId, actionId }) });
   };
-  return { workspaceId, actionId, owner, partner, request, version, expectedUpdatedAt: updatedAt.toISOString() };
+  return { workspaceId, actionId, owner, partner, observer, request, version, expectedUpdatedAt: updatedAt.toISOString() };
 }
+
+it("keeps invitations personal and lets another contributor reply after task completion", async () => {
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { workspaceId, actionId, owner, partner, observer, request, version, expectedUpdatedAt } = await fixture();
+  const subject = { workspaceId, subjectType: "ACTION", subjectId: actionId };
+  const ask = (memberId: string, messageMd: string) => createAdviceRequest(partner.actor, {
+    ...subject, audienceType: "MEMBERS", memberIds: [memberId], messageMd,
+  });
+  const parent = { workspaceId, parentType: "ACTION", parentId: actionId, entryType: "REACTION" };
+  await postDeliberationEntry(partner.actor, { ...parent, bodyMd: "Ready" });
+  const before = await (await request("GET")).json();
+  const mine = await ask(owner.memberId, "Which keys?");
+  const other = await ask(observer.memberId, "Who keeps the spare?");
+  const focus = await (await request("GET")).json();
+  const world = await readWorldTask(owner.actor, workspaceId, actionId);
+  expect(focus.invitations).toEqual({ questions: [{ id: mine.id, text: mine.messageMd }], hasMore: false });
+  expect(world.invitations).toEqual(focus.invitations);
+  expect((await readWorldTask(observer.actor, workspaceId, actionId)).invitations).toBeNull();
+  expect(JSON.stringify([world, focus])).not.toContain(other.messageMd);
+  expect(focus.discussionRevision).toBe(before.discussionRevision);
+  expect(focus.discussion).toEqual(before.discussion);
+  await postDeliberationEntry(owner.actor, { ...parent, bodyMd: "Side door", adviceRequestId: mine.id });
+  const answered = await (await request("GET")).json();
+  expect(answered.invitations).toBeNull();
+  expect(answered.discussion).toEqual(before.discussion);
+  expect((await request("PATCH", { expectedVersion: version, expectedUpdatedAt, status: "COMPLETED",
+    expectedDiscussionRevision: before.discussionRevision, completedVia: "Opened the workshop" })).status).toBe(200);
+  const task = () => getAction(owner.actor, { workspaceId, actionId });
+  const finished = await task();
+  const read = () => listAdviceRequestWindow(observer.actor, { ...subject, requestId: other.id });
+  expect((await read()).items).toMatchObject([{ id: other.id, status: "ACTIVE" }]);
+  await postDeliberationEntry(observer.actor, { ...parent, bodyMd: "The caretaker", adviceRequestId: other.id });
+  expect((await read()).items).toMatchObject([{ id: other.id, status: "COMPLETED" }]);
+  expect(await task()).toMatchObject({ status: "COMPLETED", completedVia: "Opened the workshop",
+    updatedAt: finished.updatedAt, version: finished.version });
+  await expect(ask(observer.memberId, "New request")).rejects.toMatchObject({ code: "INVALID_STATE" });
+});
 
 it("shows the same published proposal in Focus and World and withdraws the link when it returns to draft", async () => {
   vi.stubEnv("CORGTEX_WORLD", "1");
