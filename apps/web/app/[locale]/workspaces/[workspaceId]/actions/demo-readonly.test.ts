@@ -50,6 +50,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("next-intl/server", () => ({
+  getLocale: async () => "en",
   getTranslations: async (namespace: "actions" | "common" | "workItems") => createTranslator({ locale: "en", messages, namespace }),
   getFormatter: async () => ({ dateTime: () => "Jan 1" }),
 }));
