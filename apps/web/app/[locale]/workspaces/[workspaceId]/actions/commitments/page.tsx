@@ -57,7 +57,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
     );
   }
 
-  const { items, memberId, hasMore, members } = loaded;
+  const { items, memberId, hasMore, members, work: workByAction } = loaded;
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
   const counts = new Map<string, number>();
   for (const { user } of members) {
@@ -96,7 +96,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
     const target = { workspaceId, memberId, threadId: item.threadId, version: item.version };
     const owner = name(item.ownerMemberId);
     const participant = name(item.partnerMemberId);
-    const work = item.actionId ? loaded.work.get(item.actionId) : undefined;
+    const work = item.actionId ? workByAction.get(item.actionId) : undefined;
     const canReply = ready(item) && item.actorMemberId !== memberId;
     return (
       <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
