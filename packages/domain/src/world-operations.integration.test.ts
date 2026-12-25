@@ -337,6 +337,51 @@ describe("World production operations", () => {
     await expect(view(0)).rejects.toMatchObject({ status: 400 });
   });
 
+  it("pages the actual decisions across receipts, including the final lot, independently of receipt history", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const submit = (move: object) => command(owner.actor, workspaceId, { requestId: randomUUID(), ...move });
+    const order = () => submit({ ...receive(flowId), kind: "expect", eta: new Date(Date.now() + 3600000).toISOString() });
+    const { batchId } = await order();
+    const other = await order();
+    const view = async (holdPage = 1, receiptPage = 1) => (await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId, receiptPage, holdPage,
+    })).changes.selectedBatch!.receipts!;
+    for (let version = 1; version <= 7; version++) {
+      await submit({ kind: "arrive", batchId, version, units: 10 });
+    }
+    await submit({ kind: "arrive", batchId, version: 8 });
+    await submit({ kind: "arrive", batchId: other.batchId, version: 1 });
+    await submit({ kind: "hold", batchId: other.batchId, version: 2, question: "Unrelated" });
+    const [first, second] = (await view()).items;
+    const [seventh] = (await view(1, 2)).items;
+    // Deliberately apply holds out of order.
+    await submit({ kind: "hold", batchId, version: 9, question: "Quarantine final lot" });
+    await submit({ kind: "hold", batchId: second.id, version: 1, question: "Check seal" });
+    await submit({ kind: "hold", batchId: first.id, version: 1, question: "Check fasteners" });
+    await submit(advance(seventh.id, 1, 10));
+    await submit(advance(seventh.id, 2, 10));
+    await command(partner.actor, workspaceId, advance(seventh.id, 3, 7));
+    const page = await view(1, 2);
+    expect(page.items.map(item => item.id)).toEqual([seventh.id]);
+    expect(page.holds).toMatchObject({ page: 1, pages: 2, items: [
+      { id: first.id, question: "Check fasteners", units: 10 },
+      { id: second.id, question: "Check seal", units: 10 },
+      { id: seventh.id, question: expect.stringContaining("7 of 10"), stage: 2, units: 10 },
+    ] });
+    expect((await view(2)).holds).toMatchObject({ page: 2, items: [
+      { id: batchId, question: "Quarantine final lot", units: 30 },
+    ] });
+    await submit({ kind: "resolve", batchId: first.id, version: 2, decision: "reject", note: "Broken" });
+    const after = await view(2);
+    expect(after.holds.page).toBe(1);
+    expect(after.holds.items.map(item => item.id)).toEqual([second.id, seventh.id, batchId]);
+    expect(after.balance.scrap).toBe(10);
+    await expect(view(0)).rejects.toMatchObject({ status: 400 });
+    await expect(readWorldUpdate(owner.actor, workspaceId, { part: "operations", batchId, holdPage: 1 }))
+      .rejects.toMatchObject({ status: 400 });
+  });
+
   it("keeps a proposed loss on hold across pages and counts only this delivery through the final receipt", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);

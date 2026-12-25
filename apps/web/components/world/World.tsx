@@ -16,7 +16,7 @@ import s from "./world.module.css";
 type Props = { initial: Data; api: string; base?: string; focusEnabled?: boolean; actionId?: string; flowPage?: number; mapOnly?: boolean };
 type Pages = {
   flowPage: number; batchPage: number; before?: string; peerId?: string;
-  receipts?: { batchId: string; page: number };
+  receipts?: { batchId: string; page: number; holdPage?: number };
 };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
@@ -132,7 +132,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (selectedBatch.current && (!part || part === "operations")) {
         query.set("batchId", selectedBatch.current);
         if (check?.id === selectedBatch.current) query.set("verifyRequest", check.requestId);
-        if (receipts?.batchId === selectedBatch.current) query.set("receiptPage", String(receipts.page));
+        if (receipts?.batchId === selectedBatch.current) {
+          query.set("receiptPage", String(receipts.page));
+          if (receipts.holdPage) query.set("holdPage", String(receipts.holdPage));
+        }
       }
       if (part === "operations" && selectedStage.current?.stage !== undefined) {
         query.set("flowId", selectedStage.current.id);
@@ -400,8 +403,8 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       target.scrollIntoView({ block: "nearest" });
     }
   }
-  async function changeReceipts(page?: number) {
-    const receipts = page ? { batchId: focus.id, page } : undefined;
+  async function changeReceipts(page?: number, holdPage?: number) {
+    const receipts = page ? { batchId: focus.id, page, holdPage } : undefined;
     if (receipts && (!await refresh({ ...pages, receipts }, "operations") || selectedBatch.current !== focus.id)) return false;
     setPages(current => ({ ...current, receipts }));
     return true;
