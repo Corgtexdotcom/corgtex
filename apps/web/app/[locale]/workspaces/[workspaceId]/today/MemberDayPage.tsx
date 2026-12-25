@@ -1,4 +1,4 @@
-import { deliverySelection } from "@/lib/delivery-selection";
+import { focusDeliverySelection } from "@/lib/delivery-selection";
 import { notFound } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import { AppError, canOpenWorld, requireFocusMember } from "@corgtex/domain";
@@ -14,7 +14,7 @@ export type DayProps = {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{
     page?: string; work?: string; start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
-    batchId?: string | string[]; flowPage?: string | string[];
+    batchId?: string | string[]; flowPage?: string | string[]; holdPage?: string | string[];
   }>;
 };
 
@@ -33,7 +33,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,191}$/.test(id);
   if (action !== undefined && !validId(action)) notFound();
   if (pick !== undefined && (!validId(pick) || search.focus !== "1" || search.action !== undefined || search.batchId !== undefined)) notFound();
-  const shipment = view === "today" && world && search.batchId !== undefined ? deliverySelection.safeParse(search) : undefined;
+  const shipment = view === "today" && world && search.batchId !== undefined ? focusDeliverySelection.safeParse(search) : undefined;
   if (shipment && (search.focus !== "1" || !shipment.success)) notFound();
   try {
     if (action) {
@@ -48,9 +48,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR") {
       const member = await requireFocusMember(actor, workspaceId);
       if (shipment?.success) {
-        const { batchId, flowPage } = shipment.data;
-        return <DeliveryFocus key={[workspaceId, member.id, batchId, flowPage].join("/")} memberId={member.id}
-          workspaceId={workspaceId} base={base} batchId={batchId} flowPage={flowPage} />;
+        const { batchId, flowPage, holdPage } = shipment.data;
+        return <DeliveryFocus key={[workspaceId, member.id, batchId, flowPage, holdPage].join("/")} memberId={member.id}
+          workspaceId={workspaceId} base={base} batchId={batchId} flowPage={flowPage} holdPage={holdPage} />;
       }
       return <TaskFocus key={pick ? member.id + "/pick/" + pick : member.id} workspaceId={workspaceId} base={base} initialPick={pick} />;
     }

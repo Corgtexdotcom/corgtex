@@ -90,6 +90,7 @@ describe("Focus entry from Today", () => {
     });
     expect(mocks.focus).toHaveBeenCalledExactlyOnceWith(actor, "studio");
     expect((await open(query)).props.flowPage).toBe(1);
+    expect((await open({ ...query, holdPage: "2" })).props.holdPage).toBe(2);
     mocks.world.mockResolvedValue(false);
     expect((await open(query)).type).toBe(TaskFocus);
     expect(mocks.brief).not.toHaveBeenCalled();
@@ -100,6 +101,7 @@ describe("Focus entry from Today", () => {
     for (const invalid of [
       { batchId: "" }, { batchId: "lot" }, { batchId: [batchId, batchId] }, { action: "task-99" },
       { focus: "0" }, { flowPage: "0" }, { flowPage: "1.2" }, { flowPage: "100001" }, { flowPage: ["1", "2"] },
+      { holdPage: "0" }, { holdPage: "100001" }, { holdPage: ["1", "2"] },
     ]) await expect(open({ batchId, focus: "1", ...invalid })).rejects.toThrow("not found");
     expect(mocks.focus).not.toHaveBeenCalled();
     expect(mocks.brief).not.toHaveBeenCalled();

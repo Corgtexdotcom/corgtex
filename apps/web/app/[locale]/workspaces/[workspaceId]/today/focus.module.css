@@ -179,3 +179,19 @@
 .delivery dt { color: var(--muted); font-size: var(--text-sm); }
 .delivery dd { margin: 0; }
 .delivery strong { font-size: 1.25rem; }
+.holds h2 { scroll-margin-block-start: 92px; }
+.holds nav { display: flex; justify-content: space-between; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.holds nav span { font-size: var(--text-sm); color: var(--muted); }
+.root .lot, .decision {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  border-inline-start: 3px solid var(--warning);
+  color: var(--text);
+  font-weight: 400;
+}
+.root .lot { justify-content: space-between; margin-bottom: 10px; }
+.lot > span, .decision { display: grid; min-width: 0; gap: 6px; }
+.lot strong { color: var(--accent); font-size: 1rem; }
+.decision { margin-top: 20px; }
+.decision > div { margin-top: 6px; font-size: var(--text-sm); }

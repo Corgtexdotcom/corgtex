@@ -2,7 +2,10 @@ const en = {
   delivery: {
     title: "Delivery", inbound: "Incoming delivery", outbound: "Outgoing delivery",
     world: "Back to delivery in World", loading: "Checking the delivery…",
-    gone: "This delivery is no longer awaiting your confirmation.",
+    gone: "This batch no longer needs your confirmation or decision.",
+    held: "Decision needed", onHold: "On hold", fromOrder: "Source delivery", review: "Review in World",
+    proposed: "If you accept this loss", kept: "Continue", lost: "Record as lost",
+    previous: "Previous lots", next: "Next lots", page: "Page", of: "of",
     shipped: "In transit", destination: "Destination", carrier: "Carrier", dispatchEta: "ETA at dispatch",
     unavailable: "We couldn’t check this delivery.", retry: "Check again",
     remaining: "Still to receive", received: "Received so far", supplier: "Supplier",
@@ -80,7 +83,10 @@ const es: typeof en = {
   delivery: {
     title: "Entrega", inbound: "Entrega pendiente", outbound: "Envío al cliente",
     world: "Volver a la entrega en Mundo", loading: "Comprobando la entrega…",
-    gone: "Ya no tienes pendiente la confirmación de esta entrega.",
+    gone: "Este lote ya no requiere tu confirmación ni tu decisión.",
+    held: "Decisión pendiente", onHold: "En pausa", fromOrder: "Entrega de origen", review: "Revisar en Mundo",
+    proposed: "Si aceptas esta pérdida", kept: "Continuar", lost: "Registrar como pérdida",
+    previous: "Lotes anteriores", next: "Siguientes lotes", page: "Página", of: "de",
     shipped: "En tránsito", destination: "Destino", carrier: "Transportista", dispatchEta: "Llegada prevista al despachar",
     unavailable: "No pudimos comprobar esta entrega.", retry: "Volver a comprobar",
     remaining: "Por recibir", received: "Recibido hasta ahora", supplier: "Proveedor",

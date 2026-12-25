@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { loadDetails, outboundSummary, visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
-import { DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
+import { BatchFocusLink, DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
 
@@ -448,6 +448,7 @@ function BatchDetails(props: BatchProps) {
     {batch.question && <div id="world-hold" tabIndex={-1} className={s.warning}>
       <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
       <p>{batch.question}</p>
+      <BatchFocusLink {...props} />
     </div>}
     {batch.canAct && !transit && !closed && (batch.status === "held" ? <Resolve {...props} /> : <Advance {...props} />)}
     {!closed && <div className={s.divider}>

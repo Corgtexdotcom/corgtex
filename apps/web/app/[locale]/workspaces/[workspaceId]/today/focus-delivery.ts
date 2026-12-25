@@ -1,12 +1,14 @@
 import type { readWorldUpdate } from "@corgtex/domain";
 
 export type DeliverySelection = {
-  memberId: string; workspaceId: string; batchId: string; flowPage: number;
+  memberId: string; workspaceId: string; batchId: string; flowPage: number; holdPage?: number;
 };
 
 export async function loadFocusDelivery(selection: DeliverySelection, signal: AbortSignal) {
   const { workspaceId, memberId, batchId, flowPage } = selection;
-  const query = new URLSearchParams({ part: "operations", batchId, flowPage: String(flowPage) });
+  // Read the balance and the bounded hold list in the same snapshot as the order.
+  const query = new URLSearchParams({ part: "operations", batchId, flowPage: String(flowPage), receiptPage: "1" });
+  if (selection.holdPage) query.set("holdPage", String(selection.holdPage));
   const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/world?${query}`, {
     cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
   });
@@ -17,23 +19,35 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   // A visible shipment is not necessarily the viewer's work. Never substitute
   // another batch from the current page if this selection disappears.
   const batch = update.changes.selectedBatch;
-  if (!batch || batch.id !== batchId || batch.canAct !== true || !batch.delivery || batch.delivery.arrivedAt) return null;
-  const { direction, eta, destination, carrier } = batch.delivery;
+  if (!batch || batch.id !== batchId || batch.canAct !== true) return null;
   const flow = update.changes.flows?.find(f => f.id === batch.flowId);
   const stage = flow?.stages[batch.stage];
-  if (!flow || !stage || !Number.isFinite(Date.parse(eta))) return null;
+  if (!flow || !stage) return null;
   const { owners } = update;
   const roleName = owners && stage.roleId && owners.roleId === stage.roleId && owners.circleId === stage.circleId
     ? owners.roleName : undefined;
-  const route = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name,
-    roleId: stage.roleId, roleName, eta, etaPassed: Date.now() >= Date.parse(eta), carrier };
+  const work = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, roleName };
+  // A split lot has no trip. The original batch can also be held after arrival.
+  if (batch.status === "held" && batch.question) {
+    return { ...work, direction: "held", supplier: batch.supplier, units: batch.units, question: batch.question,
+      proposedUnits: batch.proposedUnits, sourceBatchId: batch.sourceBatchId } as const;
+  }
+  if (!batch.delivery || batch.delivery.arrivedAt || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
+  const { direction, eta, destination, carrier } = batch.delivery;
+  const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
     return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta } as const;
   }
   if (direction !== "inbound" || batch.status !== "incoming") return null;
   const expected = batch.expectedUnits;
+  const receipts = batch.receipts;
+  const holds = receipts && {
+    units: receipts.balance.holds.reduce((sum, row) => sum + row.units, 0),
+    page: receipts.holds.page, pages: receipts.holds.pages,
+    items: receipts.holds.items.map(lot => ({ ...lot, stage: flow.stages[lot.stage].name })),
+  };
   return {
-    ...route, direction, supplier: batch.supplier, remaining: batch.units,
+    ...route, direction, supplier: batch.supplier, remaining: batch.units, holds,
     received: expected !== undefined && expected >= batch.units ? expected - batch.units : undefined,
   } as const;
 }

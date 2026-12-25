@@ -27,10 +27,49 @@ describe("Focus delivery", () => {
       remaining: 12, received: 20, unit: "logs", eta: delivery.eta, etaPassed: false,
     });
     expect(fetch).toHaveBeenCalledWith(
-      `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2`,
+      `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2&receiptPage=1`,
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
     expect(await read()).toMatchObject({ direction: "inbound", received: undefined });
+  });
+
+  it("keeps the whole order's held total separate from the selected page of inspection questions", async () => {
+    const lot = { id: "fourth", label: "Fourth lot", units: 2, stage: 1, question: "Check the stain." };
+    const receipts = {
+      balance: { holds: [{ units: 8 }, { units: 3 }] },
+      holds: { page: 2, pages: 2, items: [lot] },
+    };
+    const flow = { ...flows[0], stages: [...flows[0].stages, { name: "Inspection" }] };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows: [flow], selectedBatch: { ...batch, receipts } },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const resultPage = await loadFocusDelivery({ ...selection, holdPage: 2 }, new AbortController().signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0]).toContain("&receiptPage=1&holdPage=2");
+    expect(resultPage).toMatchObject({
+      remaining: 12, received: 20,
+      holds: { units: 11, page: 2, pages: 2, items: [{ ...lot, stage: "Inspection" }] },
+    });
+  });
+
+  it("follows the inspector's assigned lot even without a trip, and clears it on transfer or resolution", async () => {
+    const held = { ...batch, delivery: undefined, status: "held", sourceBatchId: "source",
+      question: "Inspect the grain.", proposedUnits: 9, received: 12 };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows, selectedBatch: { ...held, ...change } },
+    }));
+    select({});
+    expect(await read()).toMatchObject({ direction: "held", units: 12, proposedUnits: 9,
+      question: held.question, sourceBatchId: "source", supplier: "Forest" });
+    select({ delivery: { ...delivery, arrivedAt: delivery.eta }, sourceBatchId: undefined, proposedUnits: null });
+    expect(await read()).toMatchObject({ direction: "held", proposedUnits: null });
+    for (const change of [{ canAct: false }, { status: "active", question: null }, { id: "other" }]) {
+      select(change);
+      expect(await read()).toBeNull();
+    }
   });
 
   it("marks the ETA as passed on refresh and names only the role for this stage", async () => {
