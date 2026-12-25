@@ -1361,6 +1361,8 @@
   "workItems": {
     "adviceCountWindow": "esta ventana",
     "allAdviceRequests": "Ver todas las solicitudes",
+    "inputForYou": "Te han pedido tu opinión",
+    "replyInNewTab": "Responde en otra pestaña. Puedes completar la tarea por separado.",
     "adviceRequestUnavailable": "Esta solicitud no está disponible.",
     "adviceWindowLimited": "Solo se muestran y cuentan las solicitudes de esta ventana. Puede haber otras solicitudes.",
     "olderAdviceRequests": "Solicitudes anteriores",

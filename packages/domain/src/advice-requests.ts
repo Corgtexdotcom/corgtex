@@ -444,9 +444,16 @@ export async function createAdviceRequest(actor: AppActor, params: ProducerLinea
       deadlineAt: params.deadlineAt,
     });
 
+    const subjectInput: LineageInput = {
+      kind: subjectType === "ACTION" ? "Action" : subjectType === "TENSION" ? "Tension" : "Proposal",
+      id: params.subjectId,
+    };
+    // The question refers to the Action as it was when asked. Keep that
+    // revision across progress and completion while checking access live.
     const receipt = await prepareProducerLineage({ tx, actor, workspaceId: params.workspaceId,
+      snapshotDependencies: subjectType === "ACTION" ? [subjectInput] : [],
       capture: params, dependencies: [
-        { kind: subjectType === "ACTION" ? "Action" : subjectType === "TENSION" ? "Tension" : "Proposal", id: params.subjectId },
+        subjectInput,
         { kind: "Member", id: requesterMember.id },
         ...(params.audienceType === "MEMBERS" ? memberIds.map((id) => ({ kind: "Member" as const, id })) : []),
         ...(params.audienceType === "CIRCLE" && params.targetCircleId ? [{ kind: "Circle" as const, id: params.targetCircleId }] : []),
@@ -538,6 +545,21 @@ export async function createAdviceRequest(actor: AppActor, params: ProducerLinea
   });
 }
 
+export async function readTaskInvitations(actor: AppActor, workspaceId: string, actionId: string) {
+  const limit = 3;
+  const { items } = await listAdviceRequestWindow(actor, {
+    workspaceId, subjectType: "ACTION", subjectId: actionId, status: "ACTIVE", invitedOnly: true, take: limit + 1,
+  });
+  if (!items.length) return null;
+  return {
+    questions: items.slice(0, limit).map(({ id, messageMd }) => {
+      const text = messageMd.replace(/\s+/g, " ").trim();
+      return { id, text: text.length > 120 ? text.slice(0, 119).trimEnd() + "…" : text };
+    }),
+    hasMore: items.length > limit,
+  };
+}
+
 export async function listAdviceRequestWindow(actor: AppActor, params: {
   workspaceId: string;
   subjectType?: string;
@@ -547,8 +569,20 @@ export async function listAdviceRequestWindow(actor: AppActor, params: {
   take?: number;
   cursor?: string;
   requestId?: string;
+  invitedOnly?: boolean;
 }) {
-  await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
+  const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
+  // Reading one's own request does not make one a respondent. Narrow the
+  // scan before paging, then prove the live audience as for the full record.
+  let audience: Prisma.AdviceRequestWhereInput | undefined;
+  if (params.invitedOnly) {
+    invariant(actor.kind === "user" && membership, 403, "FORBIDDEN", "Membership required.");
+    audience = {
+      requestedByUserId: { not: actor.user.id },
+      OR: [{ audienceType: { in: ["WORKSPACE", "CIRCLE"] } },
+        { audienceType: "MEMBERS", recipients: { some: { memberId: membership.id } } }],
+    };
+  }
   const subjectType = params.subjectType ? normalizeSubjectType(params.subjectType) : undefined;
   if (params.requestId !== undefined) {
     invariant(subjectType && params.subjectId && !params.cursor && params.requestId.length > 0 && params.requestId.length <= 256,
@@ -569,7 +603,7 @@ export async function listAdviceRequestWindow(actor: AppActor, params: {
   const roots = new Map<string, LineageRoot>();
   const heads = new Map<string, string>();
   const scope = createHash("sha256").update(JSON.stringify([actor, params.workspaceId, subjectType ?? null,
-    params.subjectId ?? null, params.processId ?? null, params.status ?? null])).digest("hex");
+    params.subjectId ?? null, params.processId ?? null, params.status ?? null, ...(audience ? ["invited"] : [])])).digest("hex");
   let after: { id: string; createdAt: Date } | undefined;
   if (params.cursor) {
     invariant(params.cursor.length <= 2048, 400, "INVALID_INPUT", "Invalid advice continuation.");
@@ -583,10 +617,11 @@ export async function listAdviceRequestWindow(actor: AppActor, params: {
   let examined = 0;
   let complete = take === 0;
   while (selected.length < take && examined < 200) {
-    const batchSize = Math.min(100, 200 - examined);
+    const batchSize = Math.min(audience ? 8 : 100, 200 - examined);
     const rows: Row[] = await prisma.adviceRequest.findMany({
       where: {
         workspaceId: params.workspaceId,
+        AND: audience,
         ...(params.requestId ? { id: params.requestId } : {}),
         ...(params.processId ? { processId: params.processId } : {}),
         ...(params.status ? { status: params.status } : {}),

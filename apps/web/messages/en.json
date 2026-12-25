@@ -1361,6 +1361,8 @@
   "workItems": {
     "adviceCountWindow": "this window",
     "allAdviceRequests": "View all requests",
+    "inputForYou": "Your input was requested",
+    "replyInNewTab": "Reply in a new tab. You can finish the task separately.",
     "adviceRequestUnavailable": "This request is unavailable.",
     "adviceWindowLimited": "Only requests in this window are shown and counted. Other requests may exist.",
     "olderAdviceRequests": "Older requests",

@@ -7,6 +7,7 @@ export type FocusDetail = {
   updatedAt: string;
   body: string | null;
   proposal?: WorldTask["proposal"];
+  invitations?: WorldTask["invitations"];
   canEdit: boolean;
   canDiscuss: boolean;
   canSuggest: boolean;

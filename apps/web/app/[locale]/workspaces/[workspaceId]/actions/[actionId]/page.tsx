@@ -255,7 +255,8 @@ export default async function ActionDetailPage({
           hiddenFields={{ workspaceId, parentId: actionId }}
         />
       ) : null,
-      replyForm: !isDemo && !isArchived && (action.status === "OPEN" || action.status === "IN_PROGRESS") && request.status === "ACTIVE" ? (
+      replyForm: !isDemo && !isArchived && request.status === "ACTIVE"
+        && (action.status === "OPEN" || action.status === "IN_PROGRESS" || action.status === "COMPLETED") ? (
         <DeliberationComposer
           postAction={postActionDeliberationAction}
           hiddenFields={{ workspaceId, parentId: actionId, adviceRequestId: request.id }}

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   AppError, completeFocusStep, focusDiscussion, getAction, isFocusSuggestionAvailable, listActionChecklistItems,
-  listDeliberationEntries, postDeliberationEntry, requireFocusDiscussion, requireFocusMember, requireFocusedActionForWrite, updateAction,
+  listDeliberationEntries, postDeliberationEntry, readTaskInvitations, requireFocusDiscussion, requireFocusMember, requireFocusedActionForWrite, updateAction,
 } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { validateBody } from "@/lib/http";
@@ -21,10 +21,11 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     || (task.status !== "OPEN" && task.status !== "IN_PROGRESS")) {
     throw new AppError(404, "NOT_FOUND", "Task unavailable.");
   }
-  const [items, entries, suggest] = await Promise.all([
+  const [items, entries, suggest, invitations] = await Promise.all([
     listActionChecklistItems(actor, { workspaceId, actionId }),
     listDeliberationEntries(actor, { workspaceId, parentType: "ACTION", parentId: actionId }),
     member.canWrite && isFocusSuggestionAvailable(workspaceId),
+    member.canWrite ? readTaskInvitations(actor, workspaceId, actionId) : null,
   ]);
   // The assignment or access to the parent could change during the child reads.
   const current = await getAction(actor, { workspaceId, actionId, includeTaskProposal: member.canReadProposals });
@@ -35,8 +36,8 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     || latest.id !== member.id || latest.practiceEpoch !== member.practiceEpoch) {
     throw new AppError(409, "SOURCE_CHANGED", "The task changed. Refresh the queue.");
   }
-  // Only general discussion belongs on a card. Keep advice requests and
-  // recipient metadata on the full record. Never fall back to email for a name.
+  // Only general discussion affects completion. Never mix private replies
+  // into this preview or fall back to email for a name.
   const { recent, revision: discussionRevision, draftScope } = focusDiscussion(latest, actionId, entries);
   const discussion = recent.map(entry => {
     const name = entry.author?.displayName?.trim();
@@ -48,6 +49,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   return NextResponse.json({
     id: current.id, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: latest.canReadProposals ? current.taskProposal ?? null : null,
+    invitations: latest.canWrite ? invitations : null,
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite, draftScope,
     canSuggest: latest.canWrite && suggest,
     checklist: { done: items.filter(item => item.completedAt).length, total: items.length,

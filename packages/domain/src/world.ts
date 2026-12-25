@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
 import { completeFocusStep, readAssignedDiscussion } from "./action-focus";
+import { readTaskInvitations } from "./advice-requests";
 import { getAction, listActionChecklistItems } from "./actions";
 import { invariant } from "./errors";
 import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
@@ -214,11 +215,13 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     return record;
   }
   const before = await active();
-  const [items, thread] = await Promise.all([
+  const assigned = before.assigneeMemberId === viewer.memberId && viewer.access.members !== "none";
+  const [items, thread, invitations] = await Promise.all([
     listActionChecklistItems(actor, { workspaceId, actionId }),
-    before.assigneeMemberId === viewer.memberId && viewer.access.members !== "none"
+    assigned
       ? readAssignedDiscussion(actor, workspaceId, { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch }, actionId)
       : null,
+    assigned ? readTaskInvitations(actor, workspaceId, actionId) : null,
   ]);
   const current = await active(viewer.canReadProposals);
   const access = await requireWorldAccess(prisma, actor, workspaceId);
@@ -230,6 +233,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     memberId: viewer.memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer),
     id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: current.taskProposal ?? null,
+    invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({
       id: entry.id, body: entry.bodyMd, mine: entry.authorUserId === viewer.userId, resolved: !!entry.resolvedAt,
