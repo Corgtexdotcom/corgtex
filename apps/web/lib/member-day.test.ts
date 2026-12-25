@@ -77,6 +77,7 @@ describe("member day paging", () => {
 
 describe("member day combined reads", () => {
   it("skips unavailable conversations and rejects handoffs that change while reading assignments", async () => {
+    mocks.brief.mockResolvedValue({ ...brief, items: [], total: 0 });
     mocks.access.mockResolvedValue({ actions: "read", members: "none" });
     expect(await read()).not.toHaveProperty("incomingHandoff");
     mocks.access.mockResolvedValue({ actions: "read", members: "read" });
