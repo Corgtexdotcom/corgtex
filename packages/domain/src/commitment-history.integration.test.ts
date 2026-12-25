@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { prisma, runWithSupportOrigin } from "@corgtex/shared";
-import { getCommitmentThread, listCommitments, submitCommitment } from "./commitments";
+import { updateAction } from "./actions";
+import { getActionCommitmentThreadId, getCommitmentThread, listCommitments, submitCommitment } from "./commitments";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 
 async function offered() {
@@ -39,6 +40,34 @@ describe("private commitment history", () => {
     expect((await getCommitmentThread(partner.actor, workspaceId, threadId)).history).toEqual(focused.history);
     expect(JSON.stringify(focused)).not.toContain(accept.requestId);
     expect(await prisma.action.count({ where: { workspaceId } })).toBe(1);
+  });
+
+  it("separates the readable result from the two parties' private history after a handoff", async () => {
+    const { workspaceId, owner, partner, observer, admin, threadId, reply } = await offered();
+    const accepted = await submitCommitment(partner.actor, { ...reply, kind: "ACCEPT" });
+    const actionId = accepted.actionId!;
+    const read = () => getCommitmentThread(partner.actor, workspaceId, threadId);
+    const link = (person: typeof owner) => getActionCommitmentThreadId(person.actor, workspaceId, actionId);
+    const assigned = await updateAction(admin.actor, {
+      workspaceId, actionId, expectedVersion: 1, assigneeMemberId: observer.memberId,
+    });
+    const assignee = observer.actor.user.displayName;
+    expect((await read()).work.get(actionId)).toEqual({ status: "OPEN", assignee, hasResult: false });
+    await updateAction(observer.actor, {
+      workspaceId, actionId, expectedVersion: assigned.version, status: "COMPLETED", completedVia: "Proof N-21",
+    });
+    const detail = await read();
+    expect(detail.current).toEqual(accepted);
+    expect(detail.work.get(actionId)).toEqual({ status: "COMPLETED", assignee, hasResult: true });
+    expect((await listCommitments(owner.actor, workspaceId)).work).toEqual(detail.work);
+    expect(await link(owner)).toBe(threadId);
+    expect(await link(partner)).toBe(threadId);
+    expect(await link(observer)).toBeNull();
+    expect(await link(admin)).toBeNull();
+    await prisma.action.update({ where: { id: actionId }, data: { archivedAt: new Date() } });
+    expect((await read()).work.size).toBe(0);
+    await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
+    expect(await link(partner)).toBeNull();
   });
 
   it.each(["WITHDRAW", "DECLINE"] as const)("allows %s while the other member is absent and keeps the offer closed on return", async kind => {

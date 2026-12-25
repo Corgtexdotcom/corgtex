@@ -31,7 +31,7 @@ const first = {
   title: "Review draft", terms: "Friday morning", kind: "OFFER", createdAt: new Date("2026-12-01T08:00:00Z"),
 };
 const counter = { ...first, actorMemberId: "Bee", version: 2, kind: "COUNTER", terms: "Friday afternoon" };
-const focused = { memberId: "Ari", members, current: counter, history: [first, counter] };
+const focused = { memberId: "Ari", members, current: counter, history: [first, counter], work: new Map() };
 
 async function render(search: { thread?: string; page?: string } = { thread: threadId }) {
   const page = await CommitmentsPage({ params, searchParams: Promise.resolve(search) });
@@ -127,6 +127,22 @@ describe("private offer detail", () => {
     } else {
       expect(html).toContain(en.commitments.noNewWork);
       expect(html).not.toContain(en.commitments.openAction);
+    }
+  });
+
+  it.each(["en", "es"] as const)("distinguishes a handoff from the original offer and opens the exact result in %s", async locale => {
+    fixture.locale = locale;
+    const text = (locale === "en" ? en : es).commitments;
+    const current = { ...counter, kind: "ACCEPT", version: 3, actorMemberId: "Ari", actionId: "north" };
+    const work = new Map([["north", { status: "COMPLETED", assignee: "Cleo", hasResult: true }]]);
+    fixture.read.mockResolvedValue({ ...focused, work, current, history: [...focused.history, current] });
+    fixture.list.mockResolvedValue({ ...focused, work, items: [current], hasMore: false });
+    for (const html of [await render(), await render({})]) {
+      expect(html).toContain(text.workStatus.COMPLETED);
+      expect(html).toContain(text.assignedTo.replace("{name}", "Cleo"));
+      expect(html).toContain(text.viewResult);
+      expect(html).toContain(`href="/${locale}/workspaces/studio/actions/north#completion"`);
+      expect(html).not.toContain(text.checkAction);
     }
   });
 

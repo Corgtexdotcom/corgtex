@@ -57,7 +57,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
     );
   }
 
-  const { items, memberId, hasMore, members } = loaded;
+  const { items, memberId, hasMore, members, work: workByAction } = loaded;
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
   const counts = new Map<string, number>();
   for (const { user } of members) {
@@ -88,7 +88,6 @@ export default async function CommitmentsPage({ params, searchParams }: {
 
   function nextStep(item: Item) {
     if (paused(item)) return t("pausedHint");
-    if (item.kind === "ACCEPT") return t("checkAction");
     if (!open(item)) return t("noNewWork");
     return t("awaitReply", { name: name(item.ownerMemberId === memberId ? item.partnerMemberId : item.ownerMemberId) });
   }
@@ -97,6 +96,7 @@ export default async function CommitmentsPage({ params, searchParams }: {
     const target = { workspaceId, memberId, threadId: item.threadId, version: item.version };
     const owner = name(item.ownerMemberId);
     const participant = name(item.partnerMemberId);
+    const work = item.actionId ? workByAction.get(item.actionId) : undefined;
     const canReply = ready(item) && item.actorMemberId !== memberId;
     return (
       <article className="item" key={`${item.threadId}-${item.version}`} style={{ overflowWrap: "anywhere" }}
@@ -111,15 +111,23 @@ export default async function CommitmentsPage({ params, searchParams }: {
           </div>
           {focused ? <h2 className="ws-section-title">{item.title}</h2>
             : <h3 className="nr-work-item-card-title font-semibold">{item.title}</h3>}
-          <div className="nr-item-meta">{t("parties", { owner, partner: participant })}</div>
+          <div className="nr-item-meta">{t(open(item) ? "parties" : "originalParties", { owner, partner: participant })}</div>
           {focused && <strong className={styles.label}>{label(item)}</strong>}
           <p data-commitment-terms="" className="whitespace-pre-wrap">{item.terms}</p>
-          {focused && !canReply ? <p data-commitment-step="" className={styles.step}>{nextStep(item)}</p>
+          {focused && !canReply && item.kind !== "ACCEPT" ? <p data-commitment-step="" className={styles.step}>{nextStep(item)}</p>
             : paused(item) && <p className="nr-item-meta">{t("pausedHint")}</p>}
           {item.actionId && (
             <>
               <p className="nr-item-meta">{t("snapshot")}</p>
-              <a className="nr-link" href={`${actionsHref}/${encodeURIComponent(item.actionId)}`}>{t("openAction")}</a>
+              <div className={styles.work} data-commitment-step="">
+                {work ? <>
+                  <strong>{t(`workStatus.${work.status}`)}</strong>
+                  <span>{work.assignee ? t("assignedTo", { name: work.assignee }) : t("noAssignee")}</span>
+                </> : <span>{t("checkAction")}</span>}
+                <a className="nr-link" href={`${actionsHref}/${encodeURIComponent(item.actionId)}${work?.hasResult ? "#completion" : ""}`}>
+                  {work?.hasResult ? t("viewResult") : t("openAction")}
+                </a>
+              </div>
             </>
           )}
           {canReply && <CommitmentForm {...target} kind="REPLY" owner={owner} requestId={randomUUID()} />}

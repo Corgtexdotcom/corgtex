@@ -383,7 +383,16 @@
     "yourReply": "Your reply",
     "awaitReply": "Waiting for {name}. No work has been assigned.",
     "noNewWork": "This offer ended without creating an action. Existing commitments stay in place.",
-    "checkAction": "Open the action to check who is responsible and what remains to do.",
+    "checkAction": "Current action details are unavailable.",
+    "originalParties": "Original offer · {owner} / Partner · {partner}",
+    "assignedTo": "Assigned to {name}",
+    "noAssignee": "No active assignee",
+    "viewResult": "View result",
+    "workStatus": {
+      "OPEN": "Open",
+      "IN_PROGRESS": "In progress",
+      "COMPLETED": "Completed"
+    },
     "reloadOffer": "Reload this offer",
     "description": "Offers stay private between two people. Accepting creates a shared action for the person who offered.",
     "back": "View open workspace actions",
@@ -454,6 +463,7 @@
     }
   },
   "actions": {
+    "viewAgreedTerms": "View agreed terms",
     "commitments": "Commitments",
     "createdLabel": "Created {date}",
     "commitmentOrigin": "Two members agreed to this work. Later edits to the action do not change their agreement.",
