@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { watchVisiblePage } from "@/components/world/revalidate";
@@ -17,51 +17,107 @@ function Estimate({ label, value }: { label: string; value: string }) {
   })}</time></dd></div>;
 }
 
-export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage }: DeliverySelection & { base: string }) {
+type Inbound = Extract<Delivery, { direction: "inbound" }>;
+
+function HeldLots({ holds, unit, worldLink, focusLink, paged }: {
+  holds: NonNullable<Inbound["holds"]>; unit: string; worldLink: (id: string) => string; focusLink: string; paged: boolean;
+}) {
+  const locale = useLocale();
+  const t = focusCopy(locale).delivery;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    // Only move focus after navigating the list, never on a background refresh.
+    if (paged && document.activeElement === document.body) {
+      heading.current?.focus({ preventScroll: true });
+      heading.current?.scrollIntoView({ block: "start" });
+    }
+  }, [paged]);
+  return <section className={styles.holds} aria-labelledby="held-lots">
+    <h2 id="held-lots" tabIndex={-1} ref={heading}>{t.onHold} · {holds.units.toLocaleString(locale)} {unit}</h2>
+    {holds.items.map(lot => <a key={lot.id} className={styles.lot} href={worldLink(lot.id)}>
+      <span>
+        <strong dir="auto">{lot.label}</strong>
+        <span>{lot.units.toLocaleString(locale)} {unit} · {lot.stage}</span>
+        <span dir="auto">{lot.question}</span>
+      </span>
+      <ChevronRight size={18} aria-hidden />
+    </a>)}
+    {holds.pages > 1 && <nav aria-label={t.onHold}>
+      {holds.page > 1 && <a href={`${focusLink}&holdPage=${holds.page - 1}`}>{t.previous}</a>}
+      <span>{t.page} {holds.page} {t.of} {holds.pages}</span>
+      {holds.page < holds.pages && <a href={`${focusLink}&holdPage=${holds.page + 1}`}>{t.next}</a>}
+    </nav>}
+  </section>;
+}
+
+export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, holdPage }: DeliverySelection & { base: string }) {
   const locale = useLocale();
   const { delivery: t, mine } = focusCopy(locale);
   const [delivery, setDelivery] = useState<Delivery | "error">();
-  const query = new URLSearchParams({ batchId, flowPage: String(flowPage) });
+  const worldLink = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
+  const focusLink = `${base}/today?focus=1&batchId=${encodeURIComponent(batchId)}&flowPage=${flowPage}`;
+  const held = delivery && delivery !== "error" && delivery.direction === "held" ? delivery : null;
   useEffect(() => watchVisiblePage(async signal => {
     try {
-      const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage }, signal);
+      const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage, holdPage }, signal);
       if (!signal.aborted) setDelivery(current);
     } catch {
       if (!signal.aborted) setDelivery("error");
     }
-  }, 15_000, true), [workspaceId, memberId, batchId, flowPage]);
+  }, 15_000, true), [workspaceId, memberId, batchId, flowPage, holdPage]);
 
   return <div className={styles.root} data-delivery-focus>
     <header>
-      <a href={`${base}/world?${query}`}><ArrowLeft size={16} aria-hidden/>{t.world}</a>
+      {held ? held.sourceBatchId && <a href={worldLink(held.sourceBatchId)}><ArrowLeft size={16} aria-hidden/>{t.fromOrder}</a>
+        : <a href={worldLink(batchId)}><ArrowLeft size={16} aria-hidden/>{t.world}</a>}
       <a href={base + "/today?focus=1"}>{mine}<ChevronRight size={16} aria-hidden/></a>
     </header>
     <section className={styles.surface} aria-live="polite">
       {!delivery || delivery === "error" ? <>
         <h1>{t.title}</h1>
         <p>{delivery === undefined ? t.loading : delivery === null ? t.gone : t.unavailable}</p>
-        {delivery !== undefined && <a href={`${base}/today?focus=1&${query}`}>{t.retry}</a>}
+        {delivery !== undefined && <a href={holdPage ? `${focusLink}&holdPage=${holdPage}` : focusLink}>{t.retry}</a>}
       </> : <>
         <p className={styles.info}>{t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
+        {held && <div className={styles.decision}>
+          <strong>{held.units.toLocaleString(locale)} {held.unit} · {held.stage}</strong>
+          <p dir="auto">{held.question}</p>
+          {held.proposedUnits !== null && <div>
+            <strong>{t.proposed}</strong>
+            <p>{t.kept} · {held.proposedUnits.toLocaleString(locale)} {held.unit}</p>
+            <p>{t.lost} · {(held.units - held.proposedUnits).toLocaleString(locale)} {held.unit}</p>
+          </div>}
+          <a href={worldLink(batchId)}>{t.review}<ChevronRight size={16} aria-hidden /></a>
+        </div>}
         <dl className={styles.delivery}>
-          {delivery.direction === "outbound" ? <>
+          {delivery.direction === "outbound" && <>
             <div><dt>{t.shipped}</dt><dd><strong>{delivery.shipped.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
             <div><dt>{t.destination}</dt><dd>{delivery.destination}</dd></div>
-          </> : <>
+          </>}
+          {delivery.direction === "inbound" && <>
             <div><dt>{t.remaining}</dt><dd><strong>{delivery.remaining.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
             {delivery.received !== undefined &&
               <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
-            <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>
+            {delivery.holds && delivery.holds.units > 0 && <div>
+              <dt>{t.onHold}</dt>
+              <dd><a href="#held-lots">{delivery.holds.units.toLocaleString(locale)} {delivery.unit}
+                <ChevronRight size={16} aria-hidden /></a></dd>
+            </div>}
           </>}
-          {delivery.carrier && <div><dt>{t.carrier}</dt><dd dir="auto">{delivery.carrier}</dd></div>}
-          <Estimate label={delivery.etaPassed ? t.late : t.eta} value={delivery.eta} />
+          {delivery.direction !== "outbound" && <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>}
+          {delivery.direction !== "held" && <>
+            {delivery.carrier && <div><dt>{t.carrier}</dt><dd dir="auto">{delivery.carrier}</dd></div>}
+            <Estimate label={delivery.etaPassed ? t.late : t.eta} value={delivery.eta} />
+          </>}
           {delivery.direction === "outbound" && delivery.dispatchEta && delivery.dispatchEta !== delivery.eta &&
             <Estimate label={t.dispatchEta} value={delivery.dispatchEta} />}
-          <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>
+          {!held && <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>}
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
+        {delivery.direction === "inbound" && delivery.holds && delivery.holds.units > 0 &&
+          <HeldLots holds={delivery.holds} unit={delivery.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage} />}
       </>}
     </section>
   </div>;
