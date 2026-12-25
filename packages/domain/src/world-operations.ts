@@ -3,10 +3,10 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
-import { invariant } from "./errors";
+import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { requireWorldAccess } from "./world-directory";
+import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, worldBatchId, worldOperationCommand,
   type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
@@ -59,7 +59,7 @@ async function permissions(
     return readable(stage) && (viewer.admin || active.some(a => (!a.expiresAt || a.expiresAt > new Date())
       && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId)));
   }
-  return { readable, canAct };
+  return { readable, canAct, assigned: (stage: WorldStage) => active.find(a => a.roleId === stage.roleId) };
 }
 
 function parseRecord<T>(result: { success: true; data: T } | { success: false }) {
@@ -251,6 +251,95 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
   return { page, items, more: rows.length > limit, balance, holds };
 }
 
+// Both the map and personal links count only wholly readable routes. Stop
+// early when reading one map page, without loading any batch history here.
+async function* readableFlows(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>) {
+  let cursor: string | undefined;
+  let rank = 0;
+  while (true) {
+    const rows = await tx.worldFlow.findMany({
+      where: { workspaceId }, take: flowLimit + 1,
+      select: { id: true, title: true, definition: true },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+    });
+    const defs = rows.map(({ id, title, definition }) =>
+      ({ id, title, ...parseRecord(flowDefinition.safeParse(definition)) }));
+    const access = await permissions(tx, actor, workspaceId, viewer, defs.flatMap(d => d.stages), circles);
+    for (const def of defs) {
+      if (def.stages.every(access.readable)) yield { def, access, flowPage: 1 + Math.floor(rank++ / flowLimit) };
+    }
+    if (rows.length <= flowLimit) return;
+    cursor = rows.at(-1)!.id;
+  }
+}
+
+const inTransit = Prisma.sql`NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
+  AND state->'delivery'->>'arrivedAt' IS NULL`;
+const arrivalOrder = Prisma.sql`ORDER BY (state->'delivery'->>'eta') COLLATE "C", id`;
+const arrivalsPerPage = 3;
+
+// Personal responsibility comes from holding the named role, never from an
+// administrator override or an unrelated seat in the same circle.
+async function roleArrivals(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>, page: number) {
+  type Route = { flowPage: number; flow: string; unit: string; stage: string; position: number; expiresAt: string | null };
+  const inbound = new Map<string, Route>();
+  const outbound = new Map<string, Route>();
+  for await (const { def, access, flowPage } of readableFlows(tx, actor, workspaceId, { ...viewer, admin: false }, circles)) {
+    if (def.finish === "complete") continue;
+    for (const [routes, position] of [[inbound, 0], [outbound, def.stages.length - 1]] as const) {
+      const stage = def.stages[position];
+      const seat = access.assigned(stage);
+      if (seat) routes.set(def.id, { flowPage, flow: def.title, unit: def.unit, stage: stage.name, position,
+        expiresAt: seat.expiresAt?.toISOString() ?? null });
+    }
+  }
+  if (!inbound.size && !outbound.size) return null;
+  // Filter before paging. The map's first 96 trips may all belong to others.
+  const rows = await tx.$queryRaw<{ id: string; flowId: string; label: string; state: Prisma.JsonValue }[]>`
+    SELECT id, "flowId", label, state FROM "WorldBatch"
+    WHERE "workspaceId" = ${workspaceId} AND ${inTransit} AND (
+      (state->'delivery'->>'direction' = 'inbound' AND "flowId" = ANY(${[...inbound.keys()]}::text[])) OR
+      (state->'delivery'->>'direction' = 'outbound' AND "flowId" = ANY(${[...outbound.keys()]}::text[])))
+    ${arrivalOrder} LIMIT ${arrivalsPerPage + 1} OFFSET ${(page - 1) * arrivalsPerPage}`;
+  if (!rows.length && page === 1) return null;
+  const items = rows.slice(0, arrivalsPerPage).map(({ id, flowId, label, state }) => {
+    const { delivery, units, stage, supplier } = parseRecord(batchState.safeParse(state));
+    invariant(delivery && !delivery.arrivedAt, 409, "SOURCE_CHANGED", "Delivery changed.");
+    const { direction, destination, carrier, eta } = delivery;
+    const route = (direction === "inbound" ? inbound : outbound).get(flowId);
+    invariant(route && route.position === stage, 409, "SOURCE_CHANGED", "Delivery stage changed.");
+    return { id, label, direction, party: direction === "inbound" ? supplier : destination, carrier, eta, units,
+      unit: route.unit, stage: route.stage, flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
+  });
+  return { items, more: rows.length > arrivalsPerPage };
+}
+
+export async function readRoleDeliveries(actor: AppActor, workspaceId: string, memberId: string, page = 1) {
+  if (!worldEnabledForWorkspace(workspaceId)) return null;
+  invariant(Number.isSafeInteger(page) && page > 0 && page <= 100_000, 400, "INVALID_INPUT", "Invalid delivery page.");
+  try {
+    const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+    const { actions, circles, roles } = viewer.access;
+    if (viewer.memberId !== memberId || [actions, circles, roles].includes("none")) return null;
+    // Avoid building a directory in workspaces without any shipments.
+    const open = await prisma.$queryRaw<unknown[]>`
+      SELECT 1 FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId} AND ${inTransit} LIMIT 1`;
+    if (!open.length) return null;
+    const directory = await readWorldDirectory(actor, workspaceId, "circles");
+    const ids = new Set(directory.circles.map(c => c.id));
+    const trips = await prisma.$transaction(tx => roleArrivals(tx, actor, workspaceId, viewer, ids, page),
+      { isolationLevel: "RepeatableRead", timeout: 15_000 });
+    invariant(directory.viewer.id === memberId && isDeepStrictEqual(viewer, await requireWorldAccess(prisma, actor, workspaceId))
+      && !trips?.items.some(t => t.expiresAt && Date.parse(t.expiresAt) <= Date.now()),
+      409, "SOURCE_CHANGED", "Delivery access changed.");
+    return trips;
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return null;
+    throw error;
+  }
+}
+
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
@@ -267,33 +356,15 @@ export async function readWorldOperations(
     const staged = new Set(visibleCircleIds);
     const flows: WorldFlow[] = [];
     const rights = new Map<string, (stage: WorldStage) => boolean>();
-    let cursor: string | undefined;
-    let skip = (flowPage - 1) * flowLimit;
-    // Count readable definitions before slicing the page, so hidden circles
-    // never contribute to a count, an empty slot, or a more-results indicator.
-    while (flows.length <= flowLimit) {
-      const rows = await tx.worldFlow.findMany({
-        where: { workspaceId }, take: flowLimit + 1,
-        select: { id: true, title: true, definition: true },
-        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
-        ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      });
-      const defs = rows.map(({ id, title, definition }) =>
-        ({ id, title, ...parseRecord(flowDefinition.safeParse(definition)) }));
-      const access = await permissions(tx, actor, workspaceId, viewer, defs.flatMap(d => d.stages), staged);
-      for (const def of defs) {
-        if (!def.stages.every(access.readable)) continue;
-        if (skip) { skip--; continue; }
-        const totals = {
-          received: 0, inProgress: 0, shipped: 0, scrap: 0,
-          stages: def.stages.map(() => ({ active: 0, held: 0, units: 0 })),
-        };
-        flows.push({ ...def, canReceive: access.canAct(def.stages[0]), totals });
-        rights.set(def.id, access.canAct);
-        if (flows.length > flowLimit) break;
-      }
-      if (rows.length <= flowLimit) break;
-      cursor = rows.at(-1)!.id;
+    for await (const { def, access, flowPage: currentPage } of readableFlows(tx, actor, workspaceId, viewer, staged)) {
+      if (currentPage < flowPage) continue;
+      const totals = {
+        received: 0, inProgress: 0, shipped: 0, scrap: 0,
+        stages: def.stages.map(() => ({ active: 0, held: 0, units: 0 })),
+      };
+      flows.push({ ...def, canReceive: access.canAct(def.stages[0]), totals });
+      rights.set(def.id, access.canAct);
+      if (flows.length > flowLimit) break;
     }
     const moreFlows = flows.length > flowLimit;
     if (moreFlows) flows.pop();
@@ -312,9 +383,8 @@ export async function readWorldOperations(
       SELECT id, "flowId", label, version, state
       FROM "WorldBatch"
       WHERE "workspaceId" = ${workspaceId} AND "flowId" = ANY(${[...byId.keys()]}::text[])
-        AND NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
-        AND state->'delivery'->>'arrivedAt' IS NULL
-      ORDER BY (state->'delivery'->>'eta') COLLATE "C", id
+        AND ${inTransit}
+      ${arrivalOrder}
       LIMIT ${batchLimit + 1}` : [];
     const page = rows.slice(0, batchLimit);
     const trips = transit.slice(0, batchLimit);

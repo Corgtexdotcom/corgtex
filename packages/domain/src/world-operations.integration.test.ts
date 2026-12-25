@@ -4,7 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { commandWorldOperations as command, readWorldOperations as read } from "./world-operations";
+import { commandWorldOperations as command, readRoleDeliveries, readWorldOperations as read } from "./world-operations";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -32,6 +32,42 @@ const advance = (batchId: string | null, version: number, units = 100) =>
   ({ kind: "advance", requestId: randomUUID(), batchId, version, units });
 
 describe("World production operations", () => {
+  it("pages personal arrivals by ETA across fully readable routes and follows a change of shift", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const eta = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
+    const incoming = (hours: number) => command(owner.actor, workspaceId, {
+      ...receive(flowId), kind: "expect", eta: eta(hours), carrier: "Local Freight",
+    });
+    const last = await incoming(4);
+    const first = await incoming(1);
+    await incoming(3);
+    await incoming(2);
+    const mine = (page = 1) => readRoleDeliveries(owner.actor, workspaceId, owner.memberId, page);
+    const other = () => readRoleDeliveries(partner.actor, workspaceId, partner.memberId);
+    expect(await other()).toBeNull();
+    expect(await readRoleDeliveries(owner.actor, workspaceId, partner.memberId)).toBeNull();
+    const page = await mine();
+    expect(page?.more).toBe(true);
+    expect(page?.items).toHaveLength(3);
+    expect(page?.items[0]).toMatchObject({ id: first.batchId, direction: "inbound", party: "West Forge",
+      units: 100, unit: "kits", flowPage: 1, carrier: "Local Freight" });
+    expect(await mine(2)).toMatchObject({ more: false, items: [{ id: last.batchId }] });
+    await reassignRole(admin.actor, { workspaceId, roleId: create.stages[0].roleId!,
+      fromMemberId: owner.memberId, toMemberId: partner.memberId });
+    expect(await mine()).toBeNull();
+    expect(await other()).toEqual(page);
+    vi.stubEnv("CORGTEX_WORLD", "workspace:other");
+    expect(await other()).toBeNull();
+    vi.stubEnv("CORGTEX_WORLD", "workspace:" + workspaceId);
+    await command(partner.actor, workspaceId, { requestId: randomUUID(), kind: "arrive", batchId: first.batchId, version: 1 });
+    expect((await other())?.items.map(t => t.id)).not.toContain(first.batchId);
+    expect((await other())?.more).toBe(false);
+    // A stale proof elsewhere in the route hides even a readable receiving stage.
+    await prisma.role.update({ where: { id: create.stages[2].roleId }, data: { name: "Changed without proof" } });
+    expect(await other()).toBeNull();
+  });
+
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
     const { workspaceId, admin, owner, partner, observer, create, receivingRole } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
