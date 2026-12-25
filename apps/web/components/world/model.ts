@@ -140,7 +140,10 @@ export function forgetConversation(data: Data, peer: string): Data {
   return { ...data, inbox: { items, peerId: null, nextBefore: null } };
 }
 
-export type Focus = { kind: string; id: string; stage?: number; handoffId?: string };
+export type Focus = {
+  kind: string; id: string; stage?: number; handoffId?: string;
+  viaRole?: { roleId: string; circleId: string };
+};
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {
   base?: string;
@@ -341,8 +344,11 @@ export function makeIndex(data: Data, mapOnly = false) {
     const entry = { id: r.id, name: r.name, kind: "role", detail: summary };
     if (!responsibilities.has(r.circleId)) responsibilities.set(r.circleId, []);
     responsibilities.get(r.circleId)!.push(entry);
-    descriptions.set(entryKey(entry), [r.purpose, ...r.accountabilities]);
-    return { ...entry, detail: [circleNames.get(r.circleId), summary].filter(Boolean).join(" · ") };
+    // Keep the circle visible when a matching responsibility replaces the holder summary.
+    const circle = circleNames.get(r.circleId);
+    const withCircle = (text: string) => circle ? circle + " · " + text : text;
+    descriptions.set(entryKey(entry), [r.purpose, ...r.accountabilities].filter(Boolean).map(withCircle));
+    return { ...entry, detail: withCircle(summary) };
   });
   const search: Entry[] = [...places, ...directory, ...company.endpoints, ...company.deliveries,
     ...batches.filter(b => !traveling.has(b.id)), ...roleEntries];
