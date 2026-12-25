@@ -1,3 +1,5 @@
+import { AdviceRequestFocus } from "./AdviceRequestFocus";
+
 type Search = Record<string, string | string[] | undefined>;
 
 export function adviceRequestSelection(search: Search) {
@@ -26,6 +28,7 @@ export function AdviceRequestWindowNotice({ page, path, search, labels }: {
 }) {
   if (labels.selected && search.adviceRequestId !== undefined) {
     return <div className="nr-caption" role="status">
+      <AdviceRequestFocus />
       {!page.items.length && <p>{labels.selected.unavailable}</p>}
       <a href={adviceRequestWindowHref(path, search, null)}>{labels.selected.all}</a>
     </div>;
