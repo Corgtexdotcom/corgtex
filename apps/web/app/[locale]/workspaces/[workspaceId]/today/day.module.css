@@ -53,6 +53,19 @@
 .tabs a[aria-current="page"] { color: var(--accent); border-color: var(--accent); }
 .tabs a:last-child { margin-inline-start: auto; min-width: 34px; }
 .tabs a:hover { color: var(--text); }
+.handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: clamp(16px, 2vw, 22px);
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  font-size: var(--text-sm);
+}
+.handoff h2 { font-size: 1.125rem; margin-bottom: 4px; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(245px, 1fr); align-items: start; gap: 24px; }
 .column { display: grid; gap: 14px; min-width: 0; scroll-margin-top: 80px; }
 .column h2 { font-size: clamp(1rem, 2vw, 1.125rem); line-height: 1.35; letter-spacing: -.02em; }

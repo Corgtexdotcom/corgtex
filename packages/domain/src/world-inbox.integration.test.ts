@@ -5,7 +5,7 @@ import { createAction, returnActionToDraft, updateAction } from "./actions";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
-import { commandWorldInbox, readWorldInbox } from "./world-inbox";
+import { commandWorldInbox, hasIncomingWorldHandoff, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -186,6 +186,7 @@ describe("direct conversations and consensual action handoffs", () => {
     const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
     const dueAt = new Date("2027-01-04T00:00:00Z");
     await updateAction(owner.actor, { workspaceId, actionId: action.id, expectedVersion: action.version, dueAt });
+    expect(await hasIncomingWorldHandoff(partner.actor, workspaceId, partner.memberId)).toBe(false);
     await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
       .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
     expect(await current()).toMatchObject({ dueAt, assigneeMemberId: owner.memberId });
@@ -279,6 +280,9 @@ describe("direct conversations and consensual action handoffs", () => {
       kind: "CHAT", requestId: randomUUID(), recipientId: owner.memberId, body: "Other thread",
     });
     const page = await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId });
+    expect(await hasIncomingWorldHandoff(partner.actor, workspaceId, partner.memberId)).toBe(true);
+    expect(await hasIncomingWorldHandoff(owner.actor, workspaceId, owner.memberId)).toBe(false);
+    expect(await hasIncomingWorldHandoff(observer.actor, workspaceId, partner.memberId)).toBe(false);
     expect(page.items).toHaveLength(101);
     expect(page.items[0]).toMatchObject({ id: sent.id, status: "pending" });
     expect(page.items[1].body).toBe("5");

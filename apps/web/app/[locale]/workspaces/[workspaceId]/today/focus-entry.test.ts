@@ -9,7 +9,7 @@ import { StartWork } from "./StartWork";
 import { TaskFocus } from "./TaskFocus";
 
 const mocks = vi.hoisted(() => ({
-  actor: vi.fn(), world: vi.fn(), focus: vi.fn(), brief: vi.fn(), actions: vi.fn(),
+  actor: vi.fn(), world: vi.fn(), focus: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));
 vi.mock("next-intl/server", () => ({ getLocale: async () => "en" }));
@@ -20,7 +20,8 @@ vi.mock("@corgtex/domain", () => ({
   },
   canOpenWorld: mocks.world, requireFocusMember: mocks.focus,
   requireWorkspaceMembership: async () => ({ id: "viewer", role: "CONTRIBUTOR" }),
-  resolveWorkspaceModuleAccess: async () => ({ actions: "read" }),
+  resolveWorkspaceModuleAccess: async () => ({ actions: "read", members: "read" }),
+  hasIncomingWorldHandoff: mocks.incoming,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
 }));
 
@@ -38,6 +39,7 @@ describe("Focus entry from Today", () => {
     vi.stubEnv("CORGTEX_WORLD", "1");
     mocks.actor.mockResolvedValue(actor);
     mocks.world.mockResolvedValue(true);
+    mocks.incoming.mockResolvedValue(false);
     mocks.focus.mockResolvedValue({ id: "viewer" });
     mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true });
     mocks.actions.mockResolvedValue({ items: [], total: 0 });
@@ -127,6 +129,12 @@ describe("Focus entry from Today", () => {
   it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {
     const first = { start: "welcome" };
     expect((await open(first)).type).toBe(StartWork);
+    mocks.incoming.mockResolvedValue(true);
+    const offered = await open(first);
+    expect(offered.type).toBe(DayPanel);
+    expect(offered.props.day).toMatchObject({ incomingHandoff: true, total: 0, workTotal: 0 });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    mocks.incoming.mockResolvedValue(false);
     mocks.actions.mockResolvedValue({ items: [{ id: "A", title: "Check scope", status: "OPEN" }], total: 1 });
     expect((await open(first)).type).toBe(DayPanel);
     expect((await open({ start: "1" })).type).toBe(StartWork);

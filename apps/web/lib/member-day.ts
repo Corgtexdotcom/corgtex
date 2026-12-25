@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { AppError, getMemberBrief, listActions, requireWorkspaceMembership, resolveWorkspaceModuleAccess } from "@corgtex/domain";
+import {
+  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, requireWorkspaceMembership, resolveWorkspaceModuleAccess,
+} from "@corgtex/domain";
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
@@ -27,7 +29,9 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   const practices = process.env.CORGTEX_PRACTICES === "1";
   const commitments = process.env.CORGTEX_COMMITMENTS === "1";
   const options = { view, page: pages.page, practices, commitments: commitments && view === "today" };
-  const initial = await getMemberBrief(actor, workspaceId, options);
+  const incoming = () => view === "today" && access.members && access.members !== "none"
+    ? hasIncomingWorldHandoff(actor, workspaceId, membership.id) : false;
+  const [initial, offered] = await Promise.all([getMemberBrief(actor, workspaceId, options), incoming()]);
   if (initial.memberId !== membership.id) throw new AppError(409, "SOURCE_CHANGED", "Membership changed during the read.");
   // Read the original authorized action list with status and assignee already
   // applied. Never pass source proofs, markdown, emails or private drafts to the client.
@@ -36,13 +40,15 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     assigneeMemberId: view === "today" ? membership.id : undefined,
     skip: (pages.work - 1) * workPageSize, take: workPageSize,
   });
-  // An accepted offer disappears and creates an Action in one transaction.
+  // Accepting an offer creates or reassigns an Action in one transaction.
   // Do not straddle that change and present a gap or a duplicate obligation.
   // Resolve names only for assignees whose joins the action reader released.
   const actionOwnerIds = view === "team" ? work.items.flatMap(action =>
     action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
-  const brief = await getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options);
-  if (brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
+  const [brief, incomingHandoff] = await Promise.all([
+    getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options), incoming(),
+  ]);
+  if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || brief.hasPeer !== initial.hasPeer || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
     throw new AppError(409, "SOURCE_CHANGED", "The handoff changed during the read.");
   }
@@ -65,9 +71,10 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     ? { memberId: membership.id, admin: membership.role === "ADMIN", hasPeer: Boolean(brief.hasPeer) }
     : undefined;
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
-    workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }) };
-  // Check both independently read inventories on focus and before printing.
-  // Nothing from either is serialized in the verification response.
+    workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
+    ...(incomingHandoff && { incomingHandoff }) };
+  // Recheck all inventories on focus and before printing. The verification
+  // response carries no details from any of them.
   const revision = createHash("sha256").update(JSON.stringify([workspaceId, brief.memberId, data])).digest("hex");
   return { ...data, revision, now: brief.now };
 }

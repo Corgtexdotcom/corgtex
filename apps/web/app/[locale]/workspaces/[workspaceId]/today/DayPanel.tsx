@@ -194,7 +194,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             ) : (
               <>
                 {day.starter && day.workTotal > 0 && <a className={styles.primary} data-focus-link href={base + "/today?focus=1"}>{t("focusTasks")}</a>}
-                {day.starter && <a className={day.workTotal ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
+                {day.starter && <a className={day.workTotal || day.incomingHandoff ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
                 <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
                 {day.commitments && <a className={day.starter ? styles.secondary : styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
               </>
@@ -209,6 +209,17 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
         </nav>
+        {!team && day.incomingHandoff && (
+          <section className={styles.handoff} data-handoff-notice>
+            <div>
+              <h2>{t("handoffTitle")}</h2>
+              <p>{t("handoffNote")}</p>
+            </div>
+            <a className={styles.primary} data-review-handoffs href={base + "/world"}>
+              {t("reviewHandoffs")} <ArrowRight size={16} aria-hidden="true" />
+            </a>
+          </section>
+        )}
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
           {workFirst && <Work day={day} base={base} checked={checked} />}
@@ -217,7 +228,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             {day.rows.length ? day.rows.map(row => <Summary row={row} key={row.kind + row.id} base={base} />) : (
               <div className={styles.empty}>
                 <ClipboardList size={24} aria-hidden="true" />
-                <p>{t(day.pages.page > 1 ? "outOfRange" : !day.practices && (team || !day.commitments) ? "notEnabled" : team ? "noRecords" : "nothing")}</p>
+                <p>{t(day.pages.page > 1 ? "outOfRange" : day.incomingHandoff ? "nothingElse"
+                  : !day.practices && (team || !day.commitments) ? "notEnabled" : team ? "noRecords" : "nothing")}</p>
                 {day.practices && <a className={styles.go} href={base + "/practices"}>{t("past")} <ArrowRight size={15} aria-hidden="true" /></a>}
               </div>
             )}

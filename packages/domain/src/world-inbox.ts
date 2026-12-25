@@ -3,7 +3,7 @@ import { Prisma, type Action, type WorldInboxEvent } from "@prisma/client";
 import { z } from "zod";
 import { updateAction } from "./actions";
 import { captureReadableDigestInputs } from "./digest-lineage";
-import { invariant } from "./errors";
+import { AppError, invariant } from "./errors";
 import { gatherModuleAccessContext } from "./module-access";
 import { getModuleByKey, resolveModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
@@ -11,7 +11,7 @@ import { isRoleAssignmentActive } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
 import { readWorkItemListSnapshot } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
-import { requireWorldAccess } from "./world-directory";
+import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 
 type Tx = Prisma.TransactionClient;
 const id = z.string().trim().min(1).max(191).regex(/^[^\0]+$/);
@@ -239,20 +239,27 @@ export async function readInboxSignal(workspaceId: string, viewerId: string, wat
 
 // Keep unresolved handoffs discoverable even in a busy conversation. The history
 // cursor refers only to the regular page, so pinned offers cannot skip messages.
-async function timeline(db: Tx, workspaceId: string, viewerId: string, options: z.infer<typeof optionsSchema>, pinned: boolean) {
+async function timeline(db: Tx, workspaceId: string, viewerId: string, options: z.infer<typeof optionsSchema>,
+  mode: "history" | "pinned" | "incoming") {
   const { peerId, before } = options;
-  return db.$queryRaw<Row[]>`
+  const pinned = mode !== "history";
+  // Prioritize decisions for the viewer over offers they sent. Restore
+  // chronology within that bounded selection before merging with history.
+  const selection = Prisma.sql`
     SELECT e.*, c.kind AS closing ${currentParticipants}
     LEFT JOIN "WorldInboxEvent" c ON c."workspaceId" = e."workspaceId" AND c."offerId" = e.id
     ${pinned ? Prisma.sql`JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId"
       AND a.version = e."actionVersion" AND a."updatedAt" = e."actionUpdatedAt" AND a."assigneeMemberId" = e."senderId"
       AND a.status IN ('OPEN','IN_PROGRESS') AND NOT a."isPrivate" AND a."archivedAt" IS NULL AND a."duplicateOfActionId" IS NULL` : Prisma.empty}
-    WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${viewerId} OR e."recipientId" = ${viewerId})
+    WHERE e."workspaceId" = ${workspaceId} AND (${mode === "incoming" ? Prisma.empty : Prisma.sql`e."senderId" = ${viewerId} OR`} e."recipientId" = ${viewerId})
       ${peerId ? Prisma.sql`AND (e."senderId" = ${peerId} OR e."recipientId" = ${peerId})` : Prisma.empty}
       ${pinned ? Prisma.sql`AND e.kind = 'OFFER' AND c.id IS NULL` : Prisma.empty}
       ${before ? Prisma.sql`AND (e."createdAt", e.id) < (SELECT "createdAt", id FROM "WorldInboxEvent"
         WHERE id = ${before} AND "workspaceId" = ${workspaceId} AND ("senderId" = ${viewerId} OR "recipientId" = ${viewerId}))` : Prisma.empty}
-    ORDER BY e."createdAt" DESC, e.id DESC LIMIT ${pinned ? pageSize : pageSize + 1}`;
+    ORDER BY ${mode === "pinned" ? Prisma.sql`(e."recipientId" = ${viewerId}) DESC,` : Prisma.empty}
+      e."createdAt" DESC, e.id DESC LIMIT ${pinned ? pageSize : pageSize + 1}`;
+  return db.$queryRaw<Row[]>(mode === "pinned"
+    ? Prisma.sql`SELECT * FROM (${selection}) pins ORDER BY "createdAt" DESC, id DESC` : selection);
 }
 
 function project(row: Row, action: Action | undefined): WorldInboxItem {
@@ -274,14 +281,39 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
 export async function readWorldInbox(actor: AppActor, workspaceId: string, options: { peerId?: string; before?: string } = {}) {
   const parsed = optionsSchema.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid conversation filters.");
+  return readInbox(actor, workspaceId, parsed.data);
+}
+
+// Today needs one bit. Read only live incoming pins, never chat history or
+// outgoing requests. Apply the same task and directory proofs as World.
+export async function hasIncomingWorldHandoff(actor: AppActor, workspaceId: string, memberId: string) {
+  if (!worldEnabledForWorkspace(workspaceId)) return false;
+  try {
+    const { items } = await readInbox(actor, workspaceId, "incoming");
+    const senders = items.filter(m => m.recipientId === memberId && m.status === "pending").map(m => m.senderId);
+    if (!senders.length) return false;
+    const directory = await readWorldDirectory(actor, workspaceId, { participants: [memberId, ...new Set(senders)] });
+    const members = new Set(directory.people.map(p => p.id));
+    return directory.viewer.id === memberId && members.has(memberId) && senders.some(id => members.has(id));
+  } catch (error) {
+    // A member can use Today without access to World conversations.
+    if (error instanceof AppError && [403, 404].includes(error.status)) return false;
+    throw error;
+  }
+}
+
+async function readInbox(actor: AppActor, workspaceId: string, options: z.infer<typeof optionsSchema> | "incoming") {
   const { member, items, nextBefore } = await readWorkItemListSnapshot(actor, workspaceId, async release => {
     const db = release.db;
     const member = await requireViewer(db, actor, workspaceId);
-    invariant(parsed.data.peerId !== member.id, 400, "INVALID_INPUT", "Choose a colleague.");
-    const history = await timeline(db, workspaceId, member.id, parsed.data, false);
+    const incoming = options === "incoming";
+    invariant(incoming || options.peerId !== member.id, 400, "INVALID_INPUT", "Choose a colleague.");
+    const history = incoming ? [] : await timeline(db, workspaceId, member.id, options, "history");
     const nextBefore = history.length > pageSize ? history[pageSize - 1].id : null;
-    const pinned = nextBefore && !options.before ? await timeline(db, workspaceId, member.id, parsed.data, true) : [];
+    const pinned = incoming ? await timeline(db, workspaceId, member.id, {}, "incoming")
+      : nextBefore && !options.before ? await timeline(db, workspaceId, member.id, options, "pinned") : [];
     const rows = Array.from(new Map([...history.slice(0, pageSize), ...pinned].map(row => [row.id, row])).values());
+    if (!rows.length) return { member, items: [], nextBefore };
     const people = await participants(db, workspaceId, [...new Set(rows.flatMap(r => [r.senderId, r.recipientId]))]);
     const active = new Set(people.map(p => p.id));
     const visible = rows.filter(r => active.has(r.senderId) && active.has(r.recipientId));
