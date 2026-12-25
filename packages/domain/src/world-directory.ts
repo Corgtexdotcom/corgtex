@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor, type HumanActor } from "@corgtex/shared";
-import { requireLockedAssignedAction } from "./action-focus";
+import { requireFocusDiscussion, requireLockedAssignedAction } from "./action-focus";
 import { updateAction } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
@@ -259,6 +259,7 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
 
 export async function completeWorldAction(actor: AppActor, workspaceId: string, command: {
   actionId: string; expectedVersion: number; expectedUpdatedAt: string; completedVia?: string;
+  expectedDiscussionRevision?: string;
 }) {
   requireSession(actor, workspaceId);
   const { actionId, expectedVersion, expectedUpdatedAt } = command;
@@ -268,8 +269,9 @@ export async function completeWorldAction(actor: AppActor, workspaceId: string, 
     await acquireWorkItemAdvisoryLock(tx, "Action", actionId);
     const viewer = await requireWorldAccess(tx, actor, workspaceId);
     invariant(viewer.access.actions !== "none" && viewer.access.members !== "none", 403, "FORBIDDEN", "Work is unavailable.");
-    await requireLockedAssignedAction(tx, actor, workspaceId, { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch },
-      actionId, expectedVersion, expectedUpdatedAt);
+    const member = { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch };
+    await requireLockedAssignedAction(tx, actor, workspaceId, member, actionId, expectedVersion, expectedUpdatedAt);
+    await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, command.expectedDiscussionRevision);
     // completeAction is an MCP-only command. Direct member writes follow the
     // same writer (and lineage, event and audit trail) as the Actions and Focus views.
     await updateAction(actor, { workspaceId, actionId, expectedVersion, status: "COMPLETED",

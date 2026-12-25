@@ -83,9 +83,31 @@ it("works on one assigned action, with the same discussion, edits and completion
   expect((await request("POST", { ...reply, ...current })).status).toBe(409);
   const done = { expectedVersion: updated.version, expectedUpdatedAt: updated.updatedAt.toISOString(), status: "COMPLETED" };
   expect((await request("PATCH", done)).status).toBe(400);
-  expect((await request("PATCH", { ...done, completedVia: "Doors unlocked" })).status).toBe(200);
+  expect((await request("PATCH", { ...done, completedVia: "Doors unlocked" })).status).toBe(409);
+  expect((await request("PATCH", { ...done, expectedDiscussionRevision: started.discussionRevision, completedVia: "Doors unlocked" })).status).toBe(200);
   expect((await request("GET")).status).toBe(404);
   expect(await getAction(owner.actor, { workspaceId, actionId })).toMatchObject({ status: "COMPLETED", completedVia: "Doors unlocked" });
+});
+
+it("uses the same visible replies as World and leaves the task open until the corrected result is reviewed", async () => {
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { workspaceId, owner, partner, actionId, version, expectedUpdatedAt, request } = await fixture();
+  const finish = (expectedDiscussionRevision: string) => request("PATCH", {
+    expectedVersion: version, expectedUpdatedAt, status: "COMPLETED", completedVia: "Proof checked", expectedDiscussionRevision,
+  });
+  const before = await readWorldTask(owner.actor, workspaceId, actionId);
+  const reply = { workspaceId, parentType: "ACTION", parentId: actionId, entryType: "REACTION" };
+  for (const bodyMd of ["Ready", "Print proof", "Review needed", "Wrong blue"]) {
+    await postDeliberationEntry(partner.actor, { ...reply, bodyMd });
+  }
+  await postDeliberationEntry(partner.actor, { ...reply, bodyMd: "For the assignee only", targetMemberId: owner.memberId });
+  const task = await (await request("GET")).json();
+  const world = await readWorldTask(owner.actor, workspaceId, actionId);
+  expect(world.discussion.map(entry => entry.body)).toEqual(["Print proof", "Review needed", "Wrong blue"]);
+  expect(task.discussionRevision).toBe(world.discussionRevision);
+  expect((await finish(before.discussionRevision!)).status).toBe(409);
+  expect((await getAction(owner.actor, { workspaceId, actionId })).status).toBe("OPEN");
+  expect((await finish(task.discussionRevision)).status).toBe(200);
 });
 
 it("does not postpone a question if the thread changed before the reminder was confirmed", async () => {

@@ -4,7 +4,7 @@ import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } f
 import { updateActionChecklistItem } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
-import { captureReadableDigestInputs } from "./digest-lineage";
+import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
 import { invariant } from "./errors";
 import { gatherModuleAccessContext } from "./module-access";
 import { getModuleManifests, resolveAllModuleAccess } from "./modules";
@@ -169,11 +169,12 @@ export async function completeFocusStep(
 
 // Replies do not advance the task version. Bind a draft to the exact visible
 // conversation and member epoch, including when the thread was empty.
-type FocusMember = Awaited<ReturnType<typeof requireFocusMember>>;
+type FocusMember = Pick<Awaited<ReturnType<typeof requireFocusMember>>, "id" | "practiceEpoch">;
+const discussionSize = 3;
 export function focusDiscussion<T extends DeliberationEntry>(member: FocusMember, actionId: string, readable: T[]) {
   const recent = readable.filter(entry => !entry.adviceRequestId && !entry.targetMemberId &&
     !entry.targetCircleId && entry.bodyMd?.trim())
-    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).slice(-3);
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).slice(-discussionSize);
   const evidence = recent.map(entry => [entry.id, lineageContentFingerprint("DeliberationEntry", entry)]);
   const revision = createHash("sha256").update(JSON.stringify([member.id, member.practiceEpoch, actionId, evidence])).digest("hex");
   // The conversation can change without ending the member's assignment.
@@ -182,15 +183,39 @@ export function focusDiscussion<T extends DeliberationEntry>(member: FocusMember
   return { recent, revision, draftScope };
 }
 
-export async function requireFocusDiscussion(
-  tx: Tx, actor: AppActor, workspaceId: string, member: FocusMember, actionId: string, expected: string,
+// Call only after admitting the assigned action. Read newest first and stop
+// after three visible replies, continuing past any unreadable entries.
+export async function readAssignedDiscussion(
+  actor: AppActor, workspaceId: string, member: FocusMember, actionId: string, tx?: Tx,
 ) {
-  const entries = await tx.deliberationEntry.findMany({
-    where: { workspaceId, parentType: "ACTION", parentId: actionId, adviceRequestId: null, targetMemberId: null, targetCircleId: null },
-  });
-  const { records } = await captureReadableDigestInputs({ actor, workspaceId, db: tx, kind: "DeliberationEntry", records: entries });
-  const { revision } = focusDiscussion(member, actionId, records);
-  invariant(revision === expected, 409, "SOURCE_CHANGED", "The discussion changed. Review the latest reply.");
+  const release = tx ? null : new DigestReadRelease(actor, workspaceId);
+  const readable: DeliberationEntry[] = [];
+  let cursor: string | undefined;
+  while (readable.length < discussionSize) {
+    const entries: DeliberationEntry[] = await (tx ?? prisma).deliberationEntry.findMany({
+      where: { workspaceId, parentType: "ACTION", parentId: actionId, adviceRequestId: null, targetMemberId: null, targetCircleId: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: discussionSize,
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+    });
+    if (!entries.length) break;
+    const { records } = release ? await release.capture("DeliberationEntry", entries)
+      : await captureReadableDigestInputs({ actor, workspaceId, db: tx, kind: "DeliberationEntry", records: entries });
+    readable.push(...records.filter(entry => entry.bodyMd?.trim()));
+    if (entries.length < discussionSize) break;
+    cursor = entries[entries.length - 1].id;
+  }
+  const result = focusDiscussion(member, actionId, readable);
+  return release ? release.finish(result) : result;
+}
+
+export async function requireFocusDiscussion(
+  tx: Tx, actor: AppActor, workspaceId: string, member: FocusMember, actionId: string, expected: string | undefined,
+) {
+  const { revision, recent } = await readAssignedDiscussion(actor, workspaceId, member, actionId, tx);
+  // Older completion forms sent only the task revision. They can safely
+  // finish work only when there is no general discussion to review.
+  invariant(expected === undefined ? recent.length === 0 : revision === expected,
+    409, "SOURCE_CHANGED", "The discussion changed. Review the latest reply.");
 }
 
 export function setActionFocus(actor: AppActor, workspaceId: string, input: {

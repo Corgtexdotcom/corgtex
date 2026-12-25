@@ -22,7 +22,7 @@ type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpda
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
 
-function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
+function TaskNotes({ detail, t, reviewResult }: { detail: FocusDetail; t: FocusCopy; reviewResult: boolean }) {
   const body = detail.body?.trim();
   const last = detail.discussion.at(-1);
   return <>
@@ -31,7 +31,7 @@ function TaskNotes({ detail, t }: { detail: FocusDetail; t: FocusCopy }) {
       <details><summary>{body.slice(0, 140)}… <span>{t.more}</span></summary>
         <p className={styles.note}>{body}</p></details>}
     {detail.checklist.next && <p className={styles.next}><strong>{t.next}</strong> · {detail.checklist.next}</p>}
-    {last && <details className={styles.thread}>
+    {last && <details key={detail.discussionRevision} className={styles.thread} open={reviewResult}>
       <summary><span><strong>{last.mine ? t.you : last.author ?? t.member}</strong>{" · "}
         {last.body.length > 120 ? last.body.slice(0, 120) + "…" : last.body}</span>
         <ChevronDown aria-hidden size={16}/>
@@ -285,6 +285,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   const ready = snapshot?.order.active.length ?? 0;
   const count = snapshot?.queue.items.length ?? 0;
   const item = current?.item;
+  const draft = item && drafts[revision(item)];
   const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
@@ -341,7 +342,8 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
-        <TaskNotes detail={current.detail} t={t}/>
+        <TaskNotes detail={current.detail} t={t} reviewResult={draft?.intent === "complete" &&
+          !!draft.resultRevision && draft.resultRevision !== current.detail.discussionRevision}/>
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
         {(current.detail.canEdit || current.detail.canDiscuss) &&
           <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.canSuggest, busy].join("/")}
@@ -349,7 +351,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
             remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
               && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
               () => move("REMIND") : undefined}
-            draft={drafts[revision(item)] ?? { scope: current.detail.draftScope }} save={save} invalidate={invalidate}
+            draft={draft ?? { scope: current.detail.draftScope }} save={save} invalidate={invalidate}
             change={draft => {
               setNotice(undefined);
               setDrafts(previous => ({ ...previous, [revision(item)]: draft }));

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, createActionChecklistItem, getAction } from "./actions";
+import { postDeliberationEntry, updateDeliberationEntry } from "./deliberation";
 import { reassignRole } from "./roles";
 import { readActionFocus } from "./action-focus";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
@@ -118,6 +119,34 @@ describe("workspace world transport", () => {
     await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command }))
       .rejects.toMatchObject({ status: 404 });
     await expect(worldInboxSignal(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("checks the assignee's visible discussion on completion even with Today disabled", async () => {
+    vi.stubEnv("CORGTEX_MEMBER_HOME", "0");
+    const [{ workspaceId, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
+    const task = await createAction(owner.actor, {
+      workspaceId, title: "Inspect proof", assigneeMemberId: owner.memberId, isPrivate: false,
+    });
+    const read = () => readWorldTask(owner.actor, workspaceId, task.id);
+    const complete = (expectedDiscussionRevision?: string) => commandWorld(owner.actor, workspaceId, {
+      memberId: owner.memberId, command: { kind: "COMPLETE", actionId: task.id, completedVia: "Checked",
+        expectedVersion: task.version, expectedUpdatedAt: task.updatedAt.toISOString(), expectedDiscussionRevision },
+    });
+    const first = await read();
+    const thread = { workspaceId, parentType: "ACTION", parentId: task.id, entryType: "REACTION" };
+    await postDeliberationEntry(partner.actor, { ...thread, bodyMd: "Personal", targetMemberId: owner.memberId });
+    expect((await read()).discussionRevision).toBe(first.discussionRevision);
+    const entry = await postDeliberationEntry(partner.actor, { ...thread, bodyMd: "Check the cover" });
+    const second = await read();
+    expect(second.discussion).toEqual([{ id: entry.id, body: "Check the cover", mine: false, resolved: false }]);
+    expect(await readWorldTask(partner.actor, workspaceId, task.id)).toMatchObject({ discussion: [], discussionRevision: null });
+    await expect(complete()).rejects.toMatchObject({ status: 409 });
+    await expect(complete(first.discussionRevision!)).rejects.toMatchObject({ status: 409 });
+    await updateDeliberationEntry(partner.actor, { workspaceId, entryId: entry.id, bodyMd: "Check page two" });
+    await expect(complete(second.discussionRevision!)).rejects.toMatchObject({ status: 409 });
+    const latest = await read();
+    expect(latest.discussion[0].body).toBe("Check page two");
+    expect(await complete(latest.discussionRevision!)).toEqual({ id: task.id, status: "COMPLETED" });
   });
 
   it("loads details on demand, advances the native checklist and transfers ownership into Focus", async () => {
