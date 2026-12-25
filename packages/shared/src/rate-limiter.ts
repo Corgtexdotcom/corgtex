@@ -8,6 +8,7 @@ export type RateLimitResult = {
   remaining: number;
   limit: number;
   resetAtMs: number;
+  backendUnavailable?: true;
 };
 
 export type RateLimitOptions = {
@@ -149,13 +150,23 @@ function shouldFailClosed(opts: RateLimitOptions) {
   return Boolean(opts.failClosed && env.NODE_ENV === "production" && isRedisConfigured());
 }
 
+function unavailableRateLimit(opts: RateLimitOptions): RateLimitResult {
+  return {
+    allowed: false,
+    remaining: 0,
+    limit: opts.limit,
+    resetAtMs: Date.now() + opts.windowMs,
+    backendUnavailable: true,
+  };
+}
+
 export async function checkRateLimit(key: string, opts: RateLimitOptions): Promise<RateLimitResult> {
   if (getSharedStateBackend() === "postgres") {
     try {
       return await postgresSharedState.check(key, opts);
     } catch (error) {
       if (!opts.failClosed) throw error;
-      return { allowed: false, remaining: 0, limit: opts.limit, resetAtMs: Date.now() + opts.windowMs };
+      return unavailableRateLimit(opts);
     }
   }
   try {
@@ -164,23 +175,11 @@ export async function checkRateLimit(key: string, opts: RateLimitOptions): Promi
       return redisResult;
     }
   } catch {
-    if (shouldFailClosed(opts)) {
-      return {
-        allowed: false,
-        remaining: 0,
-        limit: opts.limit,
-        resetAtMs: Date.now() + opts.windowMs,
-      };
-    }
+    // Apply the same failure policy for an error and an unavailable client.
   }
 
   if (shouldFailClosed(opts)) {
-    return {
-      allowed: false,
-      remaining: 0,
-      limit: opts.limit,
-      resetAtMs: Date.now() + opts.windowMs,
-    };
+    return unavailableRateLimit(opts);
   }
 
   return checkInMemoryRateLimit(key, opts);
