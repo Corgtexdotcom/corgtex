@@ -58,6 +58,9 @@ it("keeps a completed question and answer together for the invited readers only"
   await prisma.adviceRequestRecipient.deleteMany({ where: { requestId: request.id, memberId: members[1].id } });
   expect(await isArtifactInputProofReadable(recipient, workspace.id, proof)).toBe(false);
   expect((await listDeliberationEntries(recipient, parent)).map(row => row.id)).toEqual([comment.id]);
+  await prisma.adviceRequestRecipient.create({ data: { requestId: request.id, memberId: members[2].id } });
+  expect((await listAdviceRequestWindow(peer, selection)).items).toEqual([]);
+  expect((await listDeliberationEntries(peer, parent)).map(row => row.id)).toEqual([comment.id]);
 });
 
 async function withDeniedTail(f: Awaited<ReturnType<typeof fixture>>) {

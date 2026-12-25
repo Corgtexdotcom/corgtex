@@ -1645,6 +1645,18 @@ async function evaluateRoot(db: LineageClient, actor: AppActor, workspaceId: str
     if (!session || (!consentAllows(purpose, root.kind, root.id, root.fingerprint)
       && (actor.kind !== "user" || session.userId !== actor.user.id))) return false;
   }
+  if (root.kind === "AdviceRequest" && permissionOnly) {
+    // A replacement role holder may read new questions, but must not inherit
+    // answers from an earlier audience. Check the saved authority without
+    // treating the question's body as content authored by the respondent.
+    const head = bindHeads ? readManifest : await latestManifest(db, workspaceId, root);
+    const saved = head?.epochProofVersion === 1 && head.contentHash === root.fingerprint
+      ? parsePermissionEpochProof(head.permissionEpochsJson) : null;
+    if (!saved) return false;
+    const audience = artifactPermissionEpochIdentities(root.kind, row);
+    if (!audience.every(key => saved.entries.some(entry => entry.kind === key.kind && entry.id === key.id))) return false;
+    if (!await isArtifactPermissionEpochProofCurrent(workspaceId, indexPermissionEpochs(saved)(audience), db)) return false;
+  }
   if (root.kind === "AdviceRequest" && (actor.kind !== "user" || row.requestedByUserId !== actor.user.id)) {
     if (row.audienceType === "MEMBERS") {
       if (!membership || !await db.adviceRequestRecipient.findFirst({ where: { requestId: root.id, memberId: membership.id }, select: { id: true } })) return false;
