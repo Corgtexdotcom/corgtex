@@ -13,12 +13,21 @@
 .thread button { min-height: 44px; }
 
 .label { padding-top: 8px; font-size: var(--text-sm); }
-.step {
+.work a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  scroll-margin-block: 96px;
+}
+.step, .work {
   background: var(--surface);
   border-inline-start: 3px solid var(--accent);
   border-radius: var(--radius-sm);
   padding: 12px;
 }
+.work { display: grid; gap: 4px; font-size: var(--text-sm); padding-bottom: 4px; }
 
 .history { list-style: none; padding: 0; }
 .history li {

@@ -4,9 +4,10 @@ import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } f
 import { z } from "zod";
 import { actionRequestSource, createAction } from "./actions";
 import { requireWorkspaceMembership } from "./auth";
-import { invariant } from "./errors";
-import { memberRoster } from "./member-roster";
+import { AppError, invariant } from "./errors";
+import { indexRoster, memberRoster } from "./member-roster";
 import { humanMemberIdentityWhere } from "./member-identity";
+import { readWorkItemListSnapshot } from "./work-item-readable-page";
 
 const id = z.string().trim().min(1).max(191);
 const terms = z.string().trim().min(1).max(2000);
@@ -46,7 +47,7 @@ function eligible(workspaceId: string): Prisma.MemberWhereInput {
 function directory(tx: Prisma.TransactionClient, workspaceId: string) {
   return tx.member.findMany({
     where: eligible(workspaceId),
-    select: { id: true, user: { select: { displayName: true, email: true } } },
+    select: { id: true, practiceEpoch: true, user: { select: { displayName: true, email: true } } },
     orderBy: [{ user: { displayName: "asc" } }, { user: { email: "asc" } }],
   });
 }
@@ -68,10 +69,36 @@ async function checkParticipants(
 
 const pageSize = 50;
 
+type LinkedWork = { status: "OPEN" | "IN_PROGRESS" | "COMPLETED"; assignee: string | null; hasResult: boolean };
+
+// The accepted terms are immutable. Read the linked work in one bounded
+// batch under its own access rules. Keep result text on the Action.
+async function currentWork(
+  actor: AppActor, workspaceId: string, items: CommitmentSummary[], roster: ReadonlyMap<string, { name: string }>,
+): Promise<Map<string, LinkedWork>> {
+  const ids = items.flatMap(item => item.kind === "ACCEPT" && item.actionId ? [item.actionId] : []);
+  if (!ids.length) return new Map();
+  return readWorkItemListSnapshot(actor, workspaceId, async release => {
+    const work = new Map<string, LinkedWork>();
+    const rows = await release.db.action.findMany({
+      where: { workspaceId, id: { in: ids }, isPrivate: false, archivedAt: null, duplicateOfActionId: null },
+    });
+    for (const action of await release.admit("Action", rows)) {
+      if (action.status === "DRAFT") continue;
+      work.set(action.id, {
+        status: action.status,
+        assignee: action.assigneeMemberId ? roster.get(action.assigneeMemberId)?.name ?? null : null,
+        hasResult: action.status === "COMPLETED" && Boolean(action.completedVia),
+      });
+    }
+    return work;
+  }, "Action");
+}
+
 export async function listCommitments(actor: AppActor, workspaceId: string, page = 1) {
   invariant(Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(page * pageSize),
     400, "INVALID_INPUT", "Invalid page.");
-  return prisma.$transaction(async tx => {
+  const list = await prisma.$transaction(async tx => {
     const viewer = await participant(tx, actor, workspaceId);
     await checkParticipants(tx, workspaceId, viewer);
     const memberId = viewer.id;
@@ -92,13 +119,15 @@ export async function listCommitments(actor: AppActor, workspaceId: string, page
     const members = await directory(tx, workspaceId);
     return { memberId, members, items: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
   });
+  const work = await currentWork(actor, workspaceId, list.items, indexRoster(list.members));
+  return { ...list, members: list.members.map(({ id, user }) => ({ id, user })), work };
 }
 
 // Resolve the stable link directly, independently of sorting and pagination in
 // the inbox. A missing thread and a thread belonging to other peers look alike.
 export async function getCommitmentThread(actor: AppActor, workspaceId: string, threadId: string) {
   invariant(z.string().uuid().safeParse(threadId).success, 404, "NOT_FOUND", "Offer unavailable.");
-  return prisma.$transaction(async tx => {
+  const { roster, ...detail } = await prisma.$transaction(async tx => {
     const viewer = await participant(tx, actor, workspaceId);
     await checkParticipants(tx, workspaceId, viewer);
     const memberId = viewer.id;
@@ -119,8 +148,27 @@ export async function getCommitmentThread(actor: AppActor, workspaceId: string, 
       const person = roster.get(id);
       return person ? [{ id, user: { displayName: person.name, email: null } }] : [];
     });
-    return { memberId, members, current, history };
+    return { memberId, members, current, history, roster };
   }, { isolationLevel: "RepeatableRead" });
+  return { ...detail, work: await currentWork(actor, workspaceId, [detail.current], roster) };
+}
+
+// Reading a published Action does not grant access to its private negotiation.
+export async function getActionCommitmentThreadId(actor: AppActor, workspaceId: string, actionId: string) {
+  try {
+    return await prisma.$transaction(async tx => {
+      const viewer = await participant(tx, actor, workspaceId);
+      await checkParticipants(tx, workspaceId, viewer);
+      const turn = await tx.commitmentTurn.findFirst({
+        where: { workspaceId, actionId, kind: "ACCEPT", OR: [{ ownerMemberId: viewer.id }, { partnerMemberId: viewer.id }] },
+        select: { threadId: true },
+      });
+      return turn?.threadId ?? null;
+    });
+  } catch (error) {
+    if (error instanceof AppError && error.status === 403) return null;
+    throw error;
+  }
 }
 
 function matches(turn: CommitmentTurn, input: CommitmentCommand) {

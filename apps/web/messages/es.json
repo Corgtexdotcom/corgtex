@@ -383,7 +383,16 @@
     "yourReply": "Tu respuesta",
     "awaitReply": "En espera de la respuesta de {name}. Aún no se ha asignado el trabajo.",
     "noNewWork": "Esta oferta terminó sin crear una acción. Se mantienen los compromisos existentes.",
-    "checkAction": "Abre la acción para ver quién está a cargo y qué queda por hacer.",
+    "checkAction": "Los datos actuales de la acción no están disponibles.",
+    "originalParties": "Oferta original · {owner} / Contraparte · {partner}",
+    "assignedTo": "A cargo de {name}",
+    "noAssignee": "Sin responsable activo",
+    "viewResult": "Ver resultado",
+    "workStatus": {
+      "OPEN": "Abierta",
+      "IN_PROGRESS": "En curso",
+      "COMPLETED": "Completada"
+    },
     "reloadOffer": "Volver a cargar esta oferta",
     "description": "Las ofertas son privadas entre dos personas. Al aceptar, se crea una acción compartida a cargo de quien hizo la oferta.",
     "back": "Ver acciones abiertas del espacio",
@@ -454,6 +463,7 @@
     }
   },
   "actions": {
+    "viewAgreedTerms": "Ver condiciones acordadas",
     "commitments": "Compromisos",
     "createdLabel": "Creada el {date}",
     "commitmentOrigin": "Dos personas acordaron este trabajo. Las ediciones posteriores de la acción no modifican su acuerdo.",

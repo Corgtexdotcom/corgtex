@@ -1,6 +1,6 @@
 import { AdviceRequestWindowNotice } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
-import { AppError, getAction, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
+import { AppError, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { requirePageActor } from "@/lib/auth";
 import { ConfirmSubmitButton } from "@/lib/components/ConfirmSubmitButton";
@@ -20,7 +20,7 @@ import { canOpenPrivateDraft } from "@/lib/governance-open-guards";
 import { hasEligibleActionAssignee } from "../view-model";
 import { appendActionReturnTo, readActionListReturnHref } from "../return-context";
 import { attachActionExternalResourceAction, createActionChecklistItemAction, deleteActionAction, deleteActionChecklistItemAction, postActionDeliberationAction, publishActionAction, requestActionInputAction, resolveActionDeliberationAction, returnActionToDraftAction, updateActionAction, updateActionChecklistItemAction, updateActionDeliberationAction } from "../../actions";
-import { getFormatter, getTranslations } from "next-intl/server";
+import { getFormatter, getLocale, getTranslations } from "next-intl/server";
 import { formatWorkItemPriority, type WorkItemPriorityLabels } from "@/lib/work-item-priority";
 
 export const dynamic = "force-dynamic";
@@ -106,6 +106,12 @@ export default async function ActionDetailPage({
   ]);
   const changedSinceAgreement = agreement && (agreement.title !== action.title || agreement.terms !== action.bodyMd
     || agreement.ownerMemberId !== action.assigneeMemberId || action.dueAt !== null);
+  const threadId = agreement && await getActionCommitmentThreadId(actor, workspaceId, action.id);
+  const agreementLink = threadId && (
+    <a className="nr-link underline" href={`/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}/actions/commitments?thread=${encodeURIComponent(threadId)}`}>
+      {t("viewAgreedTerms")}
+    </a>
+  );
   const inputRequests = adviceWindow.items;
   const hasEligibleAssignee = hasEligibleActionAssignee(action.assigneeMemberId, new Set(members.map((member) => member.id)));
   const completionEvidence = evidence.filter((row) => row.purpose === "completion_evidence");
@@ -372,6 +378,7 @@ export default async function ActionDetailPage({
           <p className={changedSinceAgreement ? "form-message bg-[var(--warning-soft)] text-[var(--warning)]" : "nr-item-meta"}>
             {!action.assigneeMemberId && (action.status === "OPEN" || action.status === "IN_PROGRESS")
               ? t("commitmentVacant") : changedSinceAgreement ? t("commitmentChanged") : t("commitmentOrigin")}
+            {" "}{agreementLink}
           </p>
         )}
         <div className="nr-item">
@@ -587,10 +594,11 @@ export default async function ActionDetailPage({
       </WorkItemConversationSurface>
 
       {action.status === "COMPLETED" && action.completedVia && (
-        <section id="completion" className="ws-section" style={{ marginBottom: 48, scrollMarginTop: 96 }}>
+        <section id="completion" tabIndex={-1} className="ws-section" style={{ marginBottom: 48, scrollMarginTop: 96 }}>
           <h2 className="nr-section-header">{t("sectionCompletion")}</h2>
           <div className="nr-item">
             <MarkdownRenderer markdown={action.completedVia} variant="document" />
+            {agreementLink}
             {completionEvidence.length > 0 && (
               <div className="nr-evidence-list">
                 <strong>{tWork("completionEvidence")}</strong>
