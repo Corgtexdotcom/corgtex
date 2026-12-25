@@ -517,6 +517,7 @@ async function readAction(actor: AppActor, params: {
   actionId: string;
   includeArchived?: boolean;
   includeTaskProposal?: boolean;
+  includeTaskAgreement?: boolean;
 }) {
   const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
   const action = await prisma.action.findFirst({
@@ -569,11 +570,28 @@ async function readAction(actor: AppActor, params: {
       id: proposal.id, title: proposal.title, version: proposal.version,
       state: proposal.status === "OPEN" ? proposal.status : proposal.resolutionOutcome ?? proposal.status,
     } : null;
+  const [visible] = await redactActionJoins([action], release);
+  // Compare only the published terms of this admitted action. Neither the
+  // negotiation nor its participants belong in the task or queue payload.
+  const publication = params.includeTaskAgreement && process.env.CORGTEX_COMMITMENTS === "1"
+    && !visible.isPrivate && !visible.archivedAt && !visible.duplicateOfActionId && visible.status !== "DRAFT"
+    ? await prisma.commitmentTurn.findFirst({
+      where: { workspaceId: params.workspaceId, actionId: visible.id, kind: "ACCEPT" },
+      select: { title: true, terms: true, ownerMemberId: true },
+    }) : null;
+  const taskAgreement = publication && {
+    titleChanged: publication.title !== visible.title,
+    notesChanged: publication.terms !== visible.bodyMd,
+    dueAdded: visible.dueAt !== null,
+    assigneeChanged: publication.ownerMemberId !== visible.assigneeMemberId,
+    vacant: !visible.assigneeMemberId && (visible.status === "OPEN" || visible.status === "IN_PROGRESS"),
+  };
   return release.finish({
-    ...(await redactActionJoins([action], release))[0],
+    ...visible,
     proposalId: proposal?.id ?? null,
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
+    ...(params.includeTaskAgreement && { taskAgreement }),
   });
 }
 
