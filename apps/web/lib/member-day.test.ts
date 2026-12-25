@@ -3,7 +3,7 @@ import type { HumanActor } from "@corgtex/shared";
 import { dayPages, readMemberDay, workPageSize } from "./member-day";
 
 const mocks = vi.hoisted(() => ({
-  membership: vi.fn(), access: vi.fn(), brief: vi.fn(), actions: vi.fn(),
+  membership: vi.fn(), access: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(),
 }));
 vi.mock("@corgtex/domain", () => ({
   AppError: class extends Error {
@@ -11,6 +11,7 @@ vi.mock("@corgtex/domain", () => ({
   },
   requireWorkspaceMembership: mocks.membership, resolveWorkspaceModuleAccess: mocks.access,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
+  hasIncomingWorldHandoff: mocks.incoming,
 }));
 
 const actor: HumanActor = { kind: "user", user: { id: "person", displayName: "Ari", email: "ari@example.test" } };
@@ -75,6 +76,20 @@ describe("member day paging", () => {
 });
 
 describe("member day combined reads", () => {
+  it("skips unavailable conversations and rejects handoffs that change while reading assignments", async () => {
+    mocks.brief.mockResolvedValue({ ...brief, items: [], total: 0 });
+    mocks.access.mockResolvedValue({ actions: "read", members: "none" });
+    expect(await read()).not.toHaveProperty("incomingHandoff");
+    mocks.access.mockResolvedValue({ actions: "read", members: "read" });
+    await readMemberDay(actor, "studio", "team", first);
+    expect(mocks.incoming).not.toHaveBeenCalled();
+    mocks.incoming.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await expect(read()).rejects.toMatchObject(changed);
+    expect(mocks.incoming).toHaveBeenCalledWith(actor, "studio", "member");
+    mocks.incoming.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await expect(read()).rejects.toMatchObject(changed);
+  });
+
   it("only offers a start path to a human on Today, using the current roster and role", async () => {
     mocks.membership.mockResolvedValue({ id: "member", role: "ADMIN" });
     mocks.brief.mockResolvedValue({ ...brief, hasPeer: true, items: [], total: 0 });

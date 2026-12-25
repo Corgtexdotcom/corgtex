@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAction, getCommitmentThread, submitCommitment, submitPractice } from "@corgtex/domain";
+import { commandWorld, createAction, getCommitmentThread, submitCommitment, submitPractice } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { seedPracticeDemo } from "../../../packages/domain/src/testing/practice-demo";
 import { dayPages, readMemberDay, workPageSize } from "./member-day";
@@ -16,6 +16,46 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("member views across committed records", () => {
+  it("signals a live World offer only on its recipient’s Today until the assignment moves", async () => {
+    const { team: { workspaceId, owner, partner, observer } } = await seedPracticeDemo();
+    vi.stubEnv("CORGTEX_PRACTICES", "0");
+    vi.stubEnv("CORGTEX_COMMITMENTS", "0");
+    vi.stubEnv("CORGTEX_WORLD", "workspace:" + workspaceId);
+    const [task] = (await readMemberDay(owner.actor, workspaceId, "today", first)).tasks;
+    const action = await prisma.action.findUniqueOrThrow({ where: { id: task.id } });
+    const today = () => readMemberDay(partner.actor, workspaceId, "today", first);
+    const before = await today();
+    const send = () => commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
+      requestId: randomUUID(), kind: "OFFER", recipientId: partner.memberId, body: "Private pickup details",
+      actionId: action.id, expectedVersion: action.version, expectedUpdatedAt: action.updatedAt.toISOString(),
+    } });
+    const offer = await send();
+    if (!("id" in offer)) throw Error("Missing handoff");
+    const pending = await today();
+    expect(pending).toMatchObject({ incomingHandoff: true, tasks: [], workTotal: 0, total: 0 });
+    expect(pending.revision).not.toBe(before.revision);
+    for (const detail of [offer.id, task.id, task.title, owner.memberId, "Private pickup details"]) {
+      expect(JSON.stringify(pending)).not.toContain(detail);
+    }
+    for (const person of [owner, observer]) {
+      expect(await readMemberDay(person.actor, workspaceId, "today", first)).not.toHaveProperty("incomingHandoff");
+    }
+    expect(await readMemberDay(partner.actor, workspaceId, "team", first)).not.toHaveProperty("incomingHandoff");
+    vi.stubEnv("CORGTEX_WORLD", "workspace:elsewhere");
+    expect((await today()).revision).toBe(before.revision);
+    vi.stubEnv("CORGTEX_WORLD", "1");
+    await commandWorld(owner.actor, workspaceId, { memberId: owner.memberId,
+      command: { requestId: randomUUID(), kind: "WITHDRAW", offerId: offer.id } });
+    expect((await today()).revision).toBe(before.revision);
+    const replacement = await send();
+    if (!("id" in replacement)) throw Error("Missing replacement handoff");
+    await commandWorld(partner.actor, workspaceId, { memberId: partner.memberId,
+      command: { requestId: randomUUID(), kind: "ACCEPT", offerId: replacement.id } });
+    const accepted = await today();
+    expect(accepted).not.toHaveProperty("incomingHandoff");
+    expect(accepted.tasks).toMatchObject([{ id: task.id }]);
+  });
+
   it("exposes a pending negotiation only to its two participants and publishes a single Action on acceptance", async () => {
     const { team: { workspaceId, owner, partner, observer, admin } } = await seedPracticeDemo();
     const mine = await readMemberDay(owner.actor, workspaceId, "today", first);

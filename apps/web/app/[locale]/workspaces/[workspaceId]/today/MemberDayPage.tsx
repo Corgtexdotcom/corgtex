@@ -55,9 +55,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       return <TaskFocus key={pick ? member.id + "/pick/" + pick : member.id} workspaceId={workspaceId} base={base} initialPick={pick} />;
     }
     const day = await readMemberDay(actor, workspaceId, view, pages);
-    // A first visit should lead to existing commitments and assignments.
+    // A first visit should lead to existing offers and assignments.
     // The explicit Start work link always opens the creation form.
-    const emptyWelcome = search.start === "welcome" && day.workTotal === 0 && day.total === 0;
+    const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && day.workTotal === 0 && day.total === 0;
     if (view === "today" && day.starter && (search.start === "1" || emptyWelcome)) {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;
