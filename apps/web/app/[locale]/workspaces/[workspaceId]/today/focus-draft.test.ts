@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reconcileDraft, type FocusDraft } from "./focus-draft";
+import { reconcileDraft, replyNeedsReview, type FocusDraft } from "./focus-draft";
 import type { FocusDetail } from "./focus-task";
 
 const detail: FocusDetail = {
@@ -13,6 +13,21 @@ const preview = {
   quote: "crates", reason: "Task instructions",
 } as const;
 const saved: FocusDraft = { scope: "member", basis: "old", preview, messages: { comment: "My earlier reply" } };
+
+it("keeps the discussion each typed alternative was written against across refreshes", () => {
+  const manual: FocusDraft = {
+    scope: "member", intent: "comment",
+    messages: { comment: "I will open at nine.", question: "Can we open at nine?", call: "Call before nine?" },
+    replyRevisions: { comment: "old", question: "new", call: "old" },
+  };
+  const restored = reconcileDraft(manual, detail)!;
+  expect(replyNeedsReview(restored, "comment", "new")).toBe(true);
+  expect(replyNeedsReview(restored, "call", "new")).toBe(true);
+  expect(replyNeedsReview(restored, "question", "new")).toBe(false);
+  expect(replyNeedsReview(restored, "question", "later")).toBe(true);
+  expect(replyNeedsReview({ ...restored, messages: { comment: "" } }, "comment", "new")).toBe(false);
+  expect(reconcileDraft(manual, detail, "old")).toBeUndefined();
+});
 
 it("keeps a member's edit separate from an earlier reply and drops obsolete AI context", () => {
   const draft = reconcileDraft(saved, detail)!;

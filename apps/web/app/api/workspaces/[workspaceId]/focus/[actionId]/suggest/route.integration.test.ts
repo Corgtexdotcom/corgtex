@@ -43,7 +43,9 @@ async function fixture(source = task) {
 it("uses only the current title and notes and returns an editable choice without sending a reply", async () => {
   const { workspaceId, actionId, owner, partner, request, extract } = await fixture();
   const thread = { workspaceId, parentId: actionId, parentType: "ACTION" as const };
-  await postDeliberationEntry(partner.actor, { ...thread, entryType: "REACTION", bodyMd: "Private provider distraction" });
+  await postDeliberationEntry(partner.actor, {
+    ...thread, entryType: "REACTION", bodyMd: "Private provider distraction", targetMemberId: owner.memberId,
+  });
   const before = await getAction(owner.actor, { workspaceId, actionId });
   const response = await request();
   expect(response.status).toBe(200);
@@ -57,6 +59,27 @@ it("uses only the current title and notes and returns an editable choice without
   expect((await (await request({ locale: "es" })).json()).draft).toBe("¿Qué opción preferimos, «North Pier» o «Market Hall»?");
   expect(await getAction(owner.actor, { workspaceId, actionId })).toEqual(before);
   expect(await listDeliberationEntries(owner.actor, thread)).toHaveLength(1);
+});
+
+it.each(["before", "retry", "release"])("defers to a team reply at %s without sending it to the model", async phase => {
+  const { workspaceId, actionId, partner, request, extract } = await fixture();
+  const settle = () => postDeliberationEntry(partner.actor, {
+    workspaceId, parentType: "ACTION", parentId: actionId, entryType: "REACTION", bodyMd: "Use Market Hall.",
+  });
+  if (phase === "before") await settle();
+  else extract.mockImplementationOnce(async ({ authorizeAttempt, signal }) => {
+    await settle();
+    if (phase === "retry") {
+      await authorizeAttempt!({ signal: signal! });
+      throw new Error("A retry should not run after the team has answered.");
+    }
+    return prediction;
+  });
+  const response = await request();
+  expect(response.status).toBe(409);
+  expect(await response.text()).not.toMatch(/Market Hall|North Pier|draft/);
+  expect(extract).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+  if (phase !== "before") expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(task);
 });
 
 it("prepares a team update from an actionable task without posting it or changing the task", async () => {

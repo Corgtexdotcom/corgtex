@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { defaultModelGateway } from "@corgtex/models";
 import { checkRateLimit, env, prisma, RATE_LIMITS, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
-import { requireFocusMember } from "./action-focus";
+import { requireFocusDiscussion, requireFocusMember } from "./action-focus";
 import { DigestReadRelease } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
 import { createVariantModelControls } from "./variant-model-attempt";
@@ -170,6 +170,9 @@ export async function suggestFocusStep(actor: AppActor, input: Request) {
       where: { ...where, version: action.version, updatedAt: action.updatedAt }, select: { id: true },
     });
     invariant(current, 409, "SOURCE_CHANGED", "The task changed. Refresh the queue.");
+    // Like the composer, offer help only while there is no team discussion.
+    // Replies can settle a choice without changing the Action itself.
+    await requireFocusDiscussion(tx, actor, workspaceId, latest, actionId, undefined);
     invariant(await isFocusSuggestionAvailable(workspaceId, tx), 503, "SUGGESTION_UNAVAILABLE", unavailable);
   });
   // A clipped source can omit a constraint or a later resolution.

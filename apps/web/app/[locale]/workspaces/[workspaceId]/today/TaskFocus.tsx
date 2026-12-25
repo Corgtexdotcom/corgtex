@@ -11,7 +11,7 @@ import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
 import { FocusComposer } from "./FocusComposer";
-import { reconcileDraft, type FocusDraft } from "./focus-draft";
+import { reconcileDraft, replyNeedsReview, type FocusDraft } from "./focus-draft";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
@@ -23,16 +23,19 @@ type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpda
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
 
-function TaskNotes({ detail, t, reviewResult }: { detail: FocusDetail; t: FocusCopy; reviewResult: boolean }) {
+function TaskNotes({ detail, t, draft }: { detail: FocusDetail; t: FocusCopy; draft?: FocusDraft }) {
   const body = detail.body?.trim();
   const last = detail.discussion.at(-1);
+  const review = draft?.preview ? draft.preview.kind === "edit" && !draft.preview.reviewed :
+    !!draft && (draft.intent === "complete" ? !!draft.resultRevision && draft.resultRevision !== detail.discussionRevision :
+      replyNeedsReview(draft, draft.intent, detail.discussionRevision));
   return <>
     {!body ? !last && !detail.checklist.total && <p>{t.noNotes}</p> :
       body.length <= 200 && body.split("\n").length <= 4 ? <p className={styles.note}>{body}</p> :
       <details><summary>{body.slice(0, 140)}… <span>{t.more}</span></summary>
         <p className={styles.note}>{body}</p></details>}
     {detail.checklist.next && <p className={styles.next}><strong>{t.next}</strong> · {detail.checklist.next}</p>}
-    {last && <details key={detail.discussionRevision} className={styles.thread} open={reviewResult}>
+    {last && <details key={detail.discussionRevision} className={styles.thread} open={review}>
       <summary><span><strong>{last.mine ? t.you : last.author ?? t.member}</strong>{" · "}
         {last.body.length > 120 ? last.body.slice(0, 120) + "…" : last.body}</span>
         <ChevronDown aria-hidden size={16}/>
@@ -344,8 +347,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
         <TaskInvitations base={base} task={current.detail} />
-        <TaskNotes detail={current.detail} t={t} reviewResult={draft?.intent === "complete" &&
-          !!draft.resultRevision && draft.resultRevision !== current.detail.discussionRevision}/>
+        <TaskNotes detail={current.detail} t={t} draft={draft} />
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
         {(current.detail.canEdit || current.detail.canDiscuss) &&
           <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.canSuggest, busy].join("/")}
