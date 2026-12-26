@@ -100,7 +100,9 @@ describe("World production operations", () => {
     const selected = async (viewer: typeof owner) =>
       (await read(viewer.actor, workspaceId, visible, { batchId: ids[0] })).selectedBatch;
     expect(await selected(owner)).toMatchObject({ canAct: false, canReviewDelivery: true });
-    expect(await selected(admin)).not.toHaveProperty("canReviewDelivery");
+    // This fixture also assigns the admin to the first role.
+    expect(await selected(admin)).toMatchObject({ canAct: false, canReviewDelivery: true });
+    expect(await mine(admin)).toEqual(first);
     expect(await mine(partner)).toBeNull();
     await reassignRole(admin.actor, { workspaceId, roleId: stage.roleId!,
       fromMemberId: owner.memberId, toMemberId: partner.memberId });
@@ -366,9 +368,12 @@ describe("World production operations", () => {
       status: "shipped", canAct: false, dispatchEta: delivery.eta, delivery: { arrivedAt: expect.any(String) },
     });
     expect(done.batches[0].events.map(e => e.version)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(await readSelected()).toMatchObject({
-      batches: [], deliveries: [], selectedBatch: done.batches[0], hasMoreBatches: false,
-    });
+    const { canReviewDelivery, ...common } = done.batches[0];
+    expect(canReviewDelivery).toBe(true);
+    const receiver = await readSelected();
+    expect(receiver).toMatchObject({ batches: [], deliveries: [], selectedBatch: common, hasMoreBatches: false });
+    expect(receiver.selectedBatch).not.toHaveProperty("canReviewDelivery");
+    expect((await read(admin.actor, workspaceId, visible, { batchId })).selectedBatch).not.toHaveProperty("canReviewDelivery");
     expect(await prisma.worldBatch.count({ where: { workspaceId, closed: true } })).toBe(1);
   });
 
