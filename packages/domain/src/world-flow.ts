@@ -158,7 +158,8 @@ export function nextWorldBatch(
     }
     return {
       state: { ...start, received: move.units, status: "active" },
-      summary: `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
+      summary: flow.finish === "complete" && move.units === 1 ? `Request from ${move.supplier} opened at ${destination}.`
+        : `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
     };
   }
 
@@ -215,8 +216,9 @@ export function nextWorldBatch(
   const advance = (units: number, approval = ""): Transition => {
     const scrap = old.units - units;
     const next = flow.stages[old.stage + 1];
-    const movement = next ? `Moved ${units} ${flow.unit} to ${next.name}.`
-      : flow.finish === "complete" ? `Completed ${units} ${flow.unit}.` : `Shipped ${units} ${flow.unit} of ${flow.output}.`;
+    const amount = service && old.received === 1 ? "request" : `${units} ${flow.unit}`;
+    const movement = next ? `Moved ${amount} to ${next.name}.`
+      : service ? `Completed ${amount}.` : `Shipped ${amount} of ${flow.output}.`;
     const route = outbound ? ` Due at ${outbound.destination} by ${outbound.eta}.` : "";
     return {
       state: {
@@ -265,10 +267,11 @@ export function nextWorldBatch(
     400, "INVALID_INPUT", "Only a handoff to the next service stage can include a note.");
   if (pause) {
     invariant(!outbound, 400, "INVALID_INPUT", "Report the loss for review before starting delivery.");
-    const question = `${stage.name} reported ${move.units} of ${old.units} ${flow.unit}, below the ${limit}% minimum. Accept the loss, rework or reject the batch?`;
+    const decision = service ? "Accept the loss, request changes or reject the request?" : "Accept the loss, rework or reject the batch?";
+    const question = `${stage.name} reported ${move.units} of ${old.units} ${flow.unit}, below the ${limit}% minimum. ${decision}`;
     return {
       state: { ...old, status: "held", question, proposedUnits: move.units },
-      summary: `Yield check put this batch on hold. ${question}`,
+      summary: service ? `Request on hold. ${question}` : `Yield check put this batch on hold. ${question}`,
     };
   }
   return advance(move.units, move.note ? " " + move.note : "");

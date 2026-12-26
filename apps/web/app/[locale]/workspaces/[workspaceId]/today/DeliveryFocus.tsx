@@ -87,7 +87,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
         <p className={styles.info}>{t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
         {review && <div className={styles.decision}>
-          <strong>{review.units.toLocaleString(locale)} {review.unit} · {review.stage}</strong>
+          <strong>{(!service || review.units > 1) && `${review.units.toLocaleString(locale)} ${review.unit} · `}{review.stage}</strong>
           {service?.question && <strong>{t.held}</strong>}
           {review.question && <p dir="auto">{review.question}</p>}
           {service?.update && <div>

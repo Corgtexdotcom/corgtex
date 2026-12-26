@@ -45,8 +45,7 @@ const presets = {
   },
   service: {
     title: "Client delivery", unit: "requests", output: "Completed requests",
-    stages: [step(0, "Intake", "receiving"), step(1, "Delivery team", "assembly"),
-      step(2, "Peer review", "quality"), step(3, "Client handoff", "dispatch")],
+    stages: [step(0, "Intake"), step(1, "Delivery team"), step(2, "Peer review"), step(3, "Client handoff")],
   },
   custom: { title: "", unit: "", output: "", stages: [step(0)] },
 };
@@ -129,12 +128,12 @@ function CreateFlow({ data, busy, send, go }: PanelProps) {
               {data.roles.filter(r => r.circleId === item.circleId).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
             </select>
           </label>}
-          <label>Station
+          {template === "production" && <label>Station
             <select value={item.kind} onChange={e => edit(i, { kind: e.target.value })}>
               <option value="">Automatic</option>
               {Object.entries(stations).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
             </select>
-          </label>
+          </label>}
           <label>Minimum yield (%)
             <input type="number" min="0" max="100" step="0.01" placeholder="No check" value={item.minYield}
               onChange={e => edit(i, { minYield: e.target.value })} />
@@ -256,7 +255,8 @@ function Advance({ batch, flow, busy, send }: BatchProps) {
         placeholder={batch.serviceUpdate?.kind === "returned" ? "What changed?" : "What should the next person know?"} />
       <small>Visible to everyone who can read this request.</small>
     </label>}
-    {pause ? <small className={s.warning}>Below {minimum}% yield. This pauses the batch for review before any loss is recorded.</small>
+    {pause ? <small className={s.warning}>{service ? `Below the ${minimum}% minimum. This pauses the request for review.`
+      : `Below ${minimum}% yield. This pauses the batch for review before any loss is recorded.`}</small>
       : valid && amount < batch.units && <small className={s.warning}>{count(batch.units - amount)} {flow.unit} will be recorded as lost.</small>}
     {minimum > 0 && !pause && <small className={s.muted}>Minimum yield {minimum}%</small>}
     {!next && flow.finish !== "complete" && <TrackingOption paused={pause} />}
@@ -497,7 +497,7 @@ function BatchDetails(props: BatchProps) {
     {batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
     {batch.question && <div id="world-hold" tabIndex={-1} className={s.warning}>
-      <h3>{batch.proposedUnits === null ? "On hold" : "Yield check"}</h3>
+        <h3>{batch.proposedUnits === null ? "On hold" : service ? "Below minimum" : "Yield check"}</h3>
       <p>{batch.question}</p>
       <BatchFocusLink {...props} />
     </div>}

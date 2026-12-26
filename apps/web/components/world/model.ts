@@ -163,7 +163,8 @@ export type Entry = Focus & {
 };
 export type Scene = CompanyScene | { type: "campus"; sites: Site[] } | { type: "room"; site: Site; seats: Seat[] }
   | { type: "factory"; stages: FactoryStage[] };
-export type Location = { kind: "campus" | "room" | "factory"; id: string; name: string; entries: Entry[]; page: number };
+export type Location = { kind: "campus" | "room" | "studio" | "factory"; id: string; name: string; entries: Entry[]; page: number };
+export const roomSize = 6;
 export const agentStatus = {
   RUNNING: "Working", WAITING_APPROVAL: "Awaiting review", PENDING: "Queued",
   EXTERNAL: "External agent", AVAILABLE: "Available", DISCONNECTED: "Disconnected", PAUSED: "Paused",
@@ -384,11 +385,15 @@ export function locate(data: Data, index: WorldIndex, focus: Focus, priorRoom?: 
   const batch = focus.kind === "batch" ? index.company.records.get(focus.id) : null;
   const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
   if (flow && ["flow", "receive", "stage", "batch"].includes(focus.kind)) {
+    const service = flow.finish === "complete";
     const entries = flow.stages.map((s, i) => {
       const totals = flow.totals.stages[i];
+      const requests = totals.active + totals.held;
       return { kind: "stage", id: flow.id, stage: i, name: s.name, question: totals.held > 0,
-        detail: totals.units ? totals.units + " " + flow.unit : "Clear" };
+        detail: !totals.units ? "Clear" : service ? count(requests, "request") : totals.units + " " + flow.unit };
     });
+    if (service) return { kind: "studio", id: flow.id, name: flow.title, entries,
+      page: Math.floor((batch?.stage ?? focus.stage ?? 0) / roomSize) };
     return { kind: "factory", id: flow.id, name: flow.title, entries, page: 0 };
   }
   const choices = index.locations.get(entryKey(focus));
@@ -398,7 +403,7 @@ export function locate(data: Data, index: WorldIndex, focus: Focus, priorRoom?: 
   const circle = index.circles.find(c => c.id === circleId);
   if (circle) {
     const entries = [...(index.byCircle.get(circle.id)?.values() ?? [])];
-    return { kind: "room", id: circle.id, name: circle.name, entries, page: Math.max(0, Math.floor(entries.findIndex(e => matches(e, focus)) / 6)) };
+    return { kind: "room", id: circle.id, name: circle.name, entries, page: Math.max(0, Math.floor(entries.findIndex(e => matches(e, focus)) / roomSize)) };
   }
   const district = focus.kind === "district" && index.company.districts.get(focus.id);
   if (district && district.members.every(e => e.kind === "flow" || e.kind === "circle")) {
@@ -412,9 +417,18 @@ export function sceneAt(data: Data, location: Location, entries: Entry[]): Scene
   if (location.kind === "factory") {
     return { type: "factory", stages: data.flows.find(f => f.id === location.id)!.stages };
   }
+  if (location.kind === "studio") {
+    // Service stages are desks, not individual colleagues. Keep the same
+    // stage keys and order in the room, the list and the request panel.
+    const site = { id: location.id, name: location.name, kind: "review", active: false };
+    return { type: "room", site, seats: entries.map(e => ({
+      id: entryKey(e), name: e.name, kind: "task", active: !!e.question,
+    })) };
+  }
   if (location.kind === "campus") {
+    const services = new Set(data.flows.filter(f => f.finish === "complete").map(f => f.id));
     return { type: "campus", sites: entries.map(e => ({ id: e.id, name: e.name,
-      kind: e.kind === "flow" ? "factory" : e.id ? "" : "commons", active: !!e.question })) };
+      kind: e.kind === "flow" ? (services.has(e.id) ? "review" : "factory") : e.id ? "" : "commons", active: !!e.question })) };
   }
   const site = { id: location.id, name: location.name, kind: location.id ? "" : "commons", active: false };
   return { type: "room", site, seats: entries.map(e => ({ id: e.id, name: e.name, kind: e.kind as Seat["kind"],
