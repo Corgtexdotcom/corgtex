@@ -6,7 +6,7 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-const personalPages = ["trips", "requests", "stops", "stock"] as const;
+const personalPages = ["trips", "requests", "stops", "stock", "votes"] as const;
 type PersonalPages = Partial<Record<typeof personalPages[number], number>>;
 export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
@@ -38,7 +38,8 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   const practices = process.env.CORGTEX_PRACTICES === "1";
   const commitments = process.env.CORGTEX_COMMITMENTS === "1";
   const options = { view, page: pages.page, practices, commitments: commitments && view === "today",
-    ...(view === "today" && pages.stops && { stops: pages.stops }) };
+    ...(view === "today" && pages.stops && { stops: pages.stops }),
+    ...(view === "today" && pages.votes && { votes: pages.votes }) };
   const incoming = () => view === "today" && access.members && access.members !== "none"
     ? hasIncomingWorldHandoff(actor, workspaceId, membership.id) : false;
   const [initial, offered] = await Promise.all([getMemberBrief(actor, workspaceId, options), incoming()]);
@@ -64,6 +65,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   ]);
   if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || JSON.stringify(brief.shiftStops) !== JSON.stringify(initial.shiftStops)
+    || JSON.stringify(brief.votes) !== JSON.stringify(initial.votes)
     || brief.hasPeer !== initial.hasPeer || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
     throw new AppError(409, "SOURCE_CHANGED", "The handoff changed during the read.");
   }
@@ -88,6 +90,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
     workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
     ...(view === "today" && practices && brief.shiftStops && { shiftStops: brief.shiftStops }),
+    ...(view === "today" && practices && brief.votes && { votes: brief.votes }),
     ...(incomingHandoff && { incomingHandoff }), ...(questions && { questions }),
     ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
     ...(roleWork?.requests && { requests: roleWork.requests }), ...(roleWork?.stock && { stock: roleWork.stock }) };

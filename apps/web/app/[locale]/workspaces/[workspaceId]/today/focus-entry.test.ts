@@ -187,6 +187,16 @@ describe("Focus entry from Today", () => {
     expect((await open({ start: "1" })).type).toBe(StartWork);
   });
 
+  it("opens a returning voter's results without creating a new obligation", async () => {
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    const votes = { items: [{ id: "pickup", phase: "DECLINED" }], more: false };
+    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true, votes });
+    const day = await open({ start: "welcome", votes: "2" });
+    expect(day.type).toBe(DayPanel);
+    expect(day.props.day).toMatchObject({ total: 0, workTotal: 0, votes, pages: { votes: 2 } });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+  });
+
   it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {
     const first = { start: "welcome" };
     expect((await open(first)).type).toBe(StartWork);
