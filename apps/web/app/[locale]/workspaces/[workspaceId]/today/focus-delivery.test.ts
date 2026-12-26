@@ -137,6 +137,29 @@ describe("Focus delivery", () => {
     }
   });
 
+  it("shows an untracked dispatch without copying a supplier journey or falling back to an unrelated load", async () => {
+    const inbound = { ...delivery, arrivedAt: delivery.eta, destination: "Dock", carrier: "Inbound only" };
+    const selected = { ...batch, status: "shipped", canAct: false, untrackedDispatchAt: "2026-12-24T07:30:00.000Z",
+      delivery: inbound, received: 20, scrap: 8, sourceBatchId: "original" };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows, selectedBatch: { ...selected, ...change } },
+    }));
+    for (const trip of [undefined, inbound]) {
+      select({ delivery: trip });
+      const detail = await read();
+      expect(detail).toMatchObject({ direction: "untracked", units: 12, received: 20, scrap: 8,
+        dispatchedAt: selected.untrackedDispatchAt, supplier: "Forest", sourceBatchId: "original" });
+      for (const key of ["receipt", "eta", "destination", "carrier"]) expect(detail).not.toHaveProperty(key);
+    }
+    for (const change of [{ id: "other" }, { untrackedDispatchAt: undefined }, { canAct: true }, { delivery },
+      { delivery: { ...inbound, direction: "outbound" } }, { untrackedDispatchAt: "invalid" }]) {
+      select(change);
+      expect(await read()).toBeNull();
+    }
+  });
+
   it("shows a closed dispatch as a receipt only with current role proof and an outbound arrival", async () => {
     const trip = { ...delivery, direction: "outbound", destination: "Lakeside", arrivedAt: delivery.eta };
     const selected = { ...batch, status: "shipped", delivery: trip, canAct: false, canReviewDelivery: true,

@@ -291,6 +291,16 @@ describe("company map", () => {
     expect(makeIndex(retireBatch(data, "drop")).find("desks hotel")).toEqual([]);
   });
 
+  it("finds a shipment without tracking even when an inbound leg remains on the record", () => {
+    const { data, incoming, outgoing } = freight();
+    data.deliveries = [];
+    data.batches = [{ ...outgoing, delivery: { ...incoming.delivery!, arrivedAt: incoming.delivery!.eta } }];
+    const index = makeIndex(data);
+    expect(index.find("desks without tracking")).toMatchObject([{ id: "drop", kind: "batch" }]);
+    expect(index.company.journeys).toEqual([]);
+    expect(index.find("desks delivered")).toEqual([]);
+  });
+
   it("never labels an inbound receipt, untracked shipment or held stock as a customer delivery", () => {
     const { incoming, outgoing } = freight();
     expect(outboundSummary({ ...incoming, delivery: { ...incoming.delivery!, arrivedAt: incoming.delivery!.eta } })).toBeUndefined();

@@ -65,6 +65,8 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
     ? delivery : null;
   const review = held ?? service;
   const receipt = trip?.direction === "outbound" ? trip.receipt : undefined;
+  const untracked = delivery && delivery !== "error" && delivery.direction === "untracked" ? delivery : null;
+  const lot = receipt ?? untracked;
   useEffect(() => watchVisiblePage(async signal => {
     try {
       const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage, holdPage }, signal);
@@ -88,6 +90,10 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
       </> : <>
         <p className={styles.info}>{receipt ? t.confirmed : t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
+        {untracked && <div className={styles.decision} data-untracked-detail>
+          <p>{t.noReceipt}</p>
+          <a href={worldLink(batchId)}>{t.findDispatch}<ChevronRight size={16} aria-hidden /></a>
+        </div>}
         {review && <div className={styles.decision}>
           <strong>{(!service || review.units > 1) && `${review.units.toLocaleString(locale)} ${review.unit} · `}{review.stage}</strong>
           {service?.question && <strong>{t.held}</strong>}
@@ -104,6 +110,10 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           <a href={worldLink(batchId)}>{t.review}<ChevronRight size={16} aria-hidden /></a>
         </div>}
         <dl className={styles.delivery}>
+          {untracked && <>
+            <div><dt>{t.dispatched}</dt><dd><strong>{untracked.units.toLocaleString(locale)} {untracked.unit}</strong></dd></div>
+            <Estimate label={t.dispatchedAt} value={untracked.dispatchedAt} />
+          </>}
           {delivery.direction === "outbound" && <>
             <div><dt>{receipt ? t.delivered : t.shipped}</dt><dd><strong>{delivery.shipped.toLocaleString(locale)} {delivery.unit}</strong></dd></div>
             <div><dt>{t.destination}</dt><dd>{delivery.destination}</dd></div>
@@ -135,13 +145,13 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           </>}
           {delivery.direction === "outbound" && delivery.dispatchEta && delivery.dispatchEta !== delivery.eta &&
             <Estimate label={t.dispatchEta} value={delivery.dispatchEta} />}
-          {receipt && <>
-            <div><dt>{t.lotInput}</dt><dd>{receipt.received.toLocaleString(locale)} {delivery.unit}</dd></div>
-            {receipt.scrap > 0 && <div><dt>{t.productionLoss}</dt><dd>{receipt.scrap.toLocaleString(locale)} {delivery.unit}</dd></div>}
-            <div><dt>{t.supplier}</dt><dd>{receipt.sourceBatchId
-              ? <a href={worldLink(receipt.sourceBatchId)}>{receipt.supplier} · {t.fromOrder}</a> : receipt.supplier}</dd></div>
+          {lot && <>
+            <div><dt>{t.lotInput}</dt><dd>{lot.received.toLocaleString(locale)} {delivery.unit}</dd></div>
+            {lot.scrap > 0 && <div><dt>{t.productionLoss}</dt><dd>{lot.scrap.toLocaleString(locale)} {delivery.unit}</dd></div>}
+            <div><dt>{t.supplier}</dt><dd>{lot.sourceBatchId
+              ? <a href={worldLink(lot.sourceBatchId)}>{lot.supplier} · {t.fromOrder}</a> : lot.supplier}</dd></div>
           </>}
-          {trip && <div><dt>{t.stage}</dt><dd>{trip.stage}</dd></div>}
+          {(trip || untracked) && <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>}
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>

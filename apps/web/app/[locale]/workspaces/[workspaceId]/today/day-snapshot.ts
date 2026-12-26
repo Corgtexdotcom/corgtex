@@ -1,6 +1,6 @@
 import type { DayPages, MemberDay } from "@/lib/member-day";
 
-export function pageQuery({ page, work, trips, requests, stops, stock, votes, consents, confirmed, followup }: DayPages) {
+export function pageQuery({ page, work, trips, requests, stops, stock, votes, consents, confirmed, untracked, followup }: DayPages) {
   return `?page=${page}&work=${work}` + (trips && trips > 1 ? "&trips=" + trips : "")
     + (requests && requests > 1 ? "&requests=" + requests : "")
     + (stops && stops > 1 ? "&stops=" + stops : "")
@@ -8,11 +8,12 @@ export function pageQuery({ page, work, trips, requests, stops, stock, votes, co
     + (votes && votes > 1 ? "&votes=" + votes : "")
     + (consents && consents > 1 ? "&consents=" + consents : "")
     + (confirmed && confirmed > 1 ? "&confirmed=" + confirmed : "")
+    + (untracked && untracked > 1 ? "&untracked=" + untracked : "")
     + (followup && followup > 1 ? "&followup=" + followup : "");
 }
 
 export function nextDeadline(day: MemberDay) {
-  const duties = [...(day.deliveries?.items ?? []), ...(day.confirmed?.items ?? []),
+  const duties = [...(day.deliveries?.items ?? []), ...(day.confirmed?.items ?? []), ...(day.untracked?.items ?? []),
     ...(day.requests?.items ?? []), ...(day.followup?.items ?? []), ...(day.stock?.items ?? [])];
   const expiry = duties.reduce((earliest, duty) =>
     duty.expiresAt ? Math.min(earliest, Date.parse(duty.expiresAt)) : earliest, Infinity);

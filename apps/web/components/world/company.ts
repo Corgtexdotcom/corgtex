@@ -41,6 +41,8 @@ export function deliveryHolds(batch: Batch) {
   return { ...holds, units: balance.holds.reduce((sum, row) => sum + row.units, 0) };
 }
 
+export const untrackedStatus = "Shipped without tracking";
+
 // An inbound receipt names a workstation, not the eventual customer.
 export function outboundSummary(batch: Pick<Batch, "status" | "delivery">) {
   const trip = batch.delivery;

@@ -37,6 +37,13 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
     return { ...work, direction: "completed", requester: batch.supplier, units: batch.units, received: batch.received,
       result: batch.serviceResult } as const;
   }
+  if (flow.finish !== "complete" && batch.status === "shipped" && batch.canAct === false
+    && stage.roleId && batch.stage === flow.stages.length - 1 && batch.untrackedDispatchAt
+    && Number.isFinite(Date.parse(batch.untrackedDispatchAt))
+    && (!batch.delivery || (batch.delivery.direction === "inbound" && arrivedAt))) {
+    return { ...work, direction: "untracked", dispatchedAt: batch.untrackedDispatchAt, units: batch.units,
+      received: batch.received, scrap: batch.scrap, supplier: batch.supplier, sourceBatchId: batch.sourceBatchId } as const;
+  }
   if (!confirmed && batch.canAct !== true) return null;
   if (flow.finish === "complete") {
     if (batch.delivery || (batch.status !== "held" && batch.status !== "active")) return null;

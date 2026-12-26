@@ -97,6 +97,7 @@ export function TrackingOption({ paused = false }: { paused?: boolean }) {
       <label>Destination<input name="destination" required maxLength={120} placeholder="Customer or site" /></label>
       <DeliveryFields />
     </>}
+    {!tracking && <small>Shipping without tracking closes this batch. Turn on tracking now to confirm delivery later.</small>}
   </fieldset>;
 }
 
@@ -136,7 +137,7 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
 }
 
 export function BatchFocusLink({ batch, base, flowPage = 1, focusEnabled }: TripProps) {
-  if ((!batch.canAct && !batch.canReviewDelivery && !batch.serviceResult) || !base || !focusEnabled) return null;
+  if ((!batch.canAct && !batch.canReviewDelivery && !batch.untrackedDispatchAt && !batch.serviceResult) || !base || !focusEnabled) return null;
   return <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>;
 }
 

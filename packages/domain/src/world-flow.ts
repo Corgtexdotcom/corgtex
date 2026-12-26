@@ -90,6 +90,8 @@ export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
   // A named dispatch role may revisit a confirmed shipment in Focus. It stays closed.
   canReviewDelivery?: true;
+  // The current dispatch role can follow up without reopening a closed lot.
+  untrackedDispatchAt?: string;
   serviceUpdate?: ServiceUpdate;
   // Only for the current last desk. This records internal completion, not client acceptance.
   serviceResult?: { completedAt: string; correction?: { requested: string; handoff?: string } };

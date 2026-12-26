@@ -2,6 +2,9 @@ const en = {
   delivery: {
     title: "Delivery", inbound: "Incoming delivery", outbound: "Outgoing delivery",
     confirmed: "Delivery confirmed", delivered: "Delivered", confirmedAt: "Confirmed at", lastEta: "Last ETA",
+    untracked: "Shipped without tracking", dispatched: "Shipped", dispatchedAt: "Shipped at",
+    noReceipt: "Customer receipt is unconfirmed. Ask the dispatch team for proof of delivery.",
+    findDispatch: "Find the dispatch team in World",
     lotInput: "Received for this lot", productionLoss: "Lost before dispatch",
     world: "Back to World", loading: "Checking your work…",
     gone: "This item no longer needs your attention.",
@@ -90,6 +93,9 @@ const es: typeof en = {
   delivery: {
     title: "Entrega", inbound: "Entrega pendiente", outbound: "Envío al cliente",
     confirmed: "Entrega confirmada", delivered: "Entregado", confirmedAt: "Confirmada el", lastEta: "Última hora prevista",
+    untracked: "Envío sin seguimiento", dispatched: "Enviado", dispatchedAt: "Fecha de envío",
+    noReceipt: "La recepción por parte del cliente no está confirmada. Pide al equipo de envíos un comprobante de entrega.",
+    findDispatch: "Busca al equipo de envíos en Mundo",
     lotInput: "Recibido para este lote", productionLoss: "Pérdida antes del envío",
     world: "Volver a Mundo", loading: "Comprobando tu trabajo…",
     gone: "Este elemento ya no requiere tu atención.",
