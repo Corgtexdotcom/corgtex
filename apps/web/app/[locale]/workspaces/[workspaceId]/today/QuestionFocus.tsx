@@ -10,7 +10,8 @@ import styles from "./focus.module.css";
 type Props = { workspaceId: string; memberId: string; stepId: string; base: string };
 type ResponseData = Awaited<ReturnType<typeof readWorldQuestion>>;
 type Item = NonNullable<ResponseData["item"]>;
-type View = Item | "loading" | "unavailable" | "gone" | "sent" | "answered";
+type Revision = NonNullable<ResponseData["revision"]>;
+type View = Item | { revision: Revision } | "loading" | "unavailable" | "gone" | "sent";
 
 async function read(api: string, { memberId, workspaceId, stepId }: Props, signal: AbortSignal): Promise<View> {
   try {
@@ -23,7 +24,7 @@ async function read(api: string, { memberId, workspaceId, stepId }: Props, signa
     if (result.memberId !== memberId || result.workspaceId !== workspaceId) return "gone";
     // A read proves the checkpoint was answered, possibly in another tab.
     // Only a direct acknowledgement confirms this particular submission.
-    if (result.sent) return "answered";
+    if (result.sent && result.revision?.stepId === stepId) return { revision: result.revision };
     return result.item?.stepId === stepId ? result.item : "gone";
   } catch {
     return "unavailable";
@@ -40,14 +41,14 @@ export function QuestionFocus(props: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<"retrySend" | "busy">();
   const [retry, setRetry] = useState(0);
-  const closed = view === "sent" || view === "answered" || view === "gone";
+  const closed = view === "gone";
 
   useEffect(() => {
     if (closed || sending) return;
     return watchVisiblePage(async signal => {
       const result = await read(api, { base, workspaceId, memberId, stepId }, signal);
       if (signal.aborted) return;
-      if (result === "gone" || result === "answered") setText("");
+      if (result === "gone" || (typeof result === "object" && "revision" in result)) setText("");
       setView(result);
     }, 15_000, true);
   }, [api, base, workspaceId, memberId, stepId, closed, sending, retry]);
@@ -83,12 +84,28 @@ export function QuestionFocus(props: Props) {
     <section className={styles.surface}>
       {typeof view === "string" ? <>
         <h1>{t("title")}</h1>
-        <p role="status">{t(view === "answered" && error ? "uncertain" : view)}</p>
+        <p role="status">{t(view)}</p>
         {view === "unavailable" && <button type="button" className={styles.link} onClick={() => {
           setView("loading");
           setRetry(value => value + 1);
         }}>{t("retry")}</button>}
-      </> : <>
+      </> : "revision" in view ? <div data-revision-detail data-revision-status={view.revision.status}>
+        <p className={styles.info}>{view.revision.name} · <time dateTime={view.revision.submittedAt}>
+          {new Date(view.revision.submittedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" })} UTC
+        </time></p>
+        <h1 dir="auto">{view.revision.title}</h1>
+        <p role="status">
+          {error && <>{t("uncertain")} </>}
+          <strong>{t(`revision.${view.revision.status}`)}</strong>{" "}
+          {t(`progress.${view.revision.status}`)}
+        </p>
+        {view.revision.status === "ready" && view.revision.nextStepId &&
+          <a href={base + "/today?focus=1&question=" + encodeURIComponent(view.revision.nextStepId)}>
+            {t("next")}
+          </a>}
+        <h2>{t("recorded")}</h2>
+        <p className={styles.note} dir="auto">{view.revision.feedback}</p>
+      </div> : <>
         <p className={styles.info}>{view.name} · <time dateTime={view.askedAt}>
           {new Date(view.askedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" })} UTC
         </time></p>

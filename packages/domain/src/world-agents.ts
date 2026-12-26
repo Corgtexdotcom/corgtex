@@ -1,7 +1,8 @@
 import { env, prisma, type AppActor } from "@corgtex/shared";
-import type { AgentIdentity, AgentRun, AgentStep, Prisma } from "@prisma/client";
+import type { AgentIdentity, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { isAgentEnabled } from "./agent-config";
+import { readRevisions, worldAgentReview, type RevisionSummary } from "./agent-revisions";
 import { AGENT_REGISTRY } from "./agent-registry";
 import { submitAgentFeedback, triggerAgentRun } from "./agent-runs";
 import { checkBudget } from "./cost-budget";
@@ -24,6 +25,7 @@ export type WorldAgent = {
   status: "AVAILABLE" | "PAUSED" | "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "EXTERNAL" | "DISCONNECTED";
   runId: string | null; stepId: string | null; question: string | null; review: string | null;
   askedAt?: string; otherReviews?: AgentReview[]; moreReviews?: boolean; working?: boolean;
+  revisions?: RevisionSummary[];
   canAsk: boolean; canReply: boolean;
 };
 
@@ -39,38 +41,7 @@ async function access(actor: AppActor, workspaceId: string, db: Prisma.Transacti
   };
 }
 
-const draft = z.object({ title: text(1000), bodyMd: text(100_000) });
-const impact = z.object({ proposalId: text(200), impactSummary: text(100_000) });
-const checkpoint = z.object({ summary: text(4000), detail: z.unknown() });
-
-/** Only present an actionable question when the pending step, model result and
- * advisory checkpoint agree. Never present feedback as proposal approval. */
-export function worldAgentReview(
-  run: Pick<AgentRun, "id" | "agentKey" | "status" | "approvalRequired" | "resultJson">,
-  step: Pick<AgentStep, "id" | "agentRunId" | "name" | "status" | "humanFeedback" | "outputJson">,
-) {
-  if (run.status !== "WAITING_APPROVAL" || !run.approvalRequired || step.agentRunId !== run.id ||
-      step.name !== "approval-checkpoint" || step.status !== "PENDING" || step.humanFeedback !== null) return null;
-  const output = z.object({ question: text(4000) }).safeParse(step.outputJson);
-  const result = z.object({ approvalCheckpoint: checkpoint }).safeParse(run.resultJson);
-  if (!output.success || !result.success || output.data.question !== result.data.approvalCheckpoint.summary) return null;
-  const question = output.data.question;
-  const detail = result.data.approvalCheckpoint.detail;
-  if (run.agentKey === "proposal-drafting") {
-    const proposal = z.object({ prompt: text(8000), proposalDraft: draft }).safeParse(run.resultJson);
-    const copy = z.object({ proposalDraft: draft }).safeParse(detail);
-    if (!proposal.success || !copy.success) return null;
-    const { title, bodyMd } = proposal.data.proposalDraft;
-    if (title !== copy.data.proposalDraft.title || bodyMd !== copy.data.proposalDraft.bodyMd) return null;
-    return { question, review: `${title}\n\n${bodyMd}`, proposalId: null, stepId: step.id };
-  }
-  if (run.agentKey !== "constitution-update-trigger") return null;
-  const proposal = impact.safeParse(run.resultJson);
-  const copy = impact.safeParse(detail);
-  if (!proposal.success || !copy.success || proposal.data.proposalId !== copy.data.proposalId ||
-      proposal.data.impactSummary !== copy.data.impactSummary) return null;
-  return { question, review: proposal.data.impactSummary, proposalId: proposal.data.proposalId, stepId: step.id };
-}
+export { worldAgentReview };
 
 type Activity = Pick<WorldAgent, "status" | "runId" | "question" | "review" | "stepId" | "askedAt" | "otherReviews" | "moreReviews">;
 const reviewLimit = 6;
@@ -166,7 +137,7 @@ async function authoredJobs(workspaceId: string, userId: string) {
   return new Map(jobs.map(job => [job.type.slice("agent.".length), job.status]));
 }
 
-type Selection = { agentId?: string; runIds?: string[]; reviewer?: string };
+type Selection = { agentId?: string; runIds?: string[]; reviewer?: string; revisions?: true | string };
 
 async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], select: Selection = {}) {
   const scope = await access(actor, workspaceId);
@@ -182,7 +153,7 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
   if (!identities.length) return { rows: [], canManageAgents: scope.admin };
   const internal = identities.filter(i => i.memberType === "INTERNAL" && Object.hasOwn(AGENT_REGISTRY, i.agentKey));
   const keys = internal.map(i => i.agentKey);
-  const [assignments, activity, enabled, credentials, workspace, budget, jobs] = await Promise.all([
+  const [assignments, activity, enabled, credentials, workspace, budget, jobs, revisions] = await Promise.all([
     scope.circles && visibleCircleIds.length ? prisma.circleAgentAssignment.findMany({
       where: { agentIdentityId: { in: identities.map(i => i.id) }, circleId: { in: visibleCircleIds }, circle: { workspaceId, archivedAt: null } },
       orderBy: [{ assignedAt: "asc" }, { id: "asc" }],
@@ -196,6 +167,8 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { plan: true } }),
     prisma.modelUsageBudget.findUnique({ where: { workspaceId }, select: { monthlyCostCapUsd: true } }),
     !select.reviewer && scope.review && actor.kind === "user" && keys.length ? authoredJobs(workspaceId, actor.user.id) : new Map<string, "RUNNING" | "PENDING">(),
+    select.revisions && scope.review && scope.actions && actor.kind === "user" && keys.length
+      ? readRevisions(release, keys, actor.user.id, select.revisions === true ? undefined : select.revisions) : undefined,
   ]);
   const safe = await directoryRows(release, "CircleAgentAssignment", assignments);
   const circles = (await release.captureDirectory("Circle", [...new Set(safe.map(a => a.circleId))].map(id => ({ id })))).records;
@@ -213,6 +186,7 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
     const external = identity.memberType === "EXTERNAL";
     const current = !external ? activity.get(agentKey) : undefined;
     const job = !external ? jobs.get(agentKey) : undefined;
+    const history = external ? [] : revisions?.items.filter(item => item.agentKey === agentKey) ?? [];
     const connected = linkedCredentialId && activeCredentials.has(linkedCredentialId);
     // The native worker cannot reserve a maximum spend per invocation. Keep
     // capped identities read-only until it can enforce the declared ceiling.
@@ -226,15 +200,22 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
       question: current?.question ?? null, review: current?.review ?? null,
       askedAt: current?.askedAt, otherReviews: current?.otherReviews, moreReviews: current?.moreReviews,
       working: !!job,
+      revisions: history.length ? history.map(({ stepId, title, submittedAt, status }) => ({ stepId, title, submittedAt, status })) : undefined,
       canAsk: !external && !job && ready && scope.review && agentKey === "proposal-drafting",
       canReply: !external && ready && scope.review && !!current?.stepId,
     };
-    return { identity, agent };
+    const pinned = history.find(item => item.stepId === select.revisions);
+    const detail = pinned && { ...pinned, name };
+    return { identity, agent, detail };
   });
   return release.finish({ rows: projected, canManageAgents: scope.admin }, async tx => {
     const now = await access(actor, workspaceId, tx);
     invariant(now.enabled && now.memberId === scope.memberId && (!scope.review || now.review) && (!scope.admin || now.admin) && (!scope.circles || now.circles),
       403, "FORBIDDEN", "Agent directory access changed.");
+    if (revisions) {
+      invariant(now.actions, 403, "FORBIDDEN", "Work is unavailable.");
+      await revisions.validate(tx);
+    }
     if (select.reviewer) {
       invariant(now.actions, 403, "FORBIDDEN", "Work is unavailable.");
       const steps = projected.flatMap(({ agent }) => questions(agent).map(item => item.stepId));
@@ -250,7 +231,7 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
 }
 
 export async function readWorldAgents(actor: AppActor, workspaceId: string, visibleCircleIds: string[]) {
-  const { rows, canManageAgents } = await project(actor, workspaceId, visibleCircleIds);
+  const { rows, canManageAgents } = await project(actor, workspaceId, visibleCircleIds, { revisions: true });
   return { agents: rows.map(row => row.agent), canManageAgents };
 }
 
@@ -275,13 +256,17 @@ export async function readAgentQuestions(actor: AppActor, workspaceId: string, m
       AND r."agentKey" IN ('proposal-drafting','constitution-update-trigger')
       AND (a.id IS NULL OR a."userId" = ${actor.user.id}) AND (f.id IS NULL OR f."userId" = ${actor.user.id})
     ORDER BY r."createdAt" DESC, r.id DESC LIMIT 200`;
-  if (!candidates.length) return null;
+  if (!candidates.length && !await prisma.agentFeedbackInput.findFirst({
+    where: { workspaceId, userId: actor.user.id }, select: { id: true },
+  })) return null;
   try {
-    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: candidates.map(r => r.id) });
+    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: candidates.map(r => r.id), revisions: true });
     const items = rows.flatMap(({ agent }) => questions(agent)).map(({ name, stepId, review, askedAt, canReply }) =>
       ({ name, stepId, title: review.split("\n", 1)[0].slice(0, 110), askedAt, canReply }));
-    if (!items.length) return null;
-    return { items, more: rows.some(({ agent }) => agent.moreReviews) };
+    const revisions = rows.flatMap(({ agent }) => (agent.revisions ?? []).map(item => ({ ...item, name: agent.name })))
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    if (!items.length && !revisions.length) return null;
+    return { items, revisions, more: rows.some(({ agent }) => agent.moreReviews) };
   } catch (error) {
     if (error instanceof AppError && [403, 404].includes(error.status)) return null;
     throw error;
@@ -305,12 +290,14 @@ export async function readWorldQuestion(actor: AppActor, workspaceId: string, st
     const item = rows.flatMap(({ agent }) => questions(agent)).find(q => q.stepId === stepId);
     if (item) return { workspaceId, memberId, item, sent: false };
   }
-  const receipt = step && await prisma.agentFeedbackInput.findFirst({
-    where: { workspaceId, agentRunId: step.agentRunId, stepId, userId: viewer.userId }, select: { id: true },
-  });
+  if (step?.status === "COMPLETED") {
+    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: [], revisions: stepId });
+    const revision = rows.find(row => row.detail)?.detail;
+    if (revision) return { workspaceId, memberId, item: null, sent: true, revision };
+  }
   const now = await access(actor, workspaceId);
   invariant(now.review && now.actions && now.memberId === memberId, 403, "FORBIDDEN", "Review unavailable.");
-  return { workspaceId, memberId, item: null, sent: !!receipt };
+  return { workspaceId, memberId, item: null, sent: false };
 }
 
 // Check volatile limits before consuming a review. The worker independently
