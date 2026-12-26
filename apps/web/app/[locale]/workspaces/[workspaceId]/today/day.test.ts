@@ -139,6 +139,27 @@ describe("member views", () => {
     expect(render({ ...day, starter: undefined }, locale, true)).toContain("world?batchId=closed&amp;flowPage=5");
     expect(render({ ...example("team"), confirmed: day.confirmed }, locale, true)).not.toContain("West Pier");
   });
+  it.each(["en", "es"] as const)("separates work with a colleague from a finished client request in %s", locale => {
+    const day = example("today");
+    day.starter = { memberId: "me", admin: false, hasPeer: true };
+    day.pages = { ...day.pages, requests: 2, followup: 3 };
+    const item = { label: "Proof", flow: "Studio", unit: "guides", units: 2, received: 3, flowPage: 4, expiresAt: endsAt };
+    day.followup = { items: [
+      { ...item, id: "waiting", stage: "Edit", requester: "South", completedAt: null, change: "Update the hours" },
+      { ...item, id: "done", stage: "Publish", requester: "North", completedAt: now, change: undefined },
+    ], more: true };
+    const html = render(day, locale, true);
+    expect(html).toContain(locale === "en" ? "Client follow-up" : "Seguimiento de clientes");
+    expect(html).toContain("world?batchId=waiting&amp;flowPage=4");
+    expect(html).toContain("Update the hours");
+    expect(html).toContain("today?focus=1&amp;batchId=done&amp;flowPage=4");
+    expect(html).toContain(locale === "en" ? "2 of 3 guides completed" : "Se completaron 2 de 3 guides");
+    expect(html).toContain("requests=2&amp;followup=4#followup");
+    expect(html).not.toContain("data-service-work");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...day, starter: undefined }, locale, true)).toContain("world?batchId=done&amp;flowPage=4");
+    expect(render({ ...example("team"), followup: day.followup }, locale, true)).not.toContain("Update the hours");
+  });
   it.each(["en", "es"] as const)("keeps the client, correction and exact request together in %s", locale => {
     const day = example("today");
     day.pages = { ...day.pages, trips: 2, requests: 3 };

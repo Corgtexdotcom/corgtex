@@ -28,11 +28,16 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   const confirmed = batch.canReviewDelivery === true && batch.canAct === false && batch.status === "shipped"
     && stage.roleId && batch.stage === flow.stages.length - 1 && batch.delivery?.direction === "outbound"
     && arrivedAt && Number.isFinite(Date.parse(arrivedAt));
-  if (!confirmed && batch.canAct !== true) return null;
   const { owners } = update;
   const roleName = owners && stage.roleId && owners.roleId === stage.roleId && owners.circleId === stage.circleId
     ? owners.roleName : undefined;
   const work = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, roleName };
+  if (flow.finish === "complete" && !batch.delivery && batch.status === "shipped" && batch.canAct === false
+    && batch.stage === flow.stages.length - 1 && batch.serviceResult && Number.isFinite(Date.parse(batch.serviceResult.completedAt))) {
+    return { ...work, direction: "completed", requester: batch.supplier, units: batch.units, received: batch.received,
+      result: batch.serviceResult } as const;
+  }
+  if (!confirmed && batch.canAct !== true) return null;
   if (flow.finish === "complete") {
     if (batch.delivery || (batch.status !== "held" && batch.status !== "active")) return null;
     return { ...work, direction: "service", requester: batch.supplier, units: batch.units, question: batch.question,

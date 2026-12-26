@@ -164,6 +164,17 @@ describe("Focus entry from Today", () => {
     await expect(open({ confirmed: "100001" })).rejects.toThrow("not found");
   });
 
+  it("opens the client desk on arrival even when no work is assigned to the new lead", async () => {
+    const followup = { items: [{ id: "closed" }], more: false };
+    mocks.roleWork.mockResolvedValue({ followup });
+    const day = await open({ start: "welcome" });
+    expect(day.type).toBe(DayPanel);
+    expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, followup });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    expect((await open({ followup: "2" }, "team")).props.day).not.toHaveProperty("followup");
+    await expect(open({ followup: "0" })).rejects.toThrow("not found");
+  });
+
   it("opens existing client work on arrival while keeping explicit creation and Team separate", async () => {
     const requests = { items: [{ id: "review" }], more: false };
     mocks.roleWork.mockResolvedValue({ requests });

@@ -60,6 +60,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
   const focusLink = `${base}/today?focus=1&batchId=${encodeURIComponent(batchId)}&flowPage=${flowPage}`;
   const held = delivery && delivery !== "error" && delivery.direction === "held" ? delivery : null;
   const service = delivery && delivery !== "error" && delivery.direction === "service" ? delivery : null;
+  const completed = delivery && delivery !== "error" && delivery.direction === "completed" ? delivery : null;
   const trip = delivery && delivery !== "error" && (delivery.direction === "inbound" || delivery.direction === "outbound")
     ? delivery : null;
   const review = held ?? service;
@@ -118,7 +119,14 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
             <dd><a href="#held-lots">{trip.holds.units.toLocaleString(locale)} {trip.unit}
               <ChevronRight size={16} aria-hidden /></a></dd>
           </div>}
-          {service && <div><dt>{t.requester}</dt><dd dir="auto">{service.requester}</dd></div>}
+          {(service || completed) && <div><dt>{t.requester}</dt><dd dir="auto">{(service ?? completed)?.requester}</dd></div>}
+          {completed && <>
+            <Estimate label={t.completedAt} value={completed.result.completedAt} />
+            {completed.received > 1 && <div><dt>{t.completed}</dt><dd>
+              {completed.units.toLocaleString(locale)} {t.of} {completed.received.toLocaleString(locale)} {completed.unit}
+            </dd></div>}
+            <div><dt>{t.stage}</dt><dd>{completed.stage}</dd></div>
+          </>}
           {(delivery.direction === "held" || delivery.direction === "inbound") &&
             <div><dt>{t.supplier}</dt><dd>{delivery.supplier}</dd></div>}
           {trip && <>
@@ -137,6 +145,14 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
+        {completed && <div className={styles.decision} data-service-result>
+          {completed.result.correction && <>
+            <div><strong>{t.latestChange}</strong><p dir="auto">{completed.result.correction.requested}</p></div>
+            <div><strong>{t.nextHandoff}</strong><p dir="auto">{completed.result.correction.handoff ?? t.noHandoffNote}</p></div>
+          </>}
+          <p>{t.internalOnly}</p>
+          <a href={worldLink(batchId)}>{t.viewActivity}<ChevronRight size={16} aria-hidden /></a>
+        </div>}
         {trip?.holds && trip.holds.units > 0 &&
           <HeldLots holds={trip.holds} unit={trip.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage}
             outbound={trip.direction === "outbound"} />}

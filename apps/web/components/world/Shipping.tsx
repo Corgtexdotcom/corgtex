@@ -136,7 +136,7 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
 }
 
 export function BatchFocusLink({ batch, base, flowPage = 1, focusEnabled }: TripProps) {
-  if ((!batch.canAct && !batch.canReviewDelivery) || !base || !focusEnabled) return null;
+  if ((!batch.canAct && !batch.canReviewDelivery && !batch.serviceResult) || !base || !focusEnabled) return null;
   return <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>;
 }
 
