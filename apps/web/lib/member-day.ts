@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
 import {
-  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, requireWorkspaceMembership, resolveWorkspaceModuleAccess,
+  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, readRoleDeliveries, requireWorkspaceMembership, resolveWorkspaceModuleAccess,
 } from "@corgtex/domain";
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-export type DayPages = { page: number; work: number };
+export type DayPages = { page: number; work: number; trips?: number };
 export const workPageSize = 12;
 
-export function dayPages(page: unknown, work: unknown): DayPages {
+export function dayPages(page: unknown, work: unknown, trips?: unknown): DayPages {
   const parse = (value: unknown) => {
     if (value == null) return 1;
     if (typeof value !== "string" || !/^[1-9]\d{0,7}$/.test(value)) throw new AppError(400, "INVALID_INPUT", "Invalid page.");
     return Number(value);
   };
-  return { page: parse(page), work: parse(work) };
+  const deliveryPage = parse(trips);
+  if (deliveryPage > 100_000) throw new AppError(400, "INVALID_INPUT", "Invalid delivery page.");
+  return { page: parse(page), work: parse(work), ...(deliveryPage > 1 && { trips: deliveryPage }) };
 }
 
 export async function readMemberDay(actor: AppActor, workspaceId: string, view: DayView, pages: DayPages) {
@@ -45,8 +47,10 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   // Resolve names only for assignees whose joins the action reader released.
   const actionOwnerIds = view === "team" ? work.items.flatMap(action =>
     action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
-  const [brief, incomingHandoff] = await Promise.all([
+  const [brief, incomingHandoff, deliveries] = await Promise.all([
     getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options), incoming(),
+    view === "today" && access.roles && access.roles !== "none" && access.circles && access.circles !== "none"
+      ? readRoleDeliveries(actor, workspaceId, membership.id, pages.trips) : null,
   ]);
   if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || brief.hasPeer !== initial.hasPeer || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
@@ -72,7 +76,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     : undefined;
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
     workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
-    ...(incomingHandoff && { incomingHandoff }) };
+    ...(incomingHandoff && { incomingHandoff }), ...(deliveries && { deliveries }) };
   // Recheck all inventories on focus and before printing. The verification
   // response carries no details from any of them.
   const revision = createHash("sha256").update(JSON.stringify([workspaceId, brief.memberId, data])).digest("hex");

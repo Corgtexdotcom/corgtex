@@ -106,6 +106,21 @@ describe("member views", () => {
     expect(html).not.toContain(en.memberDay.noWork);
     expect(pageQuery(day.pages)).toEqual("?page=2&work=5");
   });
+  it.each(["en", "es"] as const)("links the precise role delivery and preserves its page and expiry in %s", locale => {
+    const day = example("today");
+    day.pages.trips = 2;
+    day.deliveries = { items: [{ id: "load", label: "Order 4", stage: "Dispatch", party: "West Pier",
+      units: 8, unit: "kits", flow: "Production", flowPage: 2, direction: "outbound", eta: now,
+      carrier: "Express", expiresAt: endsAt }], more: true };
+    const html = render(day, locale, true);
+    expect(html).toContain("world?batchId=load&amp;flowPage=2");
+    expect(html).toContain(locale === "en" ? "ETA passed" : "Hora prevista superada");
+    expect(html).toContain("West Pier");
+    expect(html).toContain("8 kits · Express");
+    expect(html).toContain("work=1&amp;trips=3#trips");
+    expect(pageQuery(day.pages)).toBe("?page=1&work=1&trips=2");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+  });
   it("omits disabled entry points even on an empty page", () => {
     const html = render({ ...example("today"), practices: false, commitments: false, rows: [], total: 0 });
     expect(html).not.toContain("/actions/commitments");

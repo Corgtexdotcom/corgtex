@@ -13,7 +13,7 @@ import { StartWork } from "./StartWork";
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{
-    page?: string; work?: string; start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
+    page?: string; work?: string; trips?: string; start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
     batchId?: string | string[]; flowPage?: string | string[]; holdPage?: string | string[];
   }>;
 };
@@ -42,7 +42,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       const member = await requireFocusMember(actor, workspaceId);
       return <TaskFocus key={member.id + "/" + action} workspaceId={workspaceId} base={base} initialAction={action} />;
     }
-    const pages = dayPages(search.page, search.work);
+    const pages = dayPages(search.page, search.work, view === "today" ? search.trips : undefined);
     // Focus reads its own assigned queue. Operators keep their ordinary Today view.
     if (view === "today" && search.focus === "1" && actor.kind === "user"
       && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR") {
@@ -55,9 +55,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       return <TaskFocus key={pick ? member.id + "/pick/" + pick : member.id} workspaceId={workspaceId} base={base} initialPick={pick} />;
     }
     const day = await readMemberDay(actor, workspaceId, view, pages);
-    // A first visit should lead to existing offers and assignments.
+    // A first visit should lead to existing offers, assignments and role work.
     // The explicit Start work link always opens the creation form.
-    const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && day.workTotal === 0 && day.total === 0;
+    const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && !day.deliveries && day.workTotal === 0 && day.total === 0;
     if (view === "today" && day.starter && (search.start === "1" || emptyWelcome)) {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;

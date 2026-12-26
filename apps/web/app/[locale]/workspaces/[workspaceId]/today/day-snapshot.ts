@@ -1,12 +1,14 @@
 import type { DayPages, MemberDay } from "@/lib/member-day";
 
-export function pageQuery({ page, work }: DayPages) {
-  return `?page=${page}&work=${work}`;
+export function pageQuery({ page, work, trips }: DayPages) {
+  return `?page=${page}&work=${work}` + (trips && trips > 1 ? "&trips=" + trips : "");
 }
 
 export function nextDeadline(day: MemberDay) {
+  const expiry = day.deliveries?.items.reduce((earliest, trip) =>
+    trip.expiresAt ? Math.min(earliest, Date.parse(trip.expiresAt)) : earliest, Infinity);
   return day.rows.reduce((earliest, row) => row.kind === "practice"
-    ? Math.min(earliest, Date.parse(row.endsAt)) : earliest, Infinity);
+    ? Math.min(earliest, Date.parse(row.endsAt)) : earliest, expiry ?? Infinity);
 }
 
 export async function verifyDay(day: MemberDay, workspaceId: string, signal: AbortSignal) {

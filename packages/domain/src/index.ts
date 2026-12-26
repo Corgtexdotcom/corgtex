@@ -5,6 +5,7 @@ export { requireFocusMember, readActionFocus, requireFocusedActionForWrite, comp
 export { readWorld, readWorldMap, commandWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest, type WorldTask, type WorldSnapshot } from "./world";
 export { canOpenWorld, worldEnabledForWorkspace } from "./world-directory";
 export { hasIncomingWorldHandoff } from "./world-inbox";
+export { readRoleDeliveries } from "./world-operations";
 export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";
 export * from "./commitments";
 export * from "./member-brief";
