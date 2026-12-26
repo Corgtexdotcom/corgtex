@@ -55,11 +55,15 @@ async function permissions(
     return (!stage.circleId || circles.has(stage.circleId))
       && (!stage.roleId || parent.get(stage.roleId) === stage.circleId);
   }
-  function canAct(stage: WorldStage) {
-    return readable(stage) && (viewer.admin || active.some(a => (!a.expiresAt || a.expiresAt > new Date())
-      && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId)));
+  function assigned(stage: WorldStage) {
+    if (!stage.circleId) return undefined;
+    return active.find(a => (!a.expiresAt || a.expiresAt > new Date())
+      && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId));
   }
-  return { readable, canAct, assigned: (stage: WorldStage) => active.find(a => a.roleId === stage.roleId) };
+  function canAct(stage: WorldStage) {
+    return readable(stage) && (viewer.admin || !!assigned(stage));
+  }
+  return { readable, canAct, assigned };
 }
 
 function parseRecord<T>(result: { success: true; data: T } | { success: false }) {
@@ -277,6 +281,33 @@ export async function* readableFlows(tx: Tx, actor: AppActor, workspaceId: strin
 export const inTransit = Prisma.sql`NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
   AND state->'delivery'->>'arrivedAt' IS NULL`;
 export const arrivalOrder = Prisma.sql`ORDER BY (state->'delivery'->>'eta') COLLATE "C", id`;
+
+// Find the move that opened this stage, even after repeated holds and
+// resumes. A below-minimum advance proposes a change while held. Once
+// accepted it is a real move with no note, which ends the previous context.
+export const serviceOpening = Prisma.sql`
+  LEFT JOIN LATERAL (
+    SELECT e.command, e.version FROM "WorldFlowEvent" e
+    WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+      AND e.version <= b.version - CASE WHEN b.state->>'status' = 'held' THEN 1 ELSE 0 END
+      AND (e.command->>'kind' = 'advance' OR e.command->>'decision' = 'rework')
+    ORDER BY e.version DESC LIMIT 1
+  ) opening ON true`;
+
+async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
+  const updates = new Map<string, WorldBatch["serviceUpdate"]>();
+  if (!ids.length) return updates;
+  const rows = await tx.$queryRaw<Pick<Turn, "batchId" | "command" | "version">[]>`
+    SELECT b.id AS "batchId", opening.command, opening.version
+    FROM "WorldBatch" b ${serviceOpening}
+    WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND NOT b.closed
+      AND opening.version IS NOT NULL`;
+  for (const { batchId, command, version } of rows) {
+    if (batchId) updates.set(batchId, serviceUpdate(command, batchId, version));
+  }
+  return updates;
+}
+
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
@@ -346,14 +377,11 @@ export async function readWorldOperations(
         )
       ORDER BY e.version` : [];
     const history = new Map<string, WorldBatch["events"]>();
-    const updates = new Map<string, WorldBatch["serviceUpdate"]>();
+    const updates = await serviceUpdates(tx, workspaceId, shown.filter(b => byId.get(b.flowId)?.finish === "complete")
+      .map(b => b.id));
     const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId" | "dispatchEta">>();
     for (const t of turns) {
       if (!t.batchId) continue;
-      const batch = records.get(t.batchId)!;
-      if (t.version === batch.version && byId.get(batch.flowId)?.finish === "complete") {
-        updates.set(t.batchId, serviceUpdate(t.command, t.batchId, t.version));
-      }
       const command = t.command && typeof t.command === "object" && !Array.isArray(t.command) ? t.command : null;
       if (t.version === 1) {
         const expected = command?.kind === "expect" && order.safeParse(command);
@@ -377,7 +405,7 @@ export async function readWorldOperations(
       const current = byId.get(flowId)!.stages[data.stage];
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
       const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
-      const update = data.status === "active" && updates.get(id);
+      const update = updates.get(id);
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
         canAct, events: history.get(id) ?? [] });
     }

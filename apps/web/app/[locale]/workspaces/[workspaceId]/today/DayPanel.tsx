@@ -87,17 +87,22 @@ function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
       <div className={styles.loads}>
         {!day.requests.items.length && <p>{t("outOfRange")}</p>}
         {day.requests.items.map(item => {
-          const message = item.question ?? item.update?.note;
-          const status = item.question ? "decisionNeeded" : item.update?.kind === "returned" ? "changesRequested"
-            : item.update ? "handoffNoteLabel" : "readyForYou";
+          const context = item.update?.kind === "returned" ? "changesRequested" : "handoffNoteLabel";
           return (
             <a key={item.id} data-request={item.id} className={styles.load}
               href={`${base}/world?batchId=${encodeURIComponent(item.id)}&flowPage=${item.flowPage}`}>
               <span className={styles.sub}>{item.flow} · {item.stage}</span>
               <strong dir="auto">{item.label}</strong>
               <span>{item.requester}{item.units > 1 && " · " + item.units.toLocaleString(locale) + " " + item.unit}</span>
-              <b className={styles.requestState}>{t(status)}</b>
-              {message && <span dir="auto" className={styles.requestNote}>{message}</span>}
+              {item.question && <>
+                <b className={styles.requestState}>{t("decisionNeeded")}</b>
+                <span dir="auto" className={styles.requestNote}>{item.question}</span>
+              </>}
+              {item.update && <>
+                <b className={styles.requestState}>{t(context)}</b>
+                <span dir="auto" className={styles.requestNote}>{item.update.note}</span>
+              </>}
+              {!item.question && !item.update && <b className={styles.requestState}>{t("readyForYou")}</b>}
               <span className={styles.category}>{t("reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
             </a>
           );

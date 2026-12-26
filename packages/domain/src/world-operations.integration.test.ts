@@ -111,6 +111,39 @@ describe("World production operations", () => {
     expect(await requests(partner)).toEqual([]);
   });
 
+  it("keeps the stage note across holds for a circle duty and retires it when the stage changes", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { circleId } = create.stages[2];
+    const { flowId } = await command(admin.actor, workspaceId, {
+      ...create, finish: "complete", stages: [create.stages[0], { name: "Shared review", circleId, minYield: 90 },
+        { ...create.stages[0], name: "Close" }],
+    });
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    const update = { kind: "handoff", note: "Use the glossary." };
+    await command(owner.actor, workspaceId, { ...advance(batchId, 1), note: update.note });
+    const requests = async (viewer: typeof owner) =>
+      (await readRoleWork(viewer.actor, workspaceId, viewer.memberId))?.requests?.items ?? [];
+    const selected = async () =>
+      (await readWorldUpdate(partner.actor, workspaceId, { part: "operations", batchId })).changes.selectedBatch;
+    expect(await requests(owner)).toEqual([]);
+    expect(await requests(partner)).toMatchObject([{ id: batchId, stage: "Shared review", update }]);
+    const release = (version: number) => command(partner.actor, workspaceId, {
+      requestId: randomUUID(), kind: "resolve", decision: "release", version, batchId, note: "Confirmed.",
+    });
+    const question = "Is this the new edition?";
+    await command(partner.actor, workspaceId, { requestId: randomUUID(), kind: "hold", version: 2, batchId, question });
+    expect(await requests(partner)).toMatchObject([{ id: batchId, question, update }]);
+    expect(await selected()).toMatchObject({ canAct: true, question, serviceUpdate: update });
+    await release(3);
+    expect(await requests(partner)).toMatchObject([{ id: batchId, question: null, update }]);
+    await command(partner.actor, workspaceId, advance(batchId, 4, 80));
+    expect(await selected()).toMatchObject({ status: "held", proposedUnits: 80, serviceUpdate: update });
+    await release(5);
+    expect(await requests(partner)).toEqual([]);
+    expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Close", update: undefined }]);
+    expect((await selected())?.serviceUpdate).toBeUndefined();
+  });
+
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
     const { workspaceId, admin, owner, partner, observer, create, receivingRole } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);

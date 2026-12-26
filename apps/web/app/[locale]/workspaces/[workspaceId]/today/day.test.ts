@@ -125,10 +125,12 @@ describe("member views", () => {
     const day = example("today");
     day.pages = { ...day.pages, trips: 2, requests: 3 };
     day.requests = { items: [{ id: "north", label: "Release", stage: "Editing", requester: "North Gallery",
-      units: 1, unit: "piece", flow: "Exhibition", flowPage: 4, question: null, expiresAt: endsAt,
+      units: 1, unit: "piece", flow: "Exhibition", flowPage: 4, question: "Which edition?", expiresAt: endsAt,
       update: { kind: "returned", note: "Restore the artist credit." } }], more: true };
     const html = render(day, locale, true);
     expect(html).toContain((locale === "en" ? en : es).memberDay.changesRequested);
+    expect(html).toContain((locale === "en" ? en : es).memberDay.decisionNeeded);
+    expect(html).toContain("Which edition?");
     expect(html).toContain("North Gallery");
     expect(html).toContain("Restore the artist credit.");
     expect(html).toContain("world?batchId=north&amp;flowPage=4");

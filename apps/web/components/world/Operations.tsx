@@ -487,12 +487,12 @@ function BatchDetails(props: BatchProps) {
         ? <p>{count(batch.units)} {flow.unit} from the final receipt</p>
         : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} {service ? "not completed" : "recorded as lost"}</small>}
-    {service && batch.status === "active" && <>
+    {service && !closed && <>
       {batch.serviceUpdate && <div className={s.block} data-service-update={batch.serviceUpdate.kind}>
         <h3>{batch.serviceUpdate.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
         <p dir="auto">{batch.serviceUpdate.note}</p>
       </div>}
-      <BatchFocusLink {...props} />
+      {!batch.question && <BatchFocusLink {...props} />}
     </>}
     {batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
@@ -570,11 +570,12 @@ function Route(props: RouteProps) {
   const index = focus.kind === "stage" ? focus.stage : undefined;
   const stage = index === undefined ? undefined : flow.stages[index];
   const { received, shipped, inProgress, scrap } = flow.totals;
+  const here = index === undefined ? undefined : flow.totals.stages[index];
   return <>
     {stage && index !== undefined && <small className={s.eyebrow}>Stage {index + 1} of {flow.stages.length}</small>}
     <h2>{stage?.name ?? flow.title}</h2>
-    {stage ? <p className={s.muted}>{stage.minYield ? `Minimum yield ${stage.minYield}% · ` : ""}
-      {count(flow.totals.stages[index!].units)} {flow.unit} here</p>
+    {stage && here ? <p className={s.muted}>{stage.minYield ? `Minimum yield ${stage.minYield}% · ` : ""}
+      {flow.finish === "complete" && here.units === 1 ? "1 request" : `${count(here.units)} ${flow.unit}`} here</p>
       : <div className={s.block}>
         <small className={s.eyebrow}>Output</small>
         <h3>{flow.output}</h3>

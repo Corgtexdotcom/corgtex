@@ -4,7 +4,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import { batchState, serviceUpdate } from "./world-flow";
-import { arrivalOrder, inTransit, readableFlows } from "./world-operations";
+import { arrivalOrder, inTransit, readableFlows, serviceOpening } from "./world-operations";
 
 type Tx = Prisma.TransactionClient;
 type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
@@ -21,6 +21,8 @@ async function routesForMember(tx: Tx, actor: AppActor, workspaceId: string, vie
   const services = new Map<string, Route>();
   for await (const { def, access, flowPage } of readableFlows(tx, actor, workspaceId, { ...viewer, admin: false }, circles)) {
     def.stages.forEach((stage, position) => {
+      // Physical arrivals remain personal only for named receiving and dispatch roles.
+      if (def.finish !== "complete" && !stage.roleId) return;
       const seat = access.assigned(stage);
       if (!seat) return;
       const route = { flowId: def.id, flowPage, flow: def.title, unit: def.unit, stage: stage.name, position,
@@ -71,27 +73,22 @@ async function roleArrivals(tx: Tx, workspaceId: string, { inbound, outbound }: 
 async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes, page: number) {
   if (!services.size) return null;
   const routes = [...services.values()];
-  const rows = await tx.$queryRaw<(Load & { version: number; command: Prisma.JsonValue | null })[]>`
-    SELECT b.id, b."flowId", b.label, b.version, b.state, latest.command
+  const rows = await tx.$queryRaw<(Load & { version: number | null; command: Prisma.JsonValue })[]>`
+    SELECT b.id, b."flowId", b.label, opening.version, b.state, opening.command
     FROM "WorldBatch" b
     JOIN unnest(${routes.map(r => r.flowId)}::text[], ${routes.map(r => String(r.position))}::text[]) AS duty(flow, stage)
       ON duty.flow = b."flowId" AND duty.stage = b.state->>'stage'
-    LEFT JOIN LATERAL (
-      SELECT e.command FROM "WorldFlowEvent" e
-      WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
-        AND e.version = b.version AND e.command->>'kind' IN ('advance','resolve')
-      LIMIT 1
-    ) latest ON true
+    ${serviceOpening}
     WHERE b."workspaceId" = ${workspaceId} AND NOT b.closed AND b.state->>'status' IN ('held','active')
     ORDER BY CASE WHEN b.state->>'status' = 'held' THEN 0
-      WHEN latest.command->>'decision' = 'rework' THEN 1 ELSE 2 END, b."updatedAt", b.id
+      WHEN opening.command->>'decision' = 'rework' THEN 1 ELSE 2 END, b."updatedAt", b.id
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
   const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, command, version }) => {
-    const { stage, supplier, question, units, status } = readState(state);
+    const { stage, supplier, question, units } = readState(state);
     const route = services.get(flowId + "/" + stage);
     invariant(route, 409, "SOURCE_CHANGED", "Request stage changed.");
-    const update = status === "active" ? serviceUpdate(command, id, version) : undefined;
+    const update = version === null ? undefined : serviceUpdate(command, id, version);
     return { id, label, requester: supplier, question, update, units, unit: route.unit, stage: route.stage,
       flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
