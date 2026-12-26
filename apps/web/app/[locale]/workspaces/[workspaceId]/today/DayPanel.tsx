@@ -17,9 +17,10 @@ function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
   const more = { page: day.more, trips: day.deliveries?.more, confirmed: day.confirmed?.more, requests: day.requests?.more,
-    followup: day.followup?.more, stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more, work: day.workMore }[section];
+    followup: day.followup?.more, stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more,
+    consents: day.consents?.more, work: day.workMore }[section];
   const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
-    stops: "shiftChanges", votes: "myVotes", confirmed: "confirmedDeliveries", followup: "clientFollowup", work: "work" } as const;
+    stops: "shiftChanges", votes: "myVotes", consents: "myConsents", confirmed: "confirmedDeliveries", followup: "clientFollowup", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -42,7 +43,7 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
     : `${base}/actions/commitments?thread=${encodeURIComponent(row.id)}`;
   const label = row.kind === "practice" ? practice(`method.${row.method}`) : t(row.offer);
   const active = row.kind === "practice" && row.phase === "ACTIVE";
-  const datedLabel = row.kind === "practice" && (row.method === "SHIFT" || row.method === "BALLOT")
+  const datedLabel = row.kind === "practice" && (row.method === "SHIFT" || row.method === "BALLOT" || row.method === "CONSENT")
     ? t("openDatedRecord", { title: row.title, date: format.format(new Date(row.endsAt)) + " UTC" }) : undefined;
   return (
     <article className={styles.entry} data-signal={row.signal} data-item={row.id}>
@@ -61,6 +62,11 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
       ) : (
         <>
           <p className={styles.terms}><b>{practice(active ? "now" : row.phase === "REVIEW" ? "previousTerms" : "proposed")}</b> {row.terms}</p>
+          {row.consentRevision && (
+            <p className={styles.sub}>{practice("revision", { number: row.consentRevision })}
+              {row.consentRevision > 1 && row.signal === "RESPOND" && <> · {practice("respondAgain")}</>}
+            </p>
+          )}
           {row.method === "ADVICE" && row.ceilingCents !== undefined && (
             <p><b>{row.quoteRevision ? practice("numberedLimit", { number: row.quoteRevision }) : practice("quoteLimit")}</b> {row.amountCents === undefined ? practice("noQuote") : money.format(row.amountCents / 100)} / {money.format(row.ceilingCents / 100)}</p>
           )}
@@ -114,42 +120,51 @@ function ShiftChanges({ day, base }: Pick<SectionProps, "day" | "base">) {
   );
 }
 
-function MyVotes({ day, base }: Pick<SectionProps, "day" | "base">) {
+function MyResponses({ day, base, section }: Pick<SectionProps, "day" | "base"> & { section: "votes" | "consents" }) {
   const t = useTranslations("memberDay");
   const practice = useTranslations("practices");
   const locale = useLocale();
-  if (day.view !== "today" || !day.votes) return null;
+  const responses = day[section];
+  if (day.view !== "today" || !responses) return null;
+  const consent = section === "consents";
+  const Icon = consent ? CheckCheck : Vote;
+  const heading = "my-" + section + "-heading";
   const format = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
   return (
-    <section id="votes" className={styles.trips} data-my-votes aria-labelledby="my-votes-heading">
-      <h2 id="my-votes-heading">{t("myVotes")}</h2>
+    <section id={section} className={styles.trips} data-my-votes={!consent || undefined}
+      data-my-consents={consent || undefined} aria-labelledby={heading}>
+      <h2 id={heading}>{t(consent ? "myConsents" : "myVotes")}</h2>
       <div className={styles.loads}>
-        {!day.votes.items.length && <p>{t("outOfRange")}</p>}
-        {day.votes.items.map(vote => {
-          const active = vote.phase === "ACTIVE";
-          const date = format.format(new Date(vote.endsAt)) + " UTC";
+        {!responses.items.length && <p>{t("outOfRange")}</p>}
+        {responses.items.map(item => {
+          const active = item.phase === "ACTIVE";
+          const date = format.format(new Date(item.endsAt)) + " UTC";
           return (
-            <article key={vote.id} data-ballot={vote.id} className={styles.record}>
-              <p className={styles.category}><Vote size={17} aria-hidden />{practice(`phase.${vote.phase}`)}</p>
-              <h3 dir="auto">{vote.title}</h3>
-              <p>{practice("recordedVote")} · <b>{practice(`choice.${vote.choice}`)}</b></p>
+            <article key={item.id} data-ballot={consent ? undefined : item.id} data-consent={consent ? item.id : undefined} className={styles.record}>
+              <p className={styles.category}><Icon size={17} aria-hidden />{practice(`phase.${item.phase}`)}</p>
+              <h3 dir="auto">{item.title}</h3>
+              <p>{item.consentRevision && <>{practice("revision", { number: item.consentRevision })} · </>}
+                {item.choice ? <>{practice(consent ? "recordedResponse" : "recordedVote")} · <b>{practice(`choice.${item.choice}`)}</b></>
+                  : practice("noResponse")}
+              </p>
               <p className={styles.boundary}>
                 <b>{practice(active ? "now" : "fallbackNow")}</b>
-                <bdi dir="auto">{active ? vote.terms : vote.fallback}</bdi>
+                <bdi dir="auto">{active ? item.terms : item.fallback}</bdi>
               </p>
-              {!active && <p className={styles.terms}><b>{practice(vote.phase === "OPEN" ? "proposed" : "previousTerms")}</b>
-                <bdi dir="auto">{vote.terms}</bdi>
+              {active && consent && <p className={styles.terms}><b>{practice("after")}</b> <bdi dir="auto">{item.fallback}</bdi></p>}
+              {!active && <p className={styles.terms}><b>{practice(item.phase === "OPEN" ? "proposed" : "previousTerms")}</b>
+                <bdi dir="auto">{item.terms}</bdi>
               </p>}
-              <p className={styles.sub}>{practice("scheduledEnd")} <time dateTime={vote.endsAt}>{date}</time></p>
-              <a className={styles.go} href={`${base}/practices?case=${encodeURIComponent(vote.id)}`}
-                aria-label={t("openDatedRecord", { title: vote.title, date })}>
+              <p className={styles.sub}>{practice("scheduledEnd")} <time dateTime={item.endsAt}>{date}</time></p>
+              <a className={styles.go} href={`${base}/practices?case=${encodeURIComponent(item.id)}`}
+                aria-label={t("openDatedRecord", { title: item.title, date })}>
                 {t("openRecord")} <ArrowRight size={16} aria-hidden />
               </a>
             </article>
           );
         })}
       </div>
-      <Paging day={day} section="votes" />
+      <Paging day={day} section={section} />
     </section>
   );
 }
@@ -482,6 +497,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {world && <a href={base + "/world"}>{t("world")}</a>}
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
+          {!team && day.consents && pending && <a href="#consents">{t("myConsents")}</a>}
           {!team && day.votes && pending && <a href="#votes">{t("myVotes")}</a>}
           {!team && day.confirmed && pending && <a href="#confirmed">{t("confirmedDeliveries")}</a>}
           {!team && day.followup && pending && <a href="#followup">{t("clientFollowup")}</a>}
@@ -503,7 +519,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         <ClientRequests day={day} base={base} />
         <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
-        {!pending && <MyVotes day={day} base={base} />}
+        {!pending && <MyResponses section="consents" day={day} base={base} />}
+        {!pending && <MyResponses section="votes" day={day} base={base} />}
         {!pending && <ClientFollowup day={day} base={base} />}
         {!pending && <ConfirmedDeliveries day={day} base={base} />}
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
@@ -523,7 +540,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           </section>
           {!workFirst && <Work day={day} base={base} checked={checked} />}
         </div>
-        {pending && <MyVotes day={day} base={base} />}
+        {pending && <MyResponses section="consents" day={day} base={base} />}
+        {pending && <MyResponses section="votes" day={day} base={base} />}
         {pending && <ClientFollowup day={day} base={base} />}
         {pending && <ConfirmedDeliveries day={day} base={base} />}
       </div>

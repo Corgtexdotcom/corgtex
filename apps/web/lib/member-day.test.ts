@@ -75,16 +75,16 @@ describe("member day paging", () => {
     await expect(read()).rejects.toMatchObject(changed);
   });
 
-  it("verifies the selected ballot page and invalidates an in-flight change to the result", async () => {
-    const pages = dayPages(null, null, { votes: "2" });
+  it.each(["votes", "consents"])("verifies the %s page and invalidates an in-flight change to the result", async section => {
+    const pages = dayPages(null, null, { [section]: "2" });
     const fetch = () => readMemberDay(actor, "studio", "today", pages);
     const before = await fetch();
-    expect(mocks.brief).toHaveBeenCalledWith(actor, "studio", expect.objectContaining({ votes: 2 }));
-    mocks.brief.mockResolvedValue({ ...brief, votes: { items: [{ id: "east", phase: "ACTIVE" }], more: false } });
+    expect(mocks.brief).toHaveBeenCalledWith(actor, "studio", expect.objectContaining({ [section]: 2 }));
+    mocks.brief.mockResolvedValue({ ...brief, [section]: { items: [{ id: "east", phase: "ACTIVE" }], more: false } });
     expect((await fetch()).revision).not.toBe(before.revision);
     mocks.brief.mockResolvedValueOnce(brief);
     await expect(fetch()).rejects.toMatchObject(changed);
-    expect(() => dayPages(null, null, { votes: "100001" })).toThrow();
+    expect(() => dayPages(null, null, { [section]: "100001" })).toThrow();
   });
 
   it("requests the current member's live work from its own selected page", async () => {

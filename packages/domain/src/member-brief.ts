@@ -28,13 +28,15 @@ export type MemberBriefRow = Summary & ({
   fallback: string;
   source: string;
   quoteRevision?: number;
+  consentRevision?: number;
   amountCents?: number;
   ceilingCents?: number;
 });
 
 type ShiftStop = Summary & { fallback: string; reason: string; endedAt: string; endsAt: string };
-type RecordedVote = Summary & Pick<PracticeState, "endsAt" | "fallback" | "phase"> & {
-  choice: PracticeState["decisions"][string];
+type RecordedResponse = Summary & Pick<PracticeState, "endsAt" | "fallback" | "phase"> & {
+  choice: PracticeState["decisions"][string] | null;
+  consentRevision?: number;
 };
 
 export type MemberBrief = {
@@ -46,13 +48,15 @@ export type MemberBrief = {
   hasMore: boolean;
   items: MemberBriefRow[];
   shiftStops?: { items: ShiftStop[]; more: boolean };
-  votes?: { items: RecordedVote[]; more: boolean };
+  votes?: { items: RecordedResponse[]; more: boolean };
+  consents?: { items: RecordedResponse[]; more: boolean };
   ownerLabels?: Record<string, string>;
   hasPeer?: boolean;
 };
 
 type Options = {
-  view: View; practices: boolean; commitments: boolean; page?: number; stops?: number; votes?: number; actionOwnerIds?: string[];
+  view: View; practices: boolean; commitments: boolean; page?: number; stops?: number; votes?: number;
+  consents?: number; actionOwnerIds?: string[];
 };
 type Tx = Prisma.TransactionClient;
 const pageSize = 20;
@@ -125,23 +129,32 @@ function resolvePractice({ memberId, isAdmin, now, people }: Reader, head: Pract
   return { context, state: effectivePractice(head.state as PracticeState, context) };
 }
 
-// Use the current ballot, not individual response events. A correction replaces
-// the previous vote, and a decision can change what applies after the voter left.
-async function recordedVotes(reader: Reader, page: number): Promise<MemberBrief["votes"]> {
+// Only the current terms can carry a response. Unanswered revisions appear in
+// work until they close. Then earlier participants can still find the outcome.
+async function recordedResponses(reader: Reader, method: "BALLOT" | "CONSENT", page: number) {
   const { tx, workspaceId, memberId, people } = reader;
   const viewer = people.get(memberId);
   if (!viewer) return;
   const limit = 3;
   const heads = await tx.$queryRaw<PracticeHead[]>`
-    SELECT "caseId", version, state, epochs FROM "PracticeTurn"
-    WHERE "workspaceId" = ${workspaceId} AND "isCurrent"
-      AND state->>'method' = 'BALLOT' AND state->'decisions'->>${memberId}::text IS NOT NULL
-      AND epochs->>${memberId}::text = ${String(viewer.practiceEpoch)}
-    ORDER BY "createdAt" DESC, "caseId" ASC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`;
+    SELECT t."caseId", t.version, t.state, t.epochs FROM "PracticeTurn" t
+    WHERE t."workspaceId" = ${workspaceId} AND t."isCurrent" AND t.state->>'method' = ${method}
+      AND t.epochs->>${memberId}::text = ${String(viewer.practiceEpoch)}
+      AND (t.state->'decisions'->>${memberId}::text IS NOT NULL OR (
+        t.state->>'method' = 'CONSENT' AND t.state->>'revision' <> '1'
+        AND (t.state->>'phase' IN ('STOPPED', 'EXPIRED') OR t."endsAt" <= (${new Date(reader.now)}::timestamptz AT TIME ZONE 'UTC'))
+        AND EXISTS (
+          SELECT 1 FROM "PracticeTurn" h
+          WHERE h."workspaceId" = t."workspaceId" AND h."caseId" = t."caseId"
+            AND h."actorMemberId" = ${memberId} AND h.step->>'kind' = 'RESPOND'
+        )
+      ))
+    ORDER BY t."createdAt" DESC, t."caseId" ASC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`;
   if (!heads.length && page === 1) return;
   const items = heads.slice(0, limit).map(head => {
-    const { phase, title, terms, fallback, endsAt, decisions } = resolvePractice(reader, head).state;
-    return { id: head.caseId, version: head.version, title, terms, fallback, endsAt, phase, choice: decisions[memberId] };
+    const { phase, title, terms, fallback, endsAt, decisions, revision } = resolvePractice(reader, head).state;
+    return { id: head.caseId, version: head.version, title, terms, fallback, endsAt, phase, choice: decisions[memberId] ?? null,
+      ...(method === "CONSENT" && { consentRevision: revision }) };
   });
   return { items, more: heads.length > limit };
 }
@@ -179,6 +192,7 @@ async function collectPractices(reader: Reader, view: View) {
         kind: "practice", id: head.caseId, version: head.version, method, phase, signal, title, terms, endsAt, fallback, source,
         lead: activeIds.includes(leadId) ? people.get(leadId)?.name ?? null : null,
         owner: ownerId ? people.get(ownerId)?.name ?? null : null,
+        ...(method === "CONSENT" && { consentRevision: state.revision }),
         ...(method === "ADVICE" && { amountCents, ceilingCents, quoteRevision: amountCents === undefined ? undefined : state.revision }),
       });
     }
@@ -226,10 +240,11 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
   const page = opts.page ?? 1;
   const stops = opts.stops ?? 1;
   const votesPage = opts.votes ?? 1;
+  const consentsPage = opts.consents ?? 1;
   const end = page * pageSize;
   const { view } = opts;
   invariant((view === "today" || view === "team") && Number.isSafeInteger(end) && Number.isInteger(page) && page > 0
-    && [stops, votesPage].every(n => Number.isInteger(n) && n > 0 && n <= 100_000)
+    && [stops, votesPage, consentsPage].every(n => Number.isInteger(n) && n > 0 && n <= 100_000)
     && typeof opts.practices === "boolean" && typeof opts.commitments === "boolean",
   400, "INVALID_INPUT", "Invalid brief settings.");
   return prisma.$transaction(async tx => {
@@ -255,6 +270,7 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
     let ownerLabels: Record<string, string> | undefined;
     let shiftStops: MemberBrief["shiftStops"];
     let votes: MemberBrief["votes"];
+    let consents: MemberBrief["consents"];
     let hasPeer: boolean | undefined;
     if (offers || opts.practices || ownerIds?.length) {
       const people = await memberRoster(tx, practiceMemberWhere(workspaceId));
@@ -270,11 +286,13 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
       if (opts.practices) await collectPractices(reader, view);
       if (view === "today" && opts.practices) {
         shiftStops = await stoppedShifts(reader, stops);
-        votes = await recordedVotes(reader, votesPage);
+        votes = await recordedResponses(reader, "BALLOT", votesPage);
+        consents = await recordedResponses(reader, "CONSENT", consentsPage);
       }
     }
     const items = Array.from(groups).sort(([a], [b]) => a - b).flatMap(([, rows]) => rows).slice(end - pageSize, end);
     return { view, memberId, now, page, total, hasMore: total > end, items, ...(ownerLabels && { ownerLabels }),
-      ...(shiftStops && { shiftStops }), ...(votes && { votes }), ...(hasPeer !== undefined && { hasPeer }) };
+      ...(shiftStops && { shiftStops }), ...(votes && { votes }), ...(consents && { consents }),
+      ...(hasPeer !== undefined && { hasPeer }) };
   }, { isolationLevel: "RepeatableRead" });
 }

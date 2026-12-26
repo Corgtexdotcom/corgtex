@@ -6,7 +6,7 @@ import type { PracticeBoard, PracticeState } from "@corgtex/domain";
 import en from "@/messages/en.json";
 import es from "@/messages/es.json";
 import { PracticePanel } from "./PracticePanel";
-import { ballotDraftKey } from "./practice-input";
+import { responseDraftKey } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -93,21 +93,53 @@ describe("practice handoff", () => {
     expect(complete).toContain('data-step="DECIDE"');
   });
 
-  it("keeps drafts only across other members’ responses to the same open ballot", () => {
-    const record = exampleBoard({ method: "BALLOT", eligibleIds: ["A", "lead"], rule: "MAJORITY" }).items[0];
+  it.each(["en", "es"] as const)("compares only the previous revision and latest personal response before answering in %s", locale => {
+    const board = exampleBoard({ revision: 3 }, "A");
+    const record = board.items[0];
+    const at = board.now;
+    record.events = [
+      { version: 2, actorId: "A", at, step: { kind: "RESPOND", choice: "YES", evidence: "Old reply" } },
+      { version: 3, actorId: "lead", at, step: { kind: "REVISE", terms: "East gate", evidence: "Road works" } },
+      { version: 4, actorId: "A", at, step: { kind: "RESPOND", choice: "NO", evidence: "Wrong turn" } },
+      { version: 5, actorId: "A", at, step: { kind: "RESPOND", choice: "BLOCK", evidence: "No ramp" } },
+      { version: 6, actorId: "lead", at, step: { kind: "REVISE", terms: record.state.terms, evidence: "New ramp" } },
+    ];
+    record.version = 6;
+    const t = (locale === "en" ? en : es).practices;
+    const review = () => render({}, locale, "A", true, board).split("data-consent-review")[1]?.split('name="choice"')[0];
+    for (const label of ["East gate", "No ramp", "New ramp", t.respondAgain, t.responseVisibility]) expect(review()).toContain(label);
+    expect(review()).not.toContain("Wrong turn");
+    record.events.splice(2, 2);
+    expect(review()).not.toContain(t.earlierResponse);
+    record.state.decisions.A = "YES";
+    expect(review()).toContain(t.recordedResponse);
+    expect(review()).not.toContain(t.respondAgain);
+    record.activeIds = ["lead"];
+    expect(review()).toBeUndefined();
+  });
+
+  it.each(["BLOCK", "NO", "ABSTAIN"] as const)("allows revision after %s even with replies missing", choice => {
+    const html = render({ eligibleIds: ["A", "lead"], decisions: { A: choice } });
+    expect(html).toContain("Nia can revise the terms");
+    expect(html).not.toContain('data-step="DECIDE"');
+  });
+
+  it.each(["BALLOT", "CONSENT"] as const)("keeps drafts only across peer responses on the same %s revision", method => {
+    const record = exampleBoard({ method, eligibleIds: ["A", "lead"], rule: method === "BALLOT" ? "MAJORITY" : undefined }).items[0];
     const vote = { at: record.state.openedAt, step: { kind: "RESPOND", choice: "YES", evidence: "OK" } } as const;
     record.events.push({ ...vote, version: 2, actorId: "A" });
-    const key = ballotDraftKey(record, "A");
+    const key = responseDraftKey(record, "A");
     expect(key).toBeTruthy();
     record.events.push({ ...vote, version: ++record.version, actorId: "lead" });
-    expect(ballotDraftKey(record, "A")).toBe(key);
-    expect(ballotDraftKey(record, "lead")).not.toBe(key);
-    expect(ballotDraftKey({ ...record, caseId: "b" }, "A")).not.toBe(key);
-    expect(ballotDraftKey({ ...record, activeIds: ["lead"] }, "A")).toBeNull();
+    expect(responseDraftKey(record, "A")).toBe(key);
+    expect(responseDraftKey({ ...record, state: { ...record.state, revision: 2 } }, "A")).not.toBe(key);
+    expect(responseDraftKey(record, "lead")).not.toBe(key);
+    expect(responseDraftKey({ ...record, caseId: "b" }, "A")).not.toBe(key);
+    expect(responseDraftKey({ ...record, activeIds: ["lead"] }, "A")).toBeNull();
     record.events.push({ ...vote, version: ++record.version, actorId: "A" });
-    expect(ballotDraftKey(record, "A")).not.toBe(key);
+    expect(responseDraftKey(record, "A")).not.toBe(key);
     record.state.phase = "REVIEW";
-    expect(ballotDraftKey(record, "A")).toBeNull();
+    expect(responseDraftKey(record, "A")).toBeNull();
   });
 
   it("shows the amount and limit together and requires advice before deciding", () => {

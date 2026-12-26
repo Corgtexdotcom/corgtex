@@ -32,6 +32,61 @@ async function setup() {
 }
 
 describe("member brief in a real workspace", () => {
+  it("replaces a consent receipt with a fresh request and keeps the outcome even after a missed revision", () =>
+    runWithPracticeClock(start, async () => {
+      const { workspaceId, owner, partner, observer, open, read, send } = await setup();
+      const { caseId } = await open({ method: "CONSENT", eligibleIds: [partner.memberId, observer.memberId] });
+      await send(partner, caseId, 1, { kind: "RESPOND", choice: "BLOCK", evidence: "Missing driver" });
+      const first = await read(partner);
+      expect(first.total).toBe(0);
+      expect(first.consents?.items).toMatchObject([{ id: caseId, choice: "BLOCK", consentRevision: 1, phase: "OPEN" }]);
+      expect(JSON.stringify(first)).not.toContain("Missing driver");
+      expect((await read(owner)).items[0]).toMatchObject({ signal: "REVISE" });
+      expect(await read(partner, team)).not.toHaveProperty("consents");
+      expect(await read(partner, { ...today, practices: false })).not.toHaveProperty("consents");
+      await send(owner, caseId, 2, { kind: "REVISE", terms: "Sunday", evidence: "Driver available" });
+      const revised = await read(partner);
+      expect(revised).not.toHaveProperty("consents");
+      expect(revised.items).toMatchObject([{ id: caseId, signal: "RESPOND", consentRevision: 2, terms: "Sunday" }]);
+      await runWithPracticeClock(endsAt, async () => {
+        const closed = await read(partner);
+        expect(closed.total).toBe(0);
+        expect(closed.consents?.items).toMatchObject([{ id: caseId, choice: null, phase: "EXPIRED", consentRevision: 2 }]);
+        expect(await read(observer)).not.toHaveProperty("consents");
+      });
+      await send(partner, caseId, 3, { kind: "RESPOND", choice: "YES", evidence: "Can collect" });
+      await send(observer, caseId, 4, { kind: "RESPOND", choice: "YES", evidence: "Confirmed" });
+      await send(owner, caseId, 5, { kind: "DECIDE", evidence: "Agreed" });
+      expect((await read(partner)).consents?.items).toMatchObject([{ choice: "YES", phase: "ACTIVE", consentRevision: 2 }]);
+      const where = { id: partner.memberId, workspaceId };
+      await prisma.member.update({ where, data: { role: "FACILITATOR" } });
+      await prisma.member.update({ where, data: { role: "CONTRIBUTOR" } });
+      expect(await read(partner)).not.toHaveProperty("consents");
+      expect((await read(observer)).consents?.items[0].phase).toBe("REVIEW");
+    }));
+
+  it("pages stopped revisions by case without carrying forward a response or mixing ballots", () =>
+    runWithPracticeClock(start, async () => {
+      const { owner, partner, observer, open, read, send } = await setup();
+      const ids: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const { caseId } = await open({ method: "CONSENT" });
+        ids.push(caseId);
+        await send(partner, caseId, 1, { kind: "RESPOND", choice: "YES", evidence: "Available" });
+        await send(owner, caseId, 2, { kind: "REVISE", terms: "Sunday", evidence: "Road closed" });
+        await send(owner, caseId, 3, { kind: "STOP", evidence: "No driver" });
+      }
+      const first = await read(partner);
+      const second = await read(partner, { ...today, consents: 2 });
+      expect(first).not.toHaveProperty("votes");
+      expect(first.consents?.more).toBe(true);
+      expect(second.consents?.more).toBe(false);
+      const items = [...first.consents!.items, ...second.consents!.items];
+      expect(items.map(item => item.id)).toEqual(ids.sort());
+      expect(items.every(item => item.choice === null && item.phase === "STOPPED")).toBe(true);
+      expect(await read(observer)).not.toHaveProperty("consents");
+    }));
+
   it("follows my latest choice and the effective result through expiry and revoked seats", () =>
     runWithPracticeClock(start, async () => {
       const { workspaceId, owner, partner, observer, open, read, send } = await setup();

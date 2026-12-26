@@ -164,37 +164,37 @@ export function NewPractice({ workspaceId, board, preset, onDenied }: Target & {
 }
 
 type Draft = { choice: string; evidence: string; version: number };
-const VoteContext = createContext<{ draft: Draft; edit: (next: Draft) => void } | null>(null);
+const ResponseContext = createContext<{ draft: Draft; edit: (next: Draft) => void } | null>(null);
 
 // Only these two fields survive a record refresh. Keep commands, retries and
 // the lead's decision form tied to the exact version they were started on.
-export function BallotDraft({ children }: { children: ReactNode }) {
+export function ResponseDraft({ children }: { children: ReactNode }) {
   const [draft, edit] = useState<Draft>({ choice: "", evidence: "", version: 0 });
-  return <VoteContext.Provider value={{ draft, edit }}>{children}</VoteContext.Provider>;
+  return <ResponseContext.Provider value={{ draft, edit }}>{children}</ResponseContext.Provider>;
 }
 
-function ResponseFields({ version }: { version: number }) {
+function ResponseFields({ version, consent }: { version: number; consent: boolean }) {
   const t = useTranslations("practices");
-  const vote = useContext(VoteContext);
+  const response = useContext(ResponseContext);
   const visibility = useId();
-  const description = vote ? visibility : undefined;
-  const kept = vote && vote.draft.version !== version && (vote.draft.choice || vote.draft.evidence);
+  const description = response ? visibility : undefined;
+  const kept = response && response.draft.version !== version && (response.draft.choice || response.draft.evidence);
   return (
     <>
-      {kept && <p className={styles.notice} role="status">{t("voteDraft")}</p>}
-      {vote && <p className={styles.meta} id={visibility}>{t("voteVisibility")}</p>}
+      {kept && <p className={styles.notice} role="status">{t(consent ? "responseDraft" : "voteDraft")}</p>}
+      {response && <p className={styles.meta} id={visibility}>{t(consent ? "responseVisibility" : "voteVisibility")}</p>}
       <label>{t("choiceLabel")}
         <select name="choice" required aria-describedby={description}
-          value={vote?.draft.choice} defaultValue={vote ? undefined : ""}
-          onChange={event => vote?.edit({ ...vote.draft, choice: event.target.value, version })}>
+          value={response?.draft.choice} defaultValue={response ? undefined : ""}
+          onChange={event => response?.edit({ ...response.draft, choice: event.target.value, version })}>
           <option value="" disabled>{t("choose")}</option>
           {choices.map(choice => <option key={choice} value={choice}>{t(`choice.${choice}`)}</option>)}
         </select>
       </label>
       <label>{t("evidence.RESPOND")}
         <textarea name="evidence" required maxLength={2000} aria-describedby={description}
-          value={vote?.draft.evidence}
-          onChange={event => vote?.edit({ ...vote.draft, evidence: event.target.value, version })} />
+          value={response?.draft.evidence}
+          onChange={event => response?.edit({ ...response.draft, evidence: event.target.value, version })} />
       </label>
     </>
   );
@@ -225,7 +225,7 @@ export function PracticeControls({ actions, ...target }: Required<Target> & { ac
             <p className={styles.meta}>{t("freshConsent")}</p>
           </>
         )}
-        {kind === "RESPOND" ? <ResponseFields version={target.record.version} /> : (
+        {kind === "RESPOND" ? <ResponseFields version={target.record.version} consent={state.method === "CONSENT"} /> : (
           <label>{t(`evidence.${kind}`)}<textarea name="evidence" required maxLength={2000} /></label>
         )}
       </PracticeForm>

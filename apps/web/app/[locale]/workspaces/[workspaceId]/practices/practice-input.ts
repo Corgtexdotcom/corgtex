@@ -4,17 +4,17 @@ export const methods = ["SHIFT", "ADVICE", "CONSENT", "BALLOT"] as const satisfi
 export const choices = ["YES", "NO", "ABSTAIN", "BLOCK"] as const satisfies PracticeChoice[];
 export const rules = ["ALL_RESPOND", "MAJORITY", "NO_BLOCK"] as const satisfies PracticeRule[];
 
-// A ballot's terms and seats are fixed at opening. Other voters can advance the
-// record, but even a same-choice correction from this voter supersedes a draft.
-export function ballotDraftKey(record: PracticeRecord, memberId: string) {
+// Keep a draft through peer replies only. Revised terms and newer responses
+// by the same person invalidate it, even when the wording or choice repeats.
+export function responseDraftKey(record: PracticeRecord, memberId: string) {
   const { caseId, state, activeIds, events } = record;
-  if (state.method !== "BALLOT" || state.phase !== "OPEN"
+  if ((state.method !== "BALLOT" && state.method !== "CONSENT") || state.phase !== "OPEN"
     || !activeIds.includes(memberId) || !state.eligibleIds.includes(memberId)) return null;
-  let lastVote = 0;
+  let lastResponse = 0;
   for (const event of events) {
-    if (event.actorId === memberId && event.step.kind === "RESPOND") lastVote = event.version;
+    if (event.actorId === memberId && event.step.kind === "RESPOND") lastResponse = event.version;
   }
-  return JSON.stringify([caseId, memberId, state.revision, lastVote]);
+  return JSON.stringify([caseId, memberId, state.revision, lastResponse]);
 }
 
 // Convert the decimal string without rounding, including at boundaries such as €1.005.

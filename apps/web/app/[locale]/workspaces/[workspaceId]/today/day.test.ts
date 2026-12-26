@@ -243,6 +243,23 @@ describe("member views", () => {
     expect(render({ ...example("team"), votes: day.votes }, locale)).not.toContain("Use the depot");
   });
 
+  it.each(["en", "es"] as const)("separates current consent from an unanswered closed revision in %s", locale => {
+    const day = example("today");
+    const shared = { title: "Pickup", version: 6, consentRevision: 2, endsAt };
+    day.pages = { ...day.pages, votes: 3, consents: 2 };
+    day.consents = { items: [
+      { ...shared, id: "east", terms: "East gate", fallback: "Use the shed", choice: "YES", phase: "ACTIVE" },
+      { ...shared, id: "west", terms: "West gate", fallback: "Use the depot", endsAt: now, choice: null, phase: "EXPIRED" },
+    ], more: true };
+    const html = render(day, locale);
+    const messages = locale === "en" ? en : es;
+    for (const label of [messages.memberDay.myConsents, messages.practices.noResponse, messages.practices.recordedResponse,
+      "East gate", "Use the shed", "West gate", "Use the depot", "votes=3&amp;consents=3#consents", "votes=3#consents",
+      "/practices?case=west", "/practices?case=east"]) expect(html).toContain(label);
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...example("team"), consents: day.consents }, locale)).not.toContain("Use the depot");
+  });
+
   it("omits disabled entry points even on an empty page", () => {
     const html = render({ ...example("today"), practices: false, commitments: false, rows: [], total: 0 });
     expect(html).not.toContain("/actions/commitments");

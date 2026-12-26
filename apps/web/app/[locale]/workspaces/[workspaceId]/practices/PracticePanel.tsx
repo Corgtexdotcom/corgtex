@@ -8,8 +8,8 @@ import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } fr
 import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
 import type { PracticeBoard, PracticeMethod, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
 import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
-import { BallotDraft, NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
-import { ballotDraftKey, choices, rules } from "./practice-input";
+import { ResponseDraft, NewPractice, PracticeControls, useHydrated } from "./PracticeForms";
+import { responseDraftKey, choices, rules } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
 import { quoteHistory } from "@/lib/practice-quote";
 import { shiftTiming } from "@/lib/practice-timing";
@@ -79,6 +79,51 @@ function VotePreview({ state, memberId }: { state: PracticeState; memberId: stri
   );
 }
 
+// Read back just one change. Don't attach an older objection to a revision
+// the participant skipped, or show a superseded response as their last one.
+function previousConsent(events: PracticeRecord["events"], memberId: string) {
+  let reason: string | undefined;
+  let response: Extract<PracticeRecord["events"][number]["step"], { kind: "RESPOND" }> | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { step, actorId } = events[i];
+    if (reason === undefined) {
+      if (step.kind === "REVISE") reason = step.evidence;
+    } else if (step.kind === "OPEN" || step.kind === "REVISE") {
+      return { terms: step.terms, reason, response };
+    } else if (step.kind === "RESPOND" && actorId === memberId && !response) {
+      response = step;
+    }
+  }
+}
+
+function ConsentReview({ record, memberId }: { record: PracticeRecord; memberId: string }) {
+  const t = useTranslations("practices");
+  const { state, events, activeIds } = record;
+  if (!activeIds.includes(memberId) || !state.eligibleIds.includes(memberId)) return null;
+  const mine = state.decisions[memberId];
+  const previous = state.revision > 1 ? previousConsent(events, memberId) : undefined;
+  if (!previous && !mine) return null;
+  return (
+    <div className={styles.quote} data-consent-review>
+      {previous && <>
+        <h3>{t("revision", { number: state.revision - 1 })}</h3>
+        <p dir="auto">{previous.terms}</p>
+        {previous.response && <>
+          <p><b>{t("earlierResponse")} · {t(`choice.${previous.response.choice}`)}</b></p>
+          <p dir="auto">{previous.response.evidence}</p>
+        </>}
+        <p><b>{t("revisionReason")}</b></p>
+        <p dir="auto">{previous.reason}</p>
+      </>}
+      <p className={styles.notice}>
+        <b>{t("revision", { number: state.revision })}</b>
+        {mine ? <>{t("recordedResponse")} · <b>{t(`choice.${mine}`)}</b></>
+          : t(state.phase === "OPEN" ? "respondAgain" : "noResponse")}
+      </p>
+    </div>
+  );
+}
+
 function NextStep({ state, person, soleVolunteer }: { state: PracticeState; person: Lookup["person"]; soleVolunteer?: string }) {
   const t = useTranslations("practices");
   if (state.phase !== "OPEN") {
@@ -90,11 +135,12 @@ function NextStep({ state, person, soleVolunteer }: { state: PracticeState; pers
   }
   if (state.method === "ADVICE" && state.amountCents === undefined) return t("next.quote", { lead });
   const responses = state.method === "ADVICE" ? state.advice : state.decisions;
+  if (state.method === "CONSENT" && Object.values(state.decisions).some(choice => choice !== "YES")) {
+    return t("next.revise", { lead });
+  }
   const missing = state.eligibleIds.filter(id => !Object.hasOwn(responses, id)).length;
   if (missing) return t("next.wait", { count: missing });
-  if (practiceOutcome(state) === "REVIEW") {
-    return state.method === "CONSENT" ? t("next.revise", { lead }) : t("next.block");
-  }
+  if (practiceOutcome(state) === "REVIEW") return t("next.block");
   return t("next.decide", { lead });
 }
 
@@ -276,6 +322,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
         </div>
         {method === "BALLOT" && <VotePreview state={state} memberId={memberId} />}
         <Participants state={state} active={currentMembers} person={person} qualified={volunteers?.length ?? state.eligibleIds.length} />
+        {method === "CONSENT" && <ConsentReview record={record} memberId={memberId} />}
         {actions.length > 0 && (
           <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
             onConflict={() => {
@@ -432,7 +479,7 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
         ? <p className="muted">{t("last")}</p>
         : <WorkspaceEmptyState title={t("empty")} description={t("emptyDetail")} />)}
       {board.items.map(record => {
-        const key = ballotDraftKey(record, board.memberId);
+        const key = responseDraftKey(record, board.memberId);
         const card = (
           <PracticeCard key={`${record.caseId}-${record.version}-${record.state.phase}`}
             record={record} board={board} focused={focused} workspaceId={workspaceId}
@@ -440,7 +487,7 @@ export function PracticePanel({ board, workspaceId, focused, preset }: Panel) {
             updated={updatedId === record.caseId}
             busy={busy?.tool ?? null} onUse={tool => void verify(tool)} {...lookup} />
         );
-        return key ? <BallotDraft key={key}>{card}</BallotDraft> : card;
+        return key ? <ResponseDraft key={key}>{card}</ResponseDraft> : card;
       })}
       {!focused && (board.page > 1 || board.hasMore) && (
         <nav aria-label={t("pages")} className={styles.row}>
