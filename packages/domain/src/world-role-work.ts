@@ -10,19 +10,18 @@ type Tx = Prisma.TransactionClient;
 type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
 type Route = { flowId: string; flowPage: number; flow: string; unit: string; stage: string; position: number; expiresAt: string | null };
 type Load = { id: string; flowId: string; label: string; state: Prisma.JsonValue };
-type Pages = { trips?: number; requests?: number };
+type Pages = { trips?: number; requests?: number; stock?: number };
 const pageSize = 3;
 
-// A single pass preserves the map’s readable flow ranks and admits both
-// queues under the same role proofs. Admin overrides are not personal work.
+// One pass preserves the map’s readable flow ranks and role proofs.
+// Admin overrides are not personal work.
 async function routesForMember(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>) {
   const inbound = new Map<string, Route>();
   const outbound = new Map<string, Route>();
   const services = new Map<string, Route>();
+  const stock = new Map<string, Route & { shared: boolean }>();
   for await (const { def, access, flowPage } of readableFlows(tx, actor, workspaceId, { ...viewer, admin: false }, circles)) {
     def.stages.forEach((stage, position) => {
-      // Physical arrivals remain personal only for named receiving and dispatch roles.
-      if (def.finish !== "complete" && !stage.roleId) return;
       const seat = access.assigned(stage);
       if (!seat) return;
       const route = { flowId: def.id, flowPage, flow: def.title, unit: def.unit, stage: stage.name, position,
@@ -30,12 +29,15 @@ async function routesForMember(tx: Tx, actor: AppActor, workspaceId: string, vie
       if (def.finish === "complete") {
         services.set(def.id + "/" + position, route);
       } else {
+        stock.set(def.id + "/" + position, { ...route, shared: !stage.roleId });
+        // Only named roles get personal arrival reminders.
+        if (!stage.roleId) return;
         if (position === 0) inbound.set(def.id, route);
         if (position === def.stages.length - 1) outbound.set(def.id, route);
       }
     });
   }
-  return { inbound, outbound, services };
+  return { inbound, outbound, services, stock };
 }
 
 type Routes = Awaited<ReturnType<typeof routesForMember>>;
@@ -68,16 +70,38 @@ async function roleArrivals(tx: Tx, workspaceId: string, { inbound, outbound }: 
   return { items, more: rows.length > pageSize };
 }
 
-// Match the exact (flow, stage) pair before limiting. A reviewer may hold
-// just one stage on a route with hundreds of other open requests.
+// Match exact (flow, stage) pairs before limiting. Other stages on the
+// same route may have hundreds of open lots or requests.
+function assignedStages(routes: ReadonlyMap<string, Route>) {
+  const entries = [...routes.values()];
+  return Prisma.sql`JOIN unnest(${entries.map(r => r.flowId)}::text[], ${entries.map(r => String(r.position))}::text[])
+    AS duty(flow, stage) ON duty.flow = b."flowId" AND duty.stage = b.state->>'stage'`;
+}
+
+async function stockAtStage(tx: Tx, workspaceId: string, { stock }: Routes, page: number) {
+  if (!stock.size) return null;
+  const rows = await tx.$queryRaw<Load[]>`
+    SELECT b.id, b."flowId", b.label, b.state
+    FROM "WorldBatch" b ${assignedStages(stock)}
+    WHERE b."workspaceId" = ${workspaceId} AND NOT b.closed AND b.state->>'status' IN ('held','active')
+    ORDER BY (b.state->>'status' = 'held') DESC, b."updatedAt", b.id
+    LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
+  if (!rows.length && page === 1) return null;
+  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state }) => {
+    const { stage, supplier, question, units } = readState(state);
+    const route = stock.get(flowId + "/" + stage);
+    invariant(route, 409, "SOURCE_CHANGED", "Batch stage changed.");
+    return { id, label, supplier, question, units, unit: route.unit, stage: route.stage, shared: route.shared,
+      flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
+  });
+  return { items, more: rows.length > pageSize };
+}
+
 async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes, page: number) {
   if (!services.size) return null;
-  const routes = [...services.values()];
   const rows = await tx.$queryRaw<(Load & { version: number | null; command: Prisma.JsonValue })[]>`
     SELECT b.id, b."flowId", b.label, opening.version, b.state, opening.command
-    FROM "WorldBatch" b
-    JOIN unnest(${routes.map(r => r.flowId)}::text[], ${routes.map(r => String(r.position))}::text[]) AS duty(flow, stage)
-      ON duty.flow = b."flowId" AND duty.stage = b.state->>'stage'
+    FROM "WorldBatch" b ${assignedStages(services)}
     ${serviceOpening}
     WHERE b."workspaceId" = ${workspaceId} AND NOT b.closed AND b.state->>'status' IN ('held','active')
     ORDER BY CASE WHEN b.state->>'status' = 'held' THEN 0
@@ -95,9 +119,9 @@ async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes
   return { items, more: rows.length > pageSize };
 }
 
-export async function readRoleWork(actor: AppActor, workspaceId: string, memberId: string, { trips = 1, requests = 1 }: Pages = {}) {
+export async function readRoleWork(actor: AppActor, workspaceId: string, memberId: string, { trips = 1, requests = 1, stock = 1 }: Pages = {}) {
   if (!worldEnabledForWorkspace(workspaceId)) return null;
-  invariant([trips, requests].every(n => Number.isSafeInteger(n) && n > 0 && n <= 100_000),
+  invariant([trips, requests, stock].every(n => Number.isSafeInteger(n) && n > 0 && n <= 100_000),
     400, "INVALID_INPUT", "Invalid role work page.");
   try {
     const viewer = await requireWorldAccess(prisma, actor, workspaceId);
@@ -112,6 +136,7 @@ export async function readRoleWork(actor: AppActor, workspaceId: string, memberI
       return {
         deliveries: await roleArrivals(tx, workspaceId, routes, trips),
         requests: await serviceRequests(tx, workspaceId, routes, requests),
+        stock: await stockAtStage(tx, workspaceId, routes, stock),
       };
     }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
     invariant(directory.viewer.id === memberId && isDeepStrictEqual(viewer, await requireWorldAccess(prisma, actor, workspaceId))

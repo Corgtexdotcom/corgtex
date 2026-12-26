@@ -17,8 +17,9 @@ function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
   const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more,
-    stops: day.shiftStops?.more, work: day.workMore }[section];
-  const label = { page: "records", trips: "inTransit", requests: "clientRequests", stops: "shiftChanges", work: "work" } as const;
+    stock: day.stock?.more, stops: day.shiftStops?.more, work: day.workMore }[section];
+  const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
+    stops: "shiftChanges", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -145,6 +146,36 @@ function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
         })}
       </div>
       <Paging day={day} section="requests" />
+    </section>
+  );
+}
+
+function Stock({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.stock) return null;
+  return (
+    <section id="stock" className={styles.trips} data-stock-work aria-labelledby="stock-heading">
+      <h2 id="stock-heading">{t("stockAtStage")}</h2>
+      <div className={styles.loads}>
+        {!day.stock.items.length && <p>{t("outOfRange")}</p>}
+        {day.stock.items.map(lot => {
+          const focus = lot.question && day.starter;
+          const target = focus ? "/today?focus=1&" : "/world?";
+          return (
+            <a key={lot.id} data-stock={lot.id} className={styles.load}
+              href={`${base}${target}batchId=${encodeURIComponent(lot.id)}&flowPage=${lot.flowPage}`}>
+              <span className={styles.sub}>{lot.flow} · {lot.stage}{lot.shared && " · " + t("sharedStage")}</span>
+              <strong dir="auto">{lot.label}</strong>
+              <span>{lot.units.toLocaleString(locale)} {lot.unit} · {lot.supplier}</span>
+              <b className={styles.requestState}>{t(lot.question ? "stockHeld" : "stockReady")}</b>
+              {lot.question && <span dir="auto" className={styles.requestNote}>{lot.question}</span>}
+              <span className={styles.category}>{t(focus ? "reviewFocus" : "reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
+            </a>
+          );
+        })}
+      </div>
+      <Paging day={day} section="stock" />
     </section>
   );
 }
@@ -278,6 +309,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
 
   const current = `${base}/${day.view}`;
   const workFirst = !team && !day.total && day.workTotal > 0;
+  const hasWork = day.workTotal || day.incomingHandoff || day.deliveries || day.requests || day.stock || day.shiftStops;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
   </p>;
@@ -302,7 +334,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             ) : (
               <>
                 {day.starter && day.workTotal > 0 && <a className={styles.primary} data-focus-link href={base + "/today?focus=1"}>{t("focusTasks")}</a>}
-                {day.starter && <a className={day.workTotal || day.incomingHandoff || day.deliveries || day.requests || day.shiftStops ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
+                {day.starter && <a className={hasWork ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
                 <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
                 {day.commitments && <a className={day.starter ? styles.secondary : styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
               </>
@@ -330,6 +362,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           </section>
         )}
         <ClientRequests day={day} base={base} />
+        <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>

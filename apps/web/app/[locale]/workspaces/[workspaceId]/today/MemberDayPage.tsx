@@ -13,7 +13,7 @@ import { StartWork } from "./StartWork";
 export type DayProps = {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{
-    page?: string; work?: string; trips?: string; requests?: string; stops?: string;
+    page?: string; work?: string; trips?: string; requests?: string; stops?: string; stock?: string;
     start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
     batchId?: string | string[]; flowPage?: string | string[]; holdPage?: string | string[];
   }>;
@@ -59,7 +59,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
     // A first visit should lead to existing offers, assignments and role work.
     // The explicit Start work link always opens the creation form.
     const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && !day.deliveries && !day.requests
-      && !day.shiftStops && day.workTotal === 0 && day.total === 0;
+      && !day.stock && !day.shiftStops && day.workTotal === 0 && day.total === 0;
     if (view === "today" && day.starter && (search.start === "1" || emptyWelcome)) {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;

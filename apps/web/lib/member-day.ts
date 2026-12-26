@@ -5,7 +5,8 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-type PersonalPages = { trips?: number; requests?: number; stops?: number };
+const personalPages = ["trips", "requests", "stops", "stock"] as const;
+type PersonalPages = Partial<Record<typeof personalPages[number], number>>;
 export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
 
@@ -16,7 +17,7 @@ export function dayPages(page: unknown, work: unknown, personal: Partial<Record<
     return Number(value);
   };
   const pages: DayPages = { page: parse(page), work: parse(work) };
-  for (const key of ["trips", "requests", "stops"] as const) {
+  for (const key of personalPages) {
     const value = parse(personal[key]);
     if (value > 100_000) throw new AppError(400, "INVALID_INPUT", "Invalid personal page.");
     if (value > 1) pages[key] = value;
@@ -85,7 +86,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
     ...(view === "today" && practices && brief.shiftStops && { shiftStops: brief.shiftStops }),
     ...(incomingHandoff && { incomingHandoff }), ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
-    ...(roleWork?.requests && { requests: roleWork.requests }) };
+    ...(roleWork?.requests && { requests: roleWork.requests }), ...(roleWork?.stock && { stock: roleWork.stock }) };
   // Recheck all inventories on focus and before printing. The verification
   // response carries no details from any of them.
   const revision = createHash("sha256").update(JSON.stringify([workspaceId, brief.memberId, data])).digest("hex");

@@ -10,7 +10,7 @@ export const GET = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
   const view = query.get("view");
   if (view !== "today" && view !== "team") throw new AppError(400, "INVALID_INPUT", "Choose a view.");
   const pages = dayPages(query.get("page"), query.get("work"), view === "today" ? {
-    trips: query.get("trips"), requests: query.get("requests"), stops: query.get("stops"),
+    trips: query.get("trips"), requests: query.get("requests"), stops: query.get("stops"), stock: query.get("stock"),
   } : undefined);
   const { now, revision } = await readMemberDay(actor, workspaceId, view, pages);
   return NextResponse.json({ now, revision }, { headers: { "Cache-Control": "private, no-store" } });
