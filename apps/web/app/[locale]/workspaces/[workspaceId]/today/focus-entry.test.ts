@@ -23,7 +23,7 @@ vi.mock("@corgtex/domain", () => ({
   requireWorkspaceMembership: async () => ({ id: "viewer", role: "CONTRIBUTOR" }),
   resolveWorkspaceModuleAccess: async () => ({ actions: "read", members: "read", roles: "read", circles: "read" }),
   readRoleWork: mocks.roleWork,
-  hasIncomingWorldHandoff: mocks.incoming,
+  readMemberHandoffs: mocks.incoming,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
 }));
 
@@ -41,7 +41,7 @@ describe("Focus entry from Today", () => {
     vi.stubEnv("CORGTEX_WORLD", "1");
     mocks.actor.mockResolvedValue(actor);
     mocks.world.mockResolvedValue(true);
-    mocks.incoming.mockResolvedValue(false);
+    mocks.incoming.mockResolvedValue(null);
     mocks.focus.mockResolvedValue({ id: "viewer" });
     mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true });
     mocks.actions.mockResolvedValue({ items: [], total: 0 });
@@ -222,12 +222,14 @@ describe("Focus entry from Today", () => {
   it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {
     const first = { start: "welcome" };
     expect((await open(first)).type).toBe(StartWork);
-    mocks.incoming.mockResolvedValue(true);
+    mocks.incoming.mockResolvedValue({ incoming: true, decisions: [] });
     const offered = await open(first);
     expect(offered.type).toBe(DayPanel);
     expect(offered.props.day).toMatchObject({ incomingHandoff: true, total: 0, workTotal: 0 });
     expect((await open({ start: "1" })).type).toBe(StartWork);
-    mocks.incoming.mockResolvedValue(false);
+    mocks.incoming.mockResolvedValue({ incoming: false, decisions: [{ actionId: "covered", kind: "ACCEPT" }] });
+    expect((await open(first)).type).toBe(DayPanel);
+    mocks.incoming.mockResolvedValue(null);
     mocks.actions.mockResolvedValue({ items: [{ id: "A", title: "Check scope", status: "OPEN" }], total: 1 });
     expect((await open(first)).type).toBe(DayPanel);
     expect((await open({ start: "1" })).type).toBe(StartWork);

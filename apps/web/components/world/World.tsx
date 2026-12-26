@@ -467,6 +467,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     setBusy(true);
     setNotice(undefined);
     const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
+    const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
     try {
       const kind = String(command.kind);
       let input = command;
@@ -477,14 +478,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       const response = await fetch(api, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
-        signal: batchId ? AbortSignal.timeout(60_000) : undefined,
+        signal: batchId ? AbortSignal.timeout(60_000) : offerId ? AbortSignal.timeout(20_000) : undefined,
       });
       if (response.status === 401) {
         setDenied(true);
         return null;
       }
       const result = await response.json();
-      const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
       const completionId = kind === "COMPLETE" && typeof command.actionId === "string" ? command.actionId : undefined;
       if (!response.ok) {
         const code = result.error?.code;
@@ -503,7 +503,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           else recoverHandoff(offerId, text);
           return null;
         }
-        if ((completionId || batchId) && response.status >= 500) throw Error();
+        if ((completionId || batchId || offerId) && response.status >= 500) throw Error();
         // Replies do not change the directory's task revision. Re-read the
         // selected task immediately and keep its result draft for review.
         if (completionId && response.status === 409 && code === "SOURCE_CHANGED") {
@@ -565,6 +565,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       return result;
     } catch {
       // A lost reply may follow a committed write. Recheck before enabling another submission.
+      if (offerId) {
+        // The decision and assignment are atomic. Refresh both from the
+        // latest page, even if the offer was opened from earlier messages.
+        if (!await refresh({ ...pages, before: undefined })) {
+          recoverHandoff(offerId, "Couldn’t confirm your response.", command.kind === "ACCEPT" ? "assignment" : "offer");
+        }
+        return null;
+      }
       if (batchId && typeof command.version === "number" && retry.current) {
         unconfirmed.current = { id: batchId, version: command.version, requestId: retry.current.requestId, success };
         if (!await refresh(pages, "operations")) {

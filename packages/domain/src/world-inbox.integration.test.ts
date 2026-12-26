@@ -5,7 +5,7 @@ import { createAction, returnActionToDraft, updateAction } from "./actions";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
-import { commandWorldInbox, hasIncomingWorldHandoff, readWorldInbox } from "./world-inbox";
+import { commandWorldInbox, hasIncomingWorldHandoff, readMemberHandoffs, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -133,6 +133,8 @@ describe("direct conversations and consensual action handoffs", () => {
     const completedVia = "Inspection passed, evidence in the dispatch log.";
     const done = await updateAction(partner.actor, { ...target, status: "COMPLETED", completedVia });
     const completed = await conversation();
+    const handoffs = () => readMemberHandoffs(owner.actor, workspaceId, owner.memberId);
+    expect((await handoffs())?.decisions).toMatchObject([{ kind: "ACCEPT", status: "COMPLETED", assignedToMe: false }]);
     const result = { actionId: action.id, actionStatus: "COMPLETED", actionDue: "2027-01-01T00:00:00.000Z",
       actionUpdatedAt: done.updatedAt.toISOString() };
     expect(completed).toMatchObject([
@@ -146,10 +148,39 @@ describe("direct conversations and consensual action handoffs", () => {
     expect(reopened.version).toBe(done.version);
     const open = { actionStatus: "OPEN", actionUpdatedAt: reopened.updatedAt.toISOString() };
     expect(await conversation()).toMatchObject([{ ...open, status: "accepted" }, { ...open, kind: "ACCEPT" }]);
+    expect((await handoffs())?.decisions).toMatchObject([{ actionId: action.id, kind: "ACCEPT", status: "OPEN" }]);
 
     await returnActionToDraft(admin.actor, target);
     const hidden = { actionId: null, actionTitle: null, actionDue: null, actionStatus: null, actionUpdatedAt: null, body: "" };
     expect(await conversation()).toMatchObject([{ ...hidden, status: "accepted" }, { ...hidden, kind: "ACCEPT" }]);
+    expect(await handoffs()).toBeNull();
+  });
+
+  it("keeps decisions between the participants and separates them from current ownership", async () => {
+    const { workspaceId, owner, partner, observer, action, offer } = await fixture();
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    await commandWorldInbox(partner.actor, workspaceId, reply("DECLINE", sent.id));
+    const read = () => readMemberHandoffs(owner.actor, workspaceId, owner.memberId);
+    const result = await read();
+    expect(result).toMatchObject({ incoming: false, decisions: [{
+      actionId: action.id, kind: "DECLINE", answeredByMe: false, assignedToMe: true,
+      title: action.title, status: "OPEN", due: action.dueAt!.toISOString(),
+    }] });
+    for (const value of [offer.body, sent.id, offer.requestId, partner.memberId, owner.memberId]) {
+      expect(JSON.stringify(result)).not.toContain(value);
+    }
+    expect(await readMemberHandoffs(observer.actor, workspaceId, observer.memberId)).toBeNull();
+    expect(await readMemberHandoffs(owner.actor, workspaceId, partner.memberId)).toBeNull();
+    const renewed = await commandWorldInbox(owner.actor, workspaceId, { ...offer, requestId: randomUUID() });
+    await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", renewed.id));
+    expect((await read())?.decisions).toMatchObject([
+      { kind: "ACCEPT", assignedToMe: false }, { kind: "DECLINE", assignedToMe: false },
+    ]);
+    expect((await readMemberHandoffs(partner.actor, workspaceId, partner.memberId))?.decisions)
+      .toMatchObject([{ kind: "ACCEPT", assignedToMe: true, answeredByMe: true }, { kind: "DECLINE", assignedToMe: true }]);
+    await prisma.member.update({ where: { id: partner.memberId }, data: { practiceEpoch: { increment: 1 } } });
+    expect(await read()).toBeNull();
+    expect(await readMemberHandoffs(partner.actor, workspaceId, partner.memberId)).toBeNull();
   });
 
   it("lets recipients decline and senders withdraw without changing shared work", async () => {

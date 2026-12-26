@@ -243,6 +243,52 @@ function ClientFollowup({ day, base }: Pick<SectionProps, "day" | "base">) {
   );
 }
 
+function HandoffDecisions({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.handoffDecisions?.length) return null;
+  const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "medium" });
+  return (
+    <section className={styles.trips} id="handoffs" data-handoff-decisions aria-labelledby="handoff-decisions-title">
+      <h2 id="handoff-decisions-title">{t("handoffs")}</h2>
+      <div className={styles.loads}>
+        {day.handoffDecisions.map((item, index) => {
+          const accepted = item.kind === "ACCEPT";
+          const reply = item.answeredByMe ? (accepted ? "youAccepted" : "youDeclined") : (accepted ? "theyAccepted" : "theyDeclined");
+          const done = item.status === "COMPLETED";
+          const focus = item.assignedToMe && !!day.starter && !done;
+          const id = encodeURIComponent(item.actionId);
+          const target = focus ? "/today?action=" + id : "/actions/" + id + (done ? "#completion" : "");
+          const label = t(done ? "viewResult" : focus ? "openFocus" : "openAction");
+          const prefix = "handoff-" + index;
+          return (
+            <article className={styles.record} key={prefix} data-handoff-action={item.actionId} data-decision={item.kind}>
+              <strong className={styles.category} id={prefix}>
+                {accepted ? <CheckCheck size={16} aria-hidden /> : <ArrowRight size={16} aria-hidden />}
+                {t(reply, { peer: item.peer })}
+              </strong>
+              <time className={styles.sub} dateTime={item.at}>{date.format(new Date(item.at))} UTC</time>
+              <h3 dir="auto">{item.title}</h3>
+              <p className={styles.boundary}>{done ? t("taskCompleted") : <>
+                <b>{item.assignedToMe ? t("assignedToYou") : item.owner ? t("assignedTo", { owner: item.owner }) : t("checkOwner")}</b>
+                {t(item.status === "OPEN" ? "open" : "progress")}
+                {item.due && <> · <time dateTime={item.due}>{t("due", { date: date.format(new Date(item.due)) + " UTC" })}</time></>}
+              </>}</p>
+              <div className={styles.entryHead}>
+                <a className={styles.go} href={base + target} aria-label={t("handoffLink", { label, number: index + 1, title: item.title })}
+                  aria-describedby={prefix}>{label} <ArrowRight size={15} aria-hidden /></a>
+                {!done && <a className={styles.go} href={base + "/world?action=" + id}
+                  aria-label={t("handoffLink", { label: t("world"), number: index + 1, title: item.title })}
+                  aria-describedby={prefix}>{t("world")}</a>}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
   const t = useTranslations("agentReview");
   const locale = useLocale();
@@ -482,7 +528,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
   const current = `${base}/${day.view}`;
   const workFirst = !team && !day.total && day.workTotal > 0;
   const pending = day.total > 0 || day.workTotal > 0;
-  const hasWork = day.workTotal || day.incomingHandoff || day.questions || day.deliveries || day.requests || day.stock || day.shiftStops;
+  const hasWork = day.workTotal || day.incomingHandoff || day.handoffDecisions || day.questions || day.deliveries || day.requests || day.stock || day.shiftStops;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
   </p>;
@@ -520,6 +566,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {world && <a href={base + "/world"}>{t("world")}</a>}
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
+          {!team && day.handoffDecisions && pending && <a href="#handoffs">{t("handoffs")}</a>}
           {!team && day.consents && pending && <a href="#consents">{t("myConsents")}</a>}
           {!team && day.votes && pending && <a href="#votes">{t("myVotes")}</a>}
           {!team && day.untracked && pending && <a href="#untracked">{t("untrackedDispatches")}</a>}
@@ -543,6 +590,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         <ClientRequests day={day} base={base} />
         <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
+        {!pending && <HandoffDecisions day={day} base={base} />}
         {!pending && <MyResponses section="consents" day={day} base={base} />}
         {!pending && <MyResponses section="votes" day={day} base={base} />}
         {!pending && <ClientFollowup day={day} base={base} />}
@@ -565,6 +613,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           </section>
           {!workFirst && <Work day={day} base={base} checked={checked} />}
         </div>
+        {pending && <HandoffDecisions day={day} base={base} />}
         {pending && <MyResponses section="consents" day={day} base={base} />}
         {pending && <MyResponses section="votes" day={day} base={base} />}
         {pending && <ClientFollowup day={day} base={base} />}

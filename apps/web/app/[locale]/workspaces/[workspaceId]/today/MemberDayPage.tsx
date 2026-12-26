@@ -68,7 +68,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
     const day = await readMemberDay(actor, workspaceId, view, pages);
     // A first visit should lead to existing offers, assignments and role work.
     // The explicit Start work link always opens the creation form.
-    const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && !day.deliveries && !day.untracked && !day.confirmed && !day.requests
+    const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && !day.handoffDecisions && !day.deliveries && !day.untracked && !day.confirmed && !day.requests
       && !day.followup && !day.questions && !day.stock && !day.shiftStops && !day.consents && !day.votes && day.workTotal === 0 && day.total === 0;
     if (view === "today" && day.starter && (search.start === "1" || emptyWelcome)) {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
