@@ -153,6 +153,17 @@ describe("Focus entry from Today", () => {
     await expect(open({ trips: "0" })).rejects.toThrow("not found");
   });
 
+  it("welcomes the incoming dispatcher even if only confirmed shipments remain", async () => {
+    const confirmed = { items: [{ id: "closed" }], more: false };
+    mocks.roleWork.mockResolvedValue({ confirmed });
+    const day = await open({ start: "welcome" });
+    expect(day.type).toBe(DayPanel);
+    expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, confirmed });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    expect((await open({ confirmed: "2" }, "team")).props.day).not.toHaveProperty("confirmed");
+    await expect(open({ confirmed: "100001" })).rejects.toThrow("not found");
+  });
+
   it("opens existing client work on arrival while keeping explicit creation and Team separate", async () => {
     const requests = { items: [{ id: "review" }], more: false };
     mocks.roleWork.mockResolvedValue({ requests });

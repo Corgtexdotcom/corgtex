@@ -6,7 +6,7 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-const personalPages = ["trips", "requests", "stops", "stock", "votes"] as const;
+const personalPages = ["trips", "requests", "stops", "stock", "votes", "confirmed"] as const;
 type PersonalPages = Partial<Record<typeof personalPages[number], number>>;
 export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
@@ -93,6 +93,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     ...(view === "today" && practices && brief.votes && { votes: brief.votes }),
     ...(incomingHandoff && { incomingHandoff }), ...(questions && { questions }),
     ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
+    ...(roleWork?.confirmed && { confirmed: roleWork.confirmed }),
     ...(roleWork?.requests && { requests: roleWork.requests }), ...(roleWork?.stock && { stock: roleWork.stock }) };
   // Recheck all inventories on focus and before printing. The verification
   // response carries no details from any of them.

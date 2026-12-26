@@ -136,7 +136,7 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
 }
 
 export function BatchFocusLink({ batch, base, flowPage = 1, focusEnabled }: TripProps) {
-  if (!batch.canAct || !base || !focusEnabled) return null;
+  if ((!batch.canAct && !batch.canReviewDelivery) || !base || !focusEnabled) return null;
   return <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>;
 }
 
@@ -182,6 +182,7 @@ export function Shipment(props: TripProps) {
         </strong>}
       {trip.carrier && <small><Truck size={15} /> {trip.carrier}</small>}
       {active && <small>Position is estimated from travel time. Arrival needs confirmation.</small>}
+      {active && !inbound && batch.canAct && <small>Confirm only when the full shipment has arrived · {formatUnits(batch.units)} {flow.unit}</small>}
     </div>
     {batch.canAct && active && (editing === "partial" ? <PartialReceipt {...props} cancel={() => setEditing(undefined)} />
       : editing === "eta" ?
@@ -206,7 +207,7 @@ export function Shipment(props: TripProps) {
         <button type="button" className={s.link} disabled={busy} onClick={() => setEditing("eta")}>Change ETA</button>
       </div>
     )}
-    {active && <BatchFocusLink {...props} />}
+    {(active || batch.canReviewDelivery) && <BatchFocusLink {...props} />}
     {focus.kind === "delivery" ?
       <button type="button" className={inbound && !active ? s.primary : s.link} onClick={() => go("batch", batch.id)}>
         <Factory size={16} /> Open factory

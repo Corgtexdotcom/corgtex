@@ -10,7 +10,7 @@ type Tx = Prisma.TransactionClient;
 type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
 type Route = { flowId: string; flowPage: number; flow: string; unit: string; stage: string; position: number; expiresAt: string | null };
 type Load = { id: string; flowId: string; label: string; state: Prisma.JsonValue };
-type Pages = { trips?: number; requests?: number; stock?: number };
+type Pages = { trips?: number; requests?: number; stock?: number; confirmed?: number };
 const pageSize = 3;
 
 // One pass preserves the map’s readable flow ranks and role proofs.
@@ -78,6 +78,30 @@ function assignedStages(routes: ReadonlyMap<string, Route>) {
     AS duty(flow, stage) ON duty.flow = b."flowId" AND duty.stage = b.state->>'stage'`;
 }
 
+async function confirmedDeliveries(tx: Tx, workspaceId: string, { outbound }: Routes, page: number) {
+  if (!outbound.size) return null;
+  // A lot dispatched without tracking may still carry the supplier's arrival.
+  // Only a confirmed outbound trip is evidence of delivery to the customer.
+  const rows = await tx.$queryRaw<Load[]>`
+    SELECT b.id, b."flowId", b.label, b.state
+    FROM "WorldBatch" b ${assignedStages(outbound)}
+    WHERE b."workspaceId" = ${workspaceId} AND b.closed AND b.state->>'status' = 'shipped'
+      AND b.state->'delivery'->>'direction' = 'outbound' AND b.state->'delivery'->>'arrivedAt' IS NOT NULL
+    ORDER BY (b.state->'delivery'->>'arrivedAt') COLLATE "C" DESC, b.id
+    LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
+  if (!rows.length && page === 1) return null;
+  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state }) => {
+    const { delivery, units, scrap, stage } = readState(state);
+    const route = outbound.get(flowId);
+    invariant(route && route.position === stage && delivery?.direction === "outbound" && delivery.arrivedAt,
+      409, "SOURCE_CHANGED", "Confirmation changed.");
+    const { destination, carrier, arrivedAt } = delivery;
+    return { id, label, units, scrap, destination, carrier, arrivedAt, unit: route.unit, flow: route.flow,
+      stage: route.stage, flowPage: route.flowPage, expiresAt: route.expiresAt };
+  });
+  return { items, more: rows.length > pageSize };
+}
+
 async function stockAtStage(tx: Tx, workspaceId: string, { stock }: Routes, page: number) {
   if (!stock.size) return null;
   const rows = await tx.$queryRaw<Load[]>`
@@ -119,22 +143,24 @@ async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes
   return { items, more: rows.length > pageSize };
 }
 
-export async function readRoleWork(actor: AppActor, workspaceId: string, memberId: string, { trips = 1, requests = 1, stock = 1 }: Pages = {}) {
+export async function readRoleWork(actor: AppActor, workspaceId: string, memberId: string,
+  { trips = 1, requests = 1, stock = 1, confirmed = 1 }: Pages = {}) {
   if (!worldEnabledForWorkspace(workspaceId)) return null;
-  invariant([trips, requests, stock].every(n => Number.isSafeInteger(n) && n > 0 && n <= 100_000),
+  invariant([trips, requests, stock, confirmed].every(n => Number.isSafeInteger(n) && n > 0 && n <= 100_000),
     400, "INVALID_INPUT", "Invalid role work page.");
   try {
     const viewer = await requireWorldAccess(prisma, actor, workspaceId);
     const { actions, circles, roles } = viewer.access;
     if (viewer.memberId !== memberId || [actions, circles, roles].includes("none")) return null;
-    const open = await prisma.worldBatch.findFirst({ where: { workspaceId, closed: false }, select: { id: true } });
-    if (!open) return null;
+    const batch = await prisma.worldBatch.findFirst({ where: { workspaceId }, select: { id: true } });
+    if (!batch) return null;
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const ids = new Set(directory.circles.map(c => c.id));
     const result = await prisma.$transaction(async tx => {
       const routes = await routesForMember(tx, actor, workspaceId, viewer, ids);
       return {
         deliveries: await roleArrivals(tx, workspaceId, routes, trips),
+        confirmed: await confirmedDeliveries(tx, workspaceId, routes, confirmed),
         requests: await serviceRequests(tx, workspaceId, routes, requests),
         stock: await stockAtStage(tx, workspaceId, routes, stock),
       };

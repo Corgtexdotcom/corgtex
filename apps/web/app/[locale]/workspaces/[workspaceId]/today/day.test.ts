@@ -121,6 +121,24 @@ describe("member views", () => {
     expect(pageQuery(day.pages)).toBe("?page=1&work=1&trips=2");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("keeps closed shipments apart from transit and the Team view in %s", locale => {
+    const day = example("today");
+    day.starter = { memberId: "me", admin: false, hasPeer: true };
+    day.pages = { ...day.pages, trips: 2, confirmed: 3 };
+    day.confirmed = { items: [{ id: "closed", label: "Run 6", stage: "Dispatch", destination: "West Pier",
+      units: 8, scrap: 2, unit: "kits", flow: "Production", flowPage: 5, arrivedAt: now,
+      carrier: "Express", expiresAt: endsAt }], more: true };
+    const html = render(day, locale, true);
+    expect(html).toContain("today?focus=1&amp;batchId=closed&amp;flowPage=5");
+    expect(html).toContain(locale === "en" ? "Confirmed deliveries" : "Entregas confirmadas");
+    expect(html).toContain("8 kits · Express");
+    expect(html).toContain("· 2 kits");
+    expect(html).toContain("trips=2&amp;confirmed=4#confirmed");
+    expect(html).not.toContain("data-role-deliveries");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...day, starter: undefined }, locale, true)).toContain("world?batchId=closed&amp;flowPage=5");
+    expect(render({ ...example("team"), confirmed: day.confirmed }, locale, true)).not.toContain("West Pier");
+  });
   it.each(["en", "es"] as const)("keeps the client, correction and exact request together in %s", locale => {
     const day = example("today");
     day.pages = { ...day.pages, trips: 2, requests: 3 };

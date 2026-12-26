@@ -16,10 +16,10 @@ const urgent = ["REVIEW", "REVISE", "BLOCKED", "PAUSED"];
 function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
-  const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more,
+  const more = { page: day.more, trips: day.deliveries?.more, confirmed: day.confirmed?.more, requests: day.requests?.more,
     stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more, work: day.workMore }[section];
   const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
-    stops: "shiftChanges", votes: "myVotes", work: "work" } as const;
+    stops: "shiftChanges", votes: "myVotes", confirmed: "confirmedDeliveries", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -280,6 +280,36 @@ function Deliveries({ day, base, checked }: SectionProps) {
   );
 }
 
+function ConfirmedDeliveries({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.confirmed) return null;
+  const arrival = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  const target = day.starter ? "/today?focus=1&" : "/world?";
+  return (
+    <section id="confirmed" className={styles.trips} data-confirmed-deliveries aria-labelledby="confirmed-heading">
+      <h2 id="confirmed-heading">{t("confirmedDeliveries")}</h2>
+      <p className={styles.sub}>{t("oneShipment")}</p>
+      <div className={styles.loads}>
+        {!day.confirmed.items.length && <p>{t("outOfRange")}</p>}
+        {day.confirmed.items.map(item => (
+          <a key={item.id} data-confirmed={item.id} className={styles.load}
+            href={`${base}${target}batchId=${encodeURIComponent(item.id)}&flowPage=${item.flowPage}`}>
+            <time className={styles.sub} dateTime={item.arrivedAt}>{arrival.format(new Date(item.arrivedAt))} UTC</time>
+            <strong>{t("outbound", { party: item.destination })}</strong>
+            <span>{item.units.toLocaleString(locale)} {item.unit}{item.carrier && " · " + item.carrier}</span>
+            {item.scrap > 0 && <span>{t("productionLoss", { amount: item.scrap.toLocaleString(locale) + " " + item.unit })}</span>}
+            <span dir="auto">{item.label}</span>
+            <span className={styles.sub}>{item.flow} · {item.stage}</span>
+            <span className={styles.category}>{t("viewConfirmation")} <ArrowRight size={16} aria-hidden="true" /></span>
+          </a>
+        ))}
+      </div>
+      <Paging day={day} section="confirmed" />
+    </section>
+  );
+}
+
 function Work({ day, base, checked }: SectionProps) {
   const t = useTranslations("memberDay");
   const locale = useLocale();
@@ -416,6 +446,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           {!team && day.votes && pending && <a href="#votes">{t("myVotes")}</a>}
+          {!team && day.confirmed && pending && <a href="#confirmed">{t("confirmedDeliveries")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
         </nav>
         <ShiftChanges day={day} base={base} />
@@ -435,6 +466,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
         {!pending && <MyVotes day={day} base={base} />}
+        {!pending && <ConfirmedDeliveries day={day} base={base} />}
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
           {workFirst && <Work day={day} base={base} checked={checked} />}
@@ -453,6 +485,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {!workFirst && <Work day={day} base={base} checked={checked} />}
         </div>
         {pending && <MyVotes day={day} base={base} />}
+        {pending && <ConfirmedDeliveries day={day} base={base} />}
       </div>
     </div>
   );

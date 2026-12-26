@@ -88,6 +88,8 @@ type ReceiptPage = {
 };
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
+  // A named dispatch role may revisit a confirmed shipment in Focus. It stays closed.
+  canReviewDelivery?: true;
   serviceUpdate?: ServiceUpdate;
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
