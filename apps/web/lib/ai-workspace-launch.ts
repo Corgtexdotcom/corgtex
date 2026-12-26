@@ -8,7 +8,7 @@ import {
   buildInstallerPath,
 } from "@/lib/install-helpers";
 
-export type AiWorkspaceSetupVariant = {
+type AiWorkspaceSetupVariant = {
   variantKey: string;
   label: string;
   audience: string;
@@ -29,7 +29,7 @@ export type AiWorkspaceLaunchProvider = {
   setupVariants: AiWorkspaceSetupVariant[];
 };
 
-export type AiWorkspaceLaunchConnection = {
+type AiWorkspaceLaunchConnection = {
   providerKey: string;
   healthStatus: string;
   isDefault: boolean;

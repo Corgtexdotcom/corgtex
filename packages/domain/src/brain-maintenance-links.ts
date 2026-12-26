@@ -5,7 +5,7 @@ import {captureReadableDigestInputs} from "./digest-lineage";
 
 const MAINTENANCE_TARGET_PAGE = 100;
 export type WikiLookupCursor = { priority: 0 | 1 | 2 | 3; afterId?: string };
-export type WikiLookupResult = {
+type WikiLookupResult = {
   target: BrainArticle | null;
   roots: LineageRoot[];
   next: WikiLookupCursor | null;
