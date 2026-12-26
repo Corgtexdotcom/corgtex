@@ -70,6 +70,49 @@ describe("World production operations", () => {
     expect(await other()).toBeNull();
   });
 
+  it("pages untracked lots under the dispatch role without treating an inbound arrival as customer proof", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const stage = create.stages[0];
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [stage] });
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const mine = async (viewer: typeof owner, untracked = 1) =>
+      (await readRoleWork(viewer.actor, workspaceId, viewer.memberId, { untracked }))?.untracked;
+    const eta = new Date(Date.now() + 3_600_000).toISOString();
+    const { batchId } = await submit({ ...receive(flowId), kind: "expect", eta, carrier: "Supplier freight" });
+    if (!batchId) throw new Error("Missing batch");
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId, version: 1 });
+    expect(await mine(owner)).toBeNull();
+    await submit(advance(batchId, 2, 90));
+    const selected = async (viewer: typeof owner) =>
+      (await read(viewer.actor, workspaceId, visible, { batchId })).selectedBatch;
+    const last = (await selected(owner))?.events.at(-1);
+    expect(last?.version).toBe(3);
+    expect(await selected(owner)).toMatchObject({ untrackedDispatchAt: last?.at, canAct: false });
+    expect(await selected(owner)).not.toHaveProperty("canReviewDelivery");
+    const ids = [batchId];
+    for (let i = 0; i < 3; i++) {
+      const lot = await submit(receive(flowId));
+      if (!lot.batchId) throw new Error("Missing batch");
+      ids.push(lot.batchId);
+      await submit(advance(lot.batchId, 1));
+    }
+    const tracked = await submit(receive(flowId));
+    await submit({ ...advance(tracked.batchId, 1), delivery: { destination: "Port", eta } });
+    await submit({ kind: "arrive", requestId: randomUUID(), batchId: tracked.batchId, version: 2 });
+    expect((await mine(owner))?.items.map(item => item.id)).toEqual(ids.slice(1).reverse());
+    const older = await mine(owner, 2);
+    expect(older).toMatchObject({ more: false, items: [{ id: batchId, supplier: "West Forge", units: 90,
+      scrap: 10, dispatchedAt: last?.at }] });
+    expect(JSON.stringify(older)).not.toContain("Supplier freight");
+    expect(await mine(partner)).toBeNull();
+    await reassignRole(admin.actor, { workspaceId, roleId: stage.roleId!,
+      fromMemberId: owner.memberId, toMemberId: partner.memberId });
+    expect(await mine(owner)).toBeNull();
+    expect(await selected(owner)).not.toHaveProperty("untrackedDispatchAt");
+    expect(await mine(partner, 2)).toEqual(older);
+    expect((await selected(partner))?.untrackedDispatchAt).toBe(last?.at);
+  });
+
   it("keeps only confirmed outbound shipments available to the current dispatch role after closing the last trip", async () => {
     const { workspaceId, admin, owner, partner, create, visible } = await fixture();
     const stage = create.stages[0];

@@ -121,6 +121,21 @@ describe("member views", () => {
     expect(pageQuery(day.pages)).toBe("?page=1&work=1&trips=2");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("links dispatches with no receipt independently of confirmed deliveries in %s", locale => {
+    const day = example("today");
+    day.starter = { memberId: "me", admin: false, hasPeer: true };
+    day.pages = { ...day.pages, trips: 2, confirmed: 3, untracked: 2 };
+    day.untracked = { items: [{ id: "short", label: "Run 6", stage: "Dispatch", supplier: "West Mill",
+      units: 8, scrap: 2, unit: "kits", flow: "Production", flowPage: 5, dispatchedAt: now, expiresAt: endsAt }], more: true };
+    const html = render(day, locale, true);
+    const messages = (locale === "en" ? en : es).memberDay;
+    for (const label of [messages.untrackedDispatches, messages.noReceipt, "West Mill", "8 kits", "· 2 kits",
+      "today?focus=1&amp;batchId=short&amp;flowPage=5", "trips=2&amp;confirmed=3&amp;untracked=3#untracked",
+      "trips=2&amp;confirmed=3#untracked"]) expect(html).toContain(label);
+    expect(html).not.toContain("data-confirmed-deliveries");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...example("team"), untracked: day.untracked }, locale, true)).not.toContain("West Mill");
+  });
   it.each(["en", "es"] as const)("keeps closed shipments apart from transit and the Team view in %s", locale => {
     const day = example("today");
     day.starter = { memberId: "me", admin: false, hasPeer: true };

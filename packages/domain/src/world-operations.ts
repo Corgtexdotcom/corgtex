@@ -441,15 +441,16 @@ export async function readWorldOperations(
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
       const access = rights.get(flowId)!;
       const canAct = !isWorldBatchClosed(data) && access.canAct(current);
-      const confirmed = flow.finish !== "complete" && data.stage === flow.stages.length - 1
-        && data.delivery?.direction === "outbound" && data.delivery.arrivedAt;
+      const dispatch = flow.finish !== "complete" && data.stage === flow.stages.length - 1
+        && data.status === "shipped" && current.roleId && access.assigned(current);
       const events = history.get(id) ?? [];
       const last = events.at(-1);
       const completedAt = flow.finish === "complete" && data.status === "shipped" && !data.delivery
         && data.stage === flow.stages.length - 1 && access.assigned(current) && last?.version === version && last.at;
       const update = updates.get(id);
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
-        ...(confirmed && current.roleId && access.assigned(current) && { canReviewDelivery: true }),
+        ...(dispatch && data.delivery?.direction === "outbound" && data.delivery.arrivedAt && { canReviewDelivery: true }),
+        ...(dispatch && data.delivery?.direction !== "outbound" && last?.version === version && { untrackedDispatchAt: last.at }),
         ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
     }
     await restoreServiceCorrections(tx, workspaceId, visible);

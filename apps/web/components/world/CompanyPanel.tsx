@@ -1,5 +1,5 @@
 import { ArrowRight } from "lucide-react";
-import { loadDetails, outboundSummary } from "./company";
+import { loadDetails, outboundSummary, untrackedStatus } from "./company";
 import { type Entry, type PanelProps, type WorldIndex } from "./model";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
@@ -54,7 +54,7 @@ export function CompanyPanel({ focus, index, go, data }: Props) {
     kind: "batch", id: b.id, name: b.label, question: !!b.question,
     detail: endpoint.kind === "customer" ? "Delivered · " + loadDetails(b, data.flows.find(f => f.id === b.flowId)!.unit)
       : outboundSummary(b) ?? (b.status === "incoming" ? "Inbound" : b.status === "active" ? "In production" :
-      b.status === "held" ? "On hold" : b.status === "rejected" ? "Rejected" : "Shipped"),
+      b.status === "held" ? "On hold" : b.status === "rejected" ? "Rejected" : untrackedStatus),
   }));
   return <>
     <small className={s.eyebrow}>{endpoint.detail}</small>

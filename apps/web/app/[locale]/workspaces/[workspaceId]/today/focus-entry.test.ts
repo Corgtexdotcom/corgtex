@@ -153,15 +153,15 @@ describe("Focus entry from Today", () => {
     await expect(open({ trips: "0" })).rejects.toThrow("not found");
   });
 
-  it("welcomes the incoming dispatcher even if only confirmed shipments remain", async () => {
-    const confirmed = { items: [{ id: "closed" }], more: false };
-    mocks.roleWork.mockResolvedValue({ confirmed });
+  it.each(["confirmed", "untracked"])("welcomes a dispatcher with only %s shipments", async section => {
+    const history = { items: [{ id: "closed" }], more: false };
+    mocks.roleWork.mockResolvedValue({ [section]: history });
     const day = await open({ start: "welcome" });
     expect(day.type).toBe(DayPanel);
-    expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, confirmed });
+    expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, [section]: history });
     expect((await open({ start: "1" })).type).toBe(StartWork);
-    expect((await open({ confirmed: "2" }, "team")).props.day).not.toHaveProperty("confirmed");
-    await expect(open({ confirmed: "100001" })).rejects.toThrow("not found");
+    expect((await open({ [section]: "2" }, "team")).props.day).not.toHaveProperty(section);
+    await expect(open({ [section]: "100001" })).rejects.toThrow("not found");
   });
 
   it("opens the client desk on arrival even when no work is assigned to the new lead", async () => {

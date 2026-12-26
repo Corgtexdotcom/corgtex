@@ -18,9 +18,10 @@ function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const page = day.pages[section] ?? 1;
   const more = { page: day.more, trips: day.deliveries?.more, confirmed: day.confirmed?.more, requests: day.requests?.more,
     followup: day.followup?.more, stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more,
-    consents: day.consents?.more, work: day.workMore }[section];
+    consents: day.consents?.more, untracked: day.untracked?.more, work: day.workMore }[section];
   const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
-    stops: "shiftChanges", votes: "myVotes", consents: "myConsents", confirmed: "confirmedDeliveries", followup: "clientFollowup", work: "work" } as const;
+    stops: "shiftChanges", votes: "myVotes", consents: "myConsents", confirmed: "confirmedDeliveries",
+    untracked: "untrackedDispatches", followup: "clientFollowup", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -332,32 +333,38 @@ function Deliveries({ day, base, checked }: SectionProps) {
   );
 }
 
-function ConfirmedDeliveries({ day, base }: Pick<SectionProps, "day" | "base">) {
+function DispatchHistory({ day, base, section }: Pick<SectionProps, "day" | "base"> & { section: "confirmed" | "untracked" }) {
   const t = useTranslations("memberDay");
   const locale = useLocale();
-  if (day.view !== "today" || !day.confirmed) return null;
-  const arrival = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  const history = day[section];
+  if (day.view !== "today" || !history) return null;
+  const untracked = section === "untracked";
+  const heading = section + "-heading";
+  const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
   const target = day.starter ? "/today?focus=1&" : "/world?";
   return (
-    <section id="confirmed" className={styles.trips} data-confirmed-deliveries aria-labelledby="confirmed-heading">
-      <h2 id="confirmed-heading">{t("confirmedDeliveries")}</h2>
-      <p className={styles.sub}>{t("oneShipment")}</p>
+    <section id={section} className={styles.trips} aria-labelledby={heading}
+      data-confirmed-deliveries={!untracked || undefined} data-untracked-dispatches={untracked || undefined}>
+      <h2 id={heading}>{t(untracked ? "untrackedDispatches" : "confirmedDeliveries")}</h2>
+      <p className={styles.sub}>{t(untracked ? "noReceipt" : "oneShipment")}</p>
       <div className={styles.loads}>
-        {!day.confirmed.items.length && <p>{t("outOfRange")}</p>}
-        {day.confirmed.items.map(item => (
-          <a key={item.id} data-confirmed={item.id} className={styles.load}
+        {!history.items.length && <p>{t("outOfRange")}</p>}
+        {history.items.map(item => {
+          const stamp = "dispatchedAt" in item ? item.dispatchedAt : item.arrivedAt;
+          return <a key={item.id} data-confirmed={untracked ? undefined : item.id} data-untracked={untracked ? item.id : undefined}
+            className={styles.load}
             href={`${base}${target}batchId=${encodeURIComponent(item.id)}&flowPage=${item.flowPage}`}>
-            <time className={styles.sub} dateTime={item.arrivedAt}>{arrival.format(new Date(item.arrivedAt))} UTC</time>
-            <strong>{t("outbound", { party: item.destination })}</strong>
-            <span>{item.units.toLocaleString(locale)} {item.unit}{item.carrier && " · " + item.carrier}</span>
+            <time className={styles.sub} dateTime={stamp}>{untracked && t("dispatched") + " · "}{date.format(new Date(stamp))} UTC</time>
+            <strong dir="auto">{"destination" in item ? t("outbound", { party: item.destination }) : item.label}</strong>
+            <span>{item.units.toLocaleString(locale)} {item.unit}{"carrier" in item && item.carrier && " · " + item.carrier}</span>
             {item.scrap > 0 && <span>{t("productionLoss", { amount: item.scrap.toLocaleString(locale) + " " + item.unit })}</span>}
-            <span dir="auto">{item.label}</span>
+            <span dir="auto">{"supplier" in item ? t("inbound", { party: item.supplier }) : item.label}</span>
             <span className={styles.sub}>{item.flow} · {item.stage}</span>
-            <span className={styles.category}>{t("viewConfirmation")} <ArrowRight size={16} aria-hidden="true" /></span>
-          </a>
-        ))}
+            <span className={styles.category}>{t(untracked ? "viewDispatch" : "viewConfirmation")} <ArrowRight size={16} aria-hidden="true" /></span>
+          </a>;
+        })}
       </div>
-      <Paging day={day} section="confirmed" />
+      <Paging day={day} section={section} />
     </section>
   );
 }
@@ -499,6 +506,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           {!team && day.consents && pending && <a href="#consents">{t("myConsents")}</a>}
           {!team && day.votes && pending && <a href="#votes">{t("myVotes")}</a>}
+          {!team && day.untracked && pending && <a href="#untracked">{t("untrackedDispatches")}</a>}
           {!team && day.confirmed && pending && <a href="#confirmed">{t("confirmedDeliveries")}</a>}
           {!team && day.followup && pending && <a href="#followup">{t("clientFollowup")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
@@ -522,7 +530,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         {!pending && <MyResponses section="consents" day={day} base={base} />}
         {!pending && <MyResponses section="votes" day={day} base={base} />}
         {!pending && <ClientFollowup day={day} base={base} />}
-        {!pending && <ConfirmedDeliveries day={day} base={base} />}
+        {!pending && <DispatchHistory section="untracked" day={day} base={base} />}
+        {!pending && <DispatchHistory section="confirmed" day={day} base={base} />}
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
           {workFirst && <Work day={day} base={base} checked={checked} />}
@@ -543,7 +552,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         {pending && <MyResponses section="consents" day={day} base={base} />}
         {pending && <MyResponses section="votes" day={day} base={base} />}
         {pending && <ClientFollowup day={day} base={base} />}
-        {pending && <ConfirmedDeliveries day={day} base={base} />}
+        {pending && <DispatchHistory section="untracked" day={day} base={base} />}
+        {pending && <DispatchHistory section="confirmed" day={day} base={base} />}
       </div>
     </div>
   );

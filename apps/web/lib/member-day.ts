@@ -6,7 +6,7 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-const personalPages = ["trips", "requests", "stops", "stock", "votes", "consents", "confirmed", "followup"] as const;
+const personalPages = ["trips", "requests", "stops", "stock", "votes", "consents", "confirmed", "untracked", "followup"] as const;
 type PersonalPages = Partial<Record<typeof personalPages[number], number>>;
 export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
@@ -96,6 +96,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     ...(view === "today" && practices && brief.votes && { votes: brief.votes }),
     ...(incomingHandoff && { incomingHandoff }), ...(questions && { questions }),
     ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
+    ...(roleWork?.untracked && { untracked: roleWork.untracked }),
     ...(roleWork?.confirmed && { confirmed: roleWork.confirmed }),
     ...(roleWork?.followup && { followup: roleWork.followup }),
     ...(roleWork?.requests && { requests: roleWork.requests }), ...(roleWork?.stock && { stock: roleWork.stock }) };

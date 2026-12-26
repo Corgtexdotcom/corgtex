@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
-import { deliveryHolds, loadDetails, outboundSummary, visibleBatches } from "./company";
+import { deliveryHolds, loadDetails, outboundSummary, untrackedStatus, visibleBatches } from "./company";
 import { stageResponsibility, type PanelProps } from "./model";
 import { BatchFocusLink, DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
@@ -25,6 +25,7 @@ function statusLabel(flow: Flow, batch: Pick<Batch, "status" | "delivery">) {
   if (batch.status === "shipped" && flow.finish === "complete") return "Completed";
   if (batch.delivery && !batch.delivery.arrivedAt) return batch.status === "incoming" ? "Inbound · On the way" : "Outbound · On the way";
   if (batch.delivery?.direction === "outbound" && batch.delivery.arrivedAt) return "Delivered";
+  if (batch.status === "shipped") return untrackedStatus;
   return status[batch.status];
 }
 const stations = {
@@ -460,13 +461,34 @@ function ReceiptLinks(props: BatchProps) {
   </div>;
 }
 
+function UntrackedShipment(props: BatchProps) {
+  const { batch, data, flow, go } = props;
+  const stage = flow.stages[batch.stage];
+  const role = data.roles.find(item => item.id === stage.roleId && item.circleId === stage.circleId);
+  const last = batch.events.at(-1);
+  return <div className={s.block} data-untracked-shipment>
+    <h3>Customer receipt unconfirmed</h3>
+    <p>Shipped {count(batch.units)} {flow.unit}{last?.version === batch.version && <>
+      {" · "}<time dateTime={last.at}>{when.format(new Date(last.at))}</time>
+    </>}</p>
+    <small>Ask the dispatch team for proof of delivery.</small>
+    {role ? <button type="button" className={s.link} onClick={() => go("role", role.id)}>
+      Find role holders · {role.name} <ChevronRight size={15} />
+    </button> : stage.circleId && !stage.roleId
+      ? <button type="button" className={s.link} onClick={() => go("circle", stage.circleId)}>{owner(data, stage)}</button>
+      : <small>{stage.roleId ? "Role unavailable" : owner(data, stage)}</small>}
+    <BatchFocusLink {...props} />
+  </div>;
+}
+
 function BatchDetails(props: BatchProps) {
   const { batch, flow } = props;
   const service = flow.finish === "complete";
   const stage = flow.stages[batch.stage];
   const transit = inTransit(batch);
   const closed = !transit && (batch.status === "shipped" || batch.status === "rejected");
-  if (props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
+  const untracked = !service && batch.status === "shipped" && batch.delivery?.direction !== "outbound";
+  if (!untracked && props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
     <small className={s.eyebrow}>Inbound · Received</small>
     <h2 tabIndex={-1}>{batch.label}</h2>
     <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
@@ -506,7 +528,7 @@ function BatchDetails(props: BatchProps) {
       </div>}
       {!batch.question && <BatchFocusLink {...props} />}
     </>}
-    {batch.delivery && <Shipment {...props} />}
+    {untracked ? <UntrackedShipment {...props} /> : batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
     {batch.question && <div id="world-hold" tabIndex={-1} className={s.warning}>
         <h3>{batch.proposedUnits === null ? "On hold" : service ? "Below minimum" : "Yield check"}</h3>
