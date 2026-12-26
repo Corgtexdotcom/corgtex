@@ -564,7 +564,7 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
       agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}
     {focusEnabled && chosen && <RecordLink base={base} path={"/today?focus=1&question=" + encodeURIComponent(chosen.stepId)}
       name="Review in Focus" />}
-    {focusEnabled && !!agent.revisions?.length && <RevisionLinks agent={agent} base={base} />}
+    {focusEnabled && base && !!agent.revisions?.length && <RevisionLinks agent={agent} base={base} />}
     {data.canManageAgents && <RecordLink base={base} path={inspect ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(inspect)
       : "/agents?tab=registry"} name={inspect ? "Inspect run" : "Agent settings"} />}
   </>;
