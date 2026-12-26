@@ -189,6 +189,59 @@ describe("World production operations", () => {
     await command(owner.actor, workspaceId, advance(batchId, 6, 1));
     expect(await requests(owner)).toEqual([]);
     expect(await requests(partner)).toEqual([]);
+    const done = await selection();
+    expect(done?.serviceUpdate).toBeUndefined();
+    expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at,
+      correction: { requested: correction.note, handoff: response.note } });
+    expect((await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup?.items)
+      .toMatchObject([{ id: batchId, requester: "North Gallery", completedAt: done?.events.at(-1)?.at }]);
+    expect((await readRoleWork(partner.actor, workspaceId, partner.memberId))?.followup).toBeNull();
+  });
+
+  it("follows another desk’s correction through completion without inheriting earlier notes or write access", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const final = create.stages[2];
+    const { flowId } = await command(admin.actor, workspaceId, {
+      ...create, finish: "complete", stages: [create.stages[0], final],
+    });
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    if (!batchId) throw new Error("Missing request");
+    const atDesk = async (person: typeof partner, followup = 1) =>
+      (await readRoleWork(person.actor, workspaceId, person.memberId, { followup }))?.followup;
+    const result = async (person: typeof partner) =>
+      (await read(person.actor, workspaceId, visible, { batchId })).selectedBatch;
+    const decide = async (version: number, note: string, decision = "rework") => {
+      await command(partner.actor, workspaceId, { kind: "hold", question: "Check proof", batchId, version, requestId: randomUUID() });
+      await command(partner.actor, workspaceId, {
+        kind: "resolve", decision, note, batchId, version: version + 1, requestId: randomUUID(),
+      });
+    };
+    await command(owner.actor, workspaceId, advance(batchId, 1));
+    await decide(2, "First correction");
+    await command(owner.actor, workspaceId, { ...advance(batchId, 4), note: "First reply" });
+    expect(await atDesk(partner)).toBeNull();
+    await decide(5, "Second correction");
+    expect(await atDesk(partner)).toMatchObject({
+      items: [{ id: batchId, change: "Second correction", stage: "Receiving", completedAt: null }],
+    });
+    expect(await atDesk(owner)).toBeNull();
+    expect((await result(partner))?.canAct).toBe(false);
+    await command(owner.actor, workspaceId, advance(batchId, 7));
+    for (let i = 8; i < 16; i += 2) await decide(i, "Checked draft", "release");
+    await command(partner.actor, workspaceId, advance(batchId, 16));
+    const done = await result(partner);
+    expect(done?.events).toHaveLength(8);
+    expect(done?.serviceResult?.correction).toEqual({ requested: "Second correction" });
+    expect(done?.canAct).toBe(false);
+    expect((await result(admin))?.serviceResult).toBeUndefined();
+    expect((await result(owner))?.serviceResult).toBeUndefined();
+    await reassignRole(admin.actor, { workspaceId, roleId: final.roleId!,
+      fromMemberId: partner.memberId, toMemberId: owner.memberId });
+    expect(await atDesk(partner)).toBeNull();
+    expect((await result(partner))?.serviceResult).toBeUndefined();
+    expect((await result(owner))?.serviceResult).toEqual(done?.serviceResult);
+    expect((await atDesk(owner))?.items).toMatchObject([{ id: batchId, completedAt: done?.events.at(-1)?.at }]);
+    expect(await atDesk(owner, 2)).toEqual({ items: [], more: false });
   });
 
   it("keeps the stage note across holds for a circle duty and retires it when the stage changes", async () => {

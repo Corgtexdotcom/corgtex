@@ -91,6 +91,8 @@ export type WorldBatch = WorldBatchState & {
   // A named dispatch role may revisit a confirmed shipment in Focus. It stays closed.
   canReviewDelivery?: true;
   serviceUpdate?: ServiceUpdate;
+  // Only for the current last desk. This records internal completion, not client acceptance.
+  serviceResult?: { completedAt: string; correction?: { requested: string; handoff?: string } };
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;

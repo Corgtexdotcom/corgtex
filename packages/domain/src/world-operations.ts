@@ -309,6 +309,39 @@ async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
   return updates;
 }
 
+// A correction and the first handoff after it may both predate recent activity.
+// Keep a missing handoff note empty, even if later stages left their own notes.
+async function restoreServiceCorrections(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
+  const ids = [...visible.values()].filter(b => b.serviceResult && b.reworks > 0).map(b => b.id);
+  if (!ids.length) return;
+  const rows = await tx.$queryRaw<{
+    id: string; command: Prisma.JsonValue; version: number; reply: Prisma.JsonValue; next: number | null;
+  }[]>`
+    SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next
+    FROM "WorldBatch" b
+    JOIN LATERAL (
+      SELECT e.command, e.version FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+        AND e.version < b.version AND e.command->>'decision' = 'rework'
+      ORDER BY e.version DESC LIMIT 1
+    ) change ON true
+    LEFT JOIN LATERAL (
+      SELECT e.command, e.version FROM "WorldFlowEvent" e
+      WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+        AND e.version > change.version AND e.version < b.version AND e.command->>'kind' = 'advance'
+      ORDER BY e.version LIMIT 1
+    ) sent ON true
+    WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed`;
+  for (const { id, command, version, reply, next } of rows) {
+    const result = visible.get(id)?.serviceResult;
+    const change = serviceUpdate(command, id, version);
+    const note = next === null ? undefined : serviceUpdate(reply, id, next);
+    if (result && change?.kind === "returned") {
+      result.correction = { requested: change.note, handoff: note?.kind === "handoff" ? note.note : undefined };
+    }
+  }
+}
+
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
@@ -410,11 +443,16 @@ export async function readWorldOperations(
       const canAct = !isWorldBatchClosed(data) && access.canAct(current);
       const confirmed = flow.finish !== "complete" && data.stage === flow.stages.length - 1
         && data.delivery?.direction === "outbound" && data.delivery.arrivedAt;
+      const events = history.get(id) ?? [];
+      const last = events.at(-1);
+      const completedAt = flow.finish === "complete" && data.status === "shipped" && !data.delivery
+        && data.stage === flow.stages.length - 1 && access.assigned(current) && last?.version === version && last.at;
       const update = updates.get(id);
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
         ...(confirmed && current.roleId && access.assigned(current) && { canReviewDelivery: true }),
-        canAct, events: history.get(id) ?? [] });
+        ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
     }
+    await restoreServiceCorrections(tx, workspaceId, visible);
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selected = batchId && visible.get(batchId);
     const selectedBatch = selected ? { ...selected } : null;

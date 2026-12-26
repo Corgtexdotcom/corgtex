@@ -487,6 +487,18 @@ function BatchDetails(props: BatchProps) {
         ? <p>{count(batch.units)} {flow.unit} from the final receipt</p>
         : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
     {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} {service ? "not completed" : "recorded as lost"}</small>}
+    {service && batch.serviceResult && <div className={s.block} data-service-result>
+      <h3>Completed internally</h3>
+      <time dateTime={batch.serviceResult.completedAt}>{when.format(new Date(batch.serviceResult.completedAt))}</time>
+      {batch.serviceResult.correction && <>
+        <strong>Last change requested</strong>
+        <p dir="auto">{batch.serviceResult.correction.requested}</p>
+        <strong>Next handoff</strong>
+        <p dir="auto">{batch.serviceResult.correction.handoff ?? "No handoff note was recorded."}</p>
+      </>}
+      <small>This records the team’s work. It doesn’t confirm client acceptance.</small>
+      <BatchFocusLink {...props} />
+    </div>}
     {service && !closed && <>
       {batch.serviceUpdate && <div className={s.block} data-service-update={batch.serviceUpdate.kind}>
         <h3>{batch.serviceUpdate.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
