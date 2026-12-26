@@ -159,6 +159,7 @@ function CreateFlow({ data, busy, send, go }: PanelProps) {
 
 function Receive({ flow, busy, send, go }: RouteProps) {
   const [incoming, setIncoming] = useState(false);
+  const service = flow.finish === "complete";
   async function receive(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -167,12 +168,12 @@ function Receive({ flow, busy, send, go }: RouteProps) {
     const result = await send({
       kind: incoming ? "expect" : "receive", flowId: flow.id, label: form.get("label"),
       supplier: form.get("supplier"), units: Number(form.get("units")), ...timing,
-    }, incoming ? "Incoming delivery added" : "Batch received");
+    }, service ? "Request added" : incoming ? "Incoming delivery added" : "Batch received");
     if (result?.batchId) go(incoming ? "delivery" : "batch", result.batchId);
   }
   return <>
     <small className={s.eyebrow}>{flow.title}</small>
-    <h2>{incoming ? "Incoming delivery" : "Receive a batch"}</h2>
+    <h2>{service ? "Add a request" : incoming ? "Incoming delivery" : "Receive a batch"}</h2>
     {flow.finish !== "complete" && <div className={s.row}>
       <div className={s.switch} role="group" aria-label="Delivery status">
         <button type="button" aria-pressed={!incoming} onClick={() => setIncoming(false)}>Receive now</button>
@@ -180,14 +181,16 @@ function Receive({ flow, busy, send, go }: RouteProps) {
       </div>
     </div>}
     <form onSubmit={receive} onInput={validateText}>
-      <label>Batch name<input name="label" required maxLength={100} placeholder="Order or delivery reference" /></label>
-      <label>Supplier or source<input name="supplier" required maxLength={120} placeholder="Company or team" /></label>
+      <label>{service ? "Request name" : "Batch name"}<input name="label" required maxLength={100}
+        placeholder={service ? "Brief or reference" : "Order or delivery reference"} /></label>
+      <label>{service ? "Client or requester" : "Supplier or source"}<input name="supplier" required maxLength={120} placeholder="Company or team" /></label>
       <label>Quantity in {flow.unit}<input name="units" type="number" inputMode="numeric" required min="1" max="1000000000" /></label>
       {incoming && <>
         <DeliveryFields />
         <small>Quantity enters {flow.stages[0].name} when someone confirms receipt.</small>
       </>}
-      <button className={s.primary} disabled={busy}>{incoming ? "Add delivery" : "Receive at " + flow.stages[0].name}</button>
+      <button className={s.primary} disabled={busy}>{service ? "Start at " + flow.stages[0].name
+        : incoming ? "Add delivery" : "Receive at " + flow.stages[0].name}</button>
     </form>
   </>;
 }
@@ -215,18 +218,21 @@ function Responsibility({ stage, data, go }: Pick<PanelProps, "data" | "go"> & {
 
 function Advance({ batch, flow, busy, send }: BatchProps) {
   const [units, setUnits] = useState(String(batch.units));
+  const [note, setNote] = useState("");
+  const service = flow.finish === "complete";
   const [asking, setAsking] = useState(false);
   const amount = Number(units);
   const next = flow.stages[batch.stage + 1];
   const minimum = flow.stages[batch.stage].minYield ?? 0;
   const valid = Number.isInteger(amount) && amount > 0 && amount <= batch.units;
   const pause = valid && amount * 10_000 < batch.units * Math.round(minimum * 100);
-  const move = next ? `Move to ${next.name}` : `${finalLabel(flow)} ${valid ? count(amount) : ""} ${flow.unit}`;
+  const move = next ? `Move to ${next.name}` : service && batch.units === 1 ? "Complete request"
+    : `${finalLabel(flow)} ${valid ? count(amount) : ""} ${flow.unit}`;
   const ref = { batchId: batch.id, version: batch.version };
   if (asking) return <form onInput={validateText} onSubmit={event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    void send({ ...ref, kind: "hold", question: form.get("question") }, "Batch on hold");
+    void send({ ...ref, kind: "hold", question: form.get("question") }, service ? "Request on hold" : "Batch on hold");
   }}>
     <label>What needs a decision?<textarea required name="question" maxLength={400} rows={3} /></label>
     <div className={s.row}>
@@ -238,31 +244,42 @@ function Advance({ batch, flow, busy, send }: BatchProps) {
     event.preventDefault();
     const dispatch = readDispatch(event.currentTarget);
     if (!dispatch) return;
-    const success = next ? "Batch moved" : flow.finish === "complete" ? "Batch completed" : "Batch shipped";
-    void send({ ...ref, kind: "advance", units: amount, ...dispatch }, pause ? "Held for review" : success);
+    const success = service ? (next ? "Request moved" : "Request completed") : next ? "Batch moved" : "Batch shipped";
+    void send({ ...ref, kind: "advance", units: amount, ...dispatch, ...(note.trim() && { note: note.trim() }) },
+      pause ? "Held for review" : success);
   }}>
-    <label>Output in {flow.unit}
+    {(!service || batch.units > 1) && <label>Output in {flow.unit}
       <input type="number" inputMode="numeric" required min="1" max={batch.units} value={units} onChange={e => setUnits(e.target.value)} />
-    </label>
+    </label>}
+    {service && next && (!pause || note) && <label>Handoff note for {next.name} (optional)
+      <textarea name="note" maxLength={400} rows={2} value={note} onChange={e => setNote(e.target.value)}
+        placeholder={batch.serviceUpdate?.kind === "returned" ? "What changed?" : "What should the next person know?"} />
+      <small>Visible to everyone who can read this request.</small>
+    </label>}
     {pause ? <small className={s.warning}>Below {minimum}% yield. This pauses the batch for review before any loss is recorded.</small>
       : valid && amount < batch.units && <small className={s.warning}>{count(batch.units - amount)} {flow.unit} will be recorded as lost.</small>}
     {minimum > 0 && !pause && <small className={s.muted}>Minimum yield {minimum}%</small>}
     {!next && flow.finish !== "complete" && <TrackingOption paused={pause} />}
-    <button className={s.primary} disabled={busy || !valid}>{pause ? "Report for review" : move} <ArrowRight size={16} /></button>
-    <button type="button" className={s.link} onClick={() => setAsking(true)}><CirclePause size={15} /> Hold for a decision</button>
+    <button className={s.primary} disabled={busy || !valid || (pause && !!note.trim())}>{pause ? "Report for review" : move} <ArrowRight size={16} /></button>
+    {note.trim() ? <small>Clear your handoff note to put this request on hold.</small> :
+      <button type="button" className={s.link} onClick={() => setAsking(true)}><CirclePause size={15} /> Hold for a decision</button>}
   </form>;
 }
 
 function Resolve({ batch, flow, busy, send }: BatchProps) {
   const [decision, choose] = useState<"release" | "rework" | "reject">();
+  const service = flow.finish === "complete";
   const next = flow.stages[batch.stage + 1];
   const previous = flow.stages[Math.max(0, batch.stage - 1)];
   const release = batch.proposedUnits === null ? "Resume at this stage."
     : `${next ? "Send" : finalLabel(flow)} ${count(batch.proposedUnits)} ${flow.unit}${next ? ` to ${next.name}` : ""} and record ${count(batch.units - batch.proposedUnits)} lost.`;
   const options = [
     ["release", batch.proposedUnits === null ? "Resume" : "Accept loss", release],
-    ["rework", "Rework", `Return ${count(batch.units)} ${flow.unit} to ${previous.name}.`],
-    ["reject", "Reject", `Close this batch and record all remaining ${count(batch.units)} ${flow.unit} as lost.`],
+    ["rework", service ? "Request changes" : "Rework", service
+      ? (batch.stage ? `Return this request to ${previous.name} with your note.` : `Keep this request at ${previous.name} with your note.`)
+      : `Return ${count(batch.units)} ${flow.unit} to ${previous.name}.`],
+    ["reject", "Reject", service ? "Close this request without completing the remaining work."
+      : `Close this batch and record all remaining ${count(batch.units)} ${flow.unit} as lost.`],
   ] as const;
   const selected = options.find(option => option[0] === decision);
   return <form onInput={validateText} onSubmit={event => {
@@ -279,9 +296,12 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
     </div>
     {selected && <>
       <p aria-live="polite">{selected[2]}</p>
-      <label>Reason<textarea name="note" rows={2} required maxLength={400} /></label>
+      <label>{service && decision === "rework" ? "What needs to change?" : "Reason"}
+        <textarea name="note" rows={2} required maxLength={400} />
+        {service && <small>Visible to everyone who can read this request.</small>}
+      </label>
       {decision === "release" && batch.proposedUnits !== null && !next && flow.finish !== "complete" && <TrackingOption />}
-      <button className={s.primary} disabled={busy}>{decision === "reject" ? "Reject batch" : "Confirm decision"}</button>
+      <button className={s.primary} disabled={busy}>{decision === "reject" ? (service ? "Reject request" : "Reject batch") : "Confirm decision"}</button>
     </>}
   </form>;
 }
@@ -442,6 +462,7 @@ function ReceiptLinks(props: BatchProps) {
 
 function BatchDetails(props: BatchProps) {
   const { batch, flow } = props;
+  const service = flow.finish === "complete";
   const stage = flow.stages[batch.stage];
   const transit = inTransit(batch);
   const closed = !transit && (batch.status === "shipped" || batch.status === "rejected");
@@ -457,14 +478,22 @@ function BatchDetails(props: BatchProps) {
     <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
       : `${stage.name} · ${batch.stage + 1} of ${flow.stages.length}`}</small>
     <h2 tabIndex={-1}>{batch.label}</h2>
-    {batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
+    {service ? <p>Requested by {batch.supplier}{batch.received > 1 && ` · ${count(batch.units)} of ${count(batch.received)} ${flow.unit}`}</p>
+      : batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
       ? <p>{count(batch.expectedUnits - batch.units)} of {count(batch.expectedUnits)} {flow.unit} received · <strong>{count(batch.units)} still due</strong></p>
       : batch.status === "incoming" ? <p>{count(batch.units)} {flow.unit} expected at {stage.name}</p>
       : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} · {flow.output}</p>
       : batch.expectedUnits && batch.expectedUnits > batch.received
         ? <p>{count(batch.units)} {flow.unit} from the final receipt</p>
         : <p>{count(batch.units)} of {count(batch.received)} {flow.unit} from {batch.supplier}</p>}
-    {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} recorded as lost</small>}
+    {batch.scrap > 0 && <small className={s.muted}>{count(batch.scrap)} {service ? "not completed" : "recorded as lost"}</small>}
+    {service && batch.status === "active" && <>
+      {batch.serviceUpdate && <div className={s.block} data-service-update={batch.serviceUpdate.kind}>
+        <h3>{batch.serviceUpdate.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
+        <p dir="auto">{batch.serviceUpdate.note}</p>
+      </div>}
+      <BatchFocusLink {...props} />
+    </>}
     {batch.delivery && <Shipment {...props} />}
     <ReceiptLinks {...props} />
     {batch.question && <div id="world-hold" tabIndex={-1} className={s.warning}>
@@ -495,6 +524,7 @@ function RecentActivity({ batch, open, base, flowPage = 1 }: BatchProps & { open
 }
 
 function BatchList({ data, flow, go, focus }: RouteProps) {
+  const service = flow.finish === "complete";
   const stage = focus.kind === "stage" ? focus.stage : undefined;
   const here = (b: Batch) => b.flowId === flow.id && (stage === undefined || stage === b.stage);
   const batches = data.batches.filter(here);
@@ -509,6 +539,7 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
     sum + (stage === undefined || stage === i ? item.held : 0), 0) - open.filter(b => b.status === "held").length;
   function row(b: Batch) {
     const label = b.status === "active" ? flow.stages[b.stage].name : outboundSummary(b) ?? statusLabel(flow, b);
+    if (service) return { kind: "batch", id: b.id, name: b.label, detail: `${b.supplier} · ${label}`, question: !!b.question };
     return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
   }
   return <div className={s.stack}>
@@ -521,14 +552,14 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
       })} go={go} size={3} />
     </>}
     {data.hasMoreDeliveries && flow.finish !== "complete" && <small>More deliveries may be on other batch pages.</small>}
-    <h3>Open batches</h3>
+    <h3>{service ? "Open requests" : "Open batches"}</h3>
     <Rows entries={open.map(row)} go={go} size={5} />
-    {!expected && <p className={s.muted}>No open batches here.</p>}
+    {!expected && <p className={s.muted}>{service ? "No open requests here." : "No open batches here."}</p>}
     {expected > open.length && <small className={s.muted}>
-      {count(expected - open.length)} on other batch pages{heldElsewhere > 0 && ` · ${count(heldElsewhere)} held`}.
+      {count(expected - open.length)} on other pages{heldElsewhere > 0 && ` · ${count(heldElsewhere)} held`}.
     </small>}
     {completed.length > 0 && <details>
-      <summary>Closed batches · {completed.length}</summary>
+      <summary>{service ? "Closed requests" : "Closed batches"} · {completed.length}</summary>
       <Rows entries={completed.map(row)} go={go} size={5} />
     </details>}
   </div>;
@@ -552,7 +583,7 @@ function Route(props: RouteProps) {
       </div>}
     <div className={s.row}>
       {flow.canReceive && (!stage || index === 0) && <button type="button" className={s.primary} onClick={() => go("receive", flow.id)}>
-        <Plus size={16} /> Receive batch
+        <Plus size={16} /> {flow.finish === "complete" ? "Add request" : "Receive batch"}
       </button>}
       {!stage && <button type="button" className={s.link} onClick={() => go("network", flow.id)}>
         <MapPinned size={16} /> Show on map

@@ -70,6 +70,19 @@ describe("production records", () => {
     expect(batchState.safeParse({ ...rejected, scrap: 100 }).success).toBe(false);
   });
 
+  it("accepts a note only on an actual service handoff", () => {
+    const service = { ...flow, finish: "complete" as const };
+    const move = { ...advance(95), note: "Please verify the credit." };
+    const next = nextWorldBatch(service, inspection, move);
+    expect(next.summary).toContain(move.note);
+    expect(() => nextWorldBatch(service, next.state, move)).toThrow(/handoff/);
+    expect(() => nextWorldBatch(flow, inspection, move)).toThrow(/handoff/);
+    expect(() => nextWorldBatch(service, inspection, { ...move, units: 94 })).toThrow(/handoff/);
+    for (const note of [" ", "x".repeat(401)]) {
+      expect(worldOperationCommand.safeParse({ ...move, note }).success).toBe(false);
+    }
+  });
+
   it("checks the exact yield of the current step, even at decimal boundaries", () => {
     expect(nextWorldBatch(flow, inspection, advance(95)).state.stage).toBe(2);
     const exact = flowDefinition.parse({ ...flow, stages: [{ name: "Review", minYield: 67.79 }] });

@@ -4,7 +4,8 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { commandWorldOperations as command, readRoleDeliveries, readWorldOperations as read } from "./world-operations";
+import { commandWorldOperations as command, readWorldOperations as read } from "./world-operations";
+import { readRoleWork } from "./world-role-work";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -43,10 +44,11 @@ describe("World production operations", () => {
     const first = await incoming(1);
     await incoming(3);
     await incoming(2);
-    const mine = (page = 1) => readRoleDeliveries(owner.actor, workspaceId, owner.memberId, page);
-    const other = () => readRoleDeliveries(partner.actor, workspaceId, partner.memberId);
+    const mine = async (trips = 1) =>
+      (await readRoleWork(owner.actor, workspaceId, owner.memberId, { trips }))?.deliveries ?? null;
+    const other = async () => (await readRoleWork(partner.actor, workspaceId, partner.memberId))?.deliveries ?? null;
     expect(await other()).toBeNull();
-    expect(await readRoleDeliveries(owner.actor, workspaceId, partner.memberId)).toBeNull();
+    expect(await readRoleWork(owner.actor, workspaceId, partner.memberId)).toBeNull();
     const page = await mine();
     expect(page?.more).toBe(true);
     expect(page?.items).toHaveLength(3);
@@ -66,6 +68,47 @@ describe("World production operations", () => {
     // A stale proof elsewhere in the route hides even a readable receiving stage.
     await prisma.role.update({ where: { id: create.stages[2].roleId }, data: { name: "Changed without proof" } });
     expect(await other()).toBeNull();
+  });
+
+  it("carries corrections and responses between the current service roles until completion", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, {
+      ...create, finish: "complete", title: "Editorial", unit: "story", output: "Publication",
+      stages: [{ ...create.stages[0], name: "Edit" }, { ...create.stages[2], name: "Review" },
+        { ...create.stages[0], name: "Publish" }],
+    });
+    const { batchId } = await command(owner.actor, workspaceId, {
+      ...receive(flowId), label: "Opening night", supplier: "North Gallery", units: 1,
+    });
+    const requests = async (viewer: typeof owner) =>
+      (await readRoleWork(viewer.actor, workspaceId, viewer.memberId))?.requests?.items ?? [];
+    const selection = async () =>
+      (await readWorldUpdate(owner.actor, workspaceId, { part: "operations", batchId })).changes.selectedBatch;
+    await command(owner.actor, workspaceId, advance(batchId, 1, 1));
+    expect(await requests(owner)).toEqual([]);
+    const question = "Who curated this show?";
+    const hold = { kind: "hold", requestId: randomUUID(), batchId, version: 2, question };
+    await expect(command(owner.actor, workspaceId, hold)).rejects.toMatchObject({ status: 403 });
+    await command(partner.actor, workspaceId, hold);
+    expect(await requests(partner)).toMatchObject([{ id: batchId, stage: "Review", requester: "North Gallery", question }]);
+    const correction = { kind: "returned", note: "Please add the curator credit." };
+    await command(partner.actor, workspaceId, { kind: "resolve", requestId: randomUUID(), batchId,
+      version: 3, decision: "rework", note: correction.note });
+    expect(await requests(partner)).toEqual([]);
+    expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Edit", update: correction }]);
+    expect((await selection())?.serviceUpdate).toEqual(correction);
+    const response = { kind: "handoff", note: "Curator credited on page one." };
+    const resubmit = { ...advance(batchId, 4, 1), note: response.note };
+    const saved = await command(owner.actor, workspaceId, resubmit);
+    expect(await command(owner.actor, workspaceId, resubmit)).toEqual(saved);
+    expect(await requests(partner)).toMatchObject([{ id: batchId, stage: "Review", update: response }]);
+    expect(await selection()).toMatchObject({ version: 5, canAct: false, serviceUpdate: response });
+    await command(partner.actor, workspaceId, advance(batchId, 5, 1));
+    expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Publish", update: undefined }]);
+    expect((await selection())?.serviceUpdate).toBeUndefined();
+    await command(owner.actor, workspaceId, advance(batchId, 6, 1));
+    expect(await requests(owner)).toEqual([]);
+    expect(await requests(partner)).toEqual([]);
   });
 
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {

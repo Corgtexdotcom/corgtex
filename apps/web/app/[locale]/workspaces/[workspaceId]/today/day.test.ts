@@ -121,6 +121,20 @@ describe("member views", () => {
     expect(pageQuery(day.pages)).toBe("?page=1&work=1&trips=2");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("keeps the client, correction and exact request together in %s", locale => {
+    const day = example("today");
+    day.pages = { ...day.pages, trips: 2, requests: 3 };
+    day.requests = { items: [{ id: "north", label: "Release", stage: "Editing", requester: "North Gallery",
+      units: 1, unit: "piece", flow: "Exhibition", flowPage: 4, question: null, expiresAt: endsAt,
+      update: { kind: "returned", note: "Restore the artist credit." } }], more: true };
+    const html = render(day, locale, true);
+    expect(html).toContain((locale === "en" ? en : es).memberDay.changesRequested);
+    expect(html).toContain("North Gallery");
+    expect(html).toContain("Restore the artist credit.");
+    expect(html).toContain("world?batchId=north&amp;flowPage=4");
+    expect(html).toContain("trips=2&amp;requests=4#requests");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+  });
   it("omits disabled entry points even on an empty page", () => {
     const html = render({ ...example("today"), practices: false, commitments: false, rows: [], total: 0 });
     expect(html).not.toContain("/actions/commitments");
