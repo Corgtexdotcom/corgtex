@@ -178,7 +178,8 @@ describe("direct conversations and consensual action handoffs", () => {
     ]);
     expect((await readMemberHandoffs(partner.actor, workspaceId, partner.memberId))?.decisions)
       .toMatchObject([{ kind: "ACCEPT", assignedToMe: true, answeredByMe: true }, { kind: "DECLINE", assignedToMe: true }]);
-    await prisma.member.update({ where: { id: partner.memberId }, data: { practiceEpoch: { increment: 1 } } });
+    await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
+    await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: true } });
     expect(await read()).toBeNull();
     expect(await readMemberHandoffs(partner.actor, workspaceId, partner.memberId)).toBeNull();
   });

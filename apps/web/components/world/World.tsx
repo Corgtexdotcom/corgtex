@@ -144,7 +144,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         query.set("flowId", selectedStage.current.id);
         query.set("stage", String(selectedStage.current.stage));
       }
-      const signal = query.has("verifyRequest")
+      const signal = query.has("verifyRequest") || watch
         ? AbortSignal.any([control.signal, AbortSignal.timeout(20_000)]) : control.signal;
       const response = await fetch(api + "?" + query, { cache: "no-store", signal });
       if (control.signal.aborted) return false;
@@ -568,7 +568,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (offerId) {
         // The decision and assignment are atomic. Refresh both from the
         // latest page, even if the offer was opened from earlier messages.
-        if (!await refresh({ ...pages, before: undefined })) {
+        const latest = { ...pages, before: undefined };
+        if (!await refresh(latest)) {
+          setPages(latest);
           recoverHandoff(offerId, "Couldn’t confirm your response.", command.kind === "ACCEPT" ? "assignment" : "offer");
         }
         return null;
