@@ -120,6 +120,25 @@ describe("Focus delivery", () => {
     }
   });
 
+  it("shows a closed dispatch as a receipt only with current role proof and an outbound arrival", async () => {
+    const trip = { ...delivery, direction: "outbound", destination: "Lakeside", arrivedAt: delivery.eta };
+    const selected = { ...batch, status: "shipped", delivery: trip, canAct: false, canReviewDelivery: true,
+      received: 20, scrap: 8, sourceBatchId: "original" };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows, selectedBatch: { ...selected, ...change } },
+    }));
+    select({});
+    expect(await read()).toMatchObject({ direction: "outbound", shipped: 12, destination: "Lakeside",
+      receipt: { arrivedAt: delivery.eta, received: 20, scrap: 8, supplier: "Forest", sourceBatchId: "original" } });
+    for (const change of [{ id: "other" }, { canReviewDelivery: undefined }, { canAct: true },
+      { delivery: { ...trip, direction: "inbound" } }, { delivery: { ...trip, arrivedAt: undefined } }]) {
+      select(change);
+      expect(await read()).toBeNull();
+    }
+  });
+
   it("distinguishes held sibling lots from units on the truck, including when the final receipt ships", async () => {
     const lot = { id: "first", label: "First lot", units: 5, stage: 0, question: "Check the stain." };
     const holds = { page: 1, pages: 1, items: [lot] };

@@ -37,7 +37,8 @@ async function permissions(
       await tx.circle.findMany({ where: { workspaceId, archivedAt: null, id: { in: ids } } }), tx)
     : new Set<string>();
   const roleScope = { archivedAt: null, circleId: { in: [...circles] } };
-  const assignments = !viewer.admin && circles.size && viewer.access.roles !== "none"
+  // Reading personal receipts needs the actual assignment even for an admin.
+  const assignments = (!viewer.admin || visibleCircles !== undefined) && circles.size && viewer.access.roles !== "none"
     ? await tx.roleAssignment.findMany({ where: {
       memberId: viewer.memberId, role: roleScope, ...activeRoleAssignmentWhere(),
     } }) : [];
@@ -323,7 +324,7 @@ export async function readWorldOperations(
     const viewer = await requireWorldAccess(tx, actor, workspaceId);
     const staged = new Set(visibleCircleIds);
     const flows: WorldFlow[] = [];
-    const rights = new Map<string, (stage: WorldStage) => boolean>();
+    const rights = new Map<string, Awaited<ReturnType<typeof permissions>>>();
     for await (const { def, access, flowPage: currentPage } of readableFlows(tx, actor, workspaceId, viewer, staged)) {
       if (currentPage < flowPage) continue;
       const totals = {
@@ -331,7 +332,7 @@ export async function readWorldOperations(
         stages: def.stages.map(() => ({ active: 0, held: 0, units: 0 })),
       };
       flows.push({ ...def, canReceive: access.canAct(def.stages[0]), totals });
-      rights.set(def.id, access.canAct);
+      rights.set(def.id, access);
       if (flows.length > flowLimit) break;
     }
     const moreFlows = flows.length > flowLimit;
@@ -402,11 +403,16 @@ export async function readWorldOperations(
     const visible = new Map<string, WorldBatch>();
     for (const { id, flowId, label, version, state } of shown) {
       const data = parseRecord(batchState.safeParse(state));
-      const current = byId.get(flowId)!.stages[data.stage];
+      const flow = byId.get(flowId)!;
+      const current = flow.stages[data.stage];
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
-      const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
+      const access = rights.get(flowId)!;
+      const canAct = !isWorldBatchClosed(data) && access.canAct(current);
+      const confirmed = flow.finish !== "complete" && data.stage === flow.stages.length - 1
+        && data.delivery?.direction === "outbound" && data.delivery.arrivedAt;
       const update = updates.get(id);
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
+        ...(confirmed && current.roleId && access.assigned(current) && { canReviewDelivery: true }),
         canAct, events: history.get(id) ?? [] });
     }
     await restoreReceiptLinks(tx, workspaceId, visible);

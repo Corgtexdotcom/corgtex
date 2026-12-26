@@ -70,6 +70,48 @@ describe("World production operations", () => {
     expect(await other()).toBeNull();
   });
 
+  it("keeps only confirmed outbound shipments available to the current dispatch role after closing the last trip", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const stage = create.stages[0];
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [stage] });
+    const eta = new Date(Date.now() + 3_600_000).toISOString();
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const arrive = (batchId: string | null, version: number) =>
+      submit({ kind: "arrive", requestId: randomUUID(), batchId, version });
+    const mine = async (viewer: typeof owner, confirmed = 1) =>
+      (await readRoleWork(viewer.actor, workspaceId, viewer.memberId, { confirmed }))?.confirmed;
+    const inbound = await submit({ ...receive(flowId), kind: "expect", eta });
+    await arrive(inbound.batchId, 1);
+    await submit(advance(inbound.batchId, 2));
+    expect(await mine(owner)).toBeNull();
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { batchId } = await submit(receive(flowId));
+      if (!batchId) throw new Error("Missing batch");
+      ids.push(batchId);
+      await submit({ ...advance(batchId, 1, 90), delivery: { eta, carrier: "Local Freight", destination: "Pier" } });
+      await arrive(batchId, 2);
+    }
+    const first = await mine(owner);
+    expect(first?.more).toBe(true);
+    expect(first?.items.map(item => item.id)).toEqual(ids.slice(1).reverse());
+    expect(first?.items[0]).toMatchObject({ units: 90, scrap: 10, destination: "Pier", carrier: "Local Freight" });
+    expect(await mine(owner, 2)).toMatchObject({ more: false, items: [{ id: ids[0] }] });
+    const selected = async (viewer: typeof owner) =>
+      (await read(viewer.actor, workspaceId, visible, { batchId: ids[0] })).selectedBatch;
+    expect(await selected(owner)).toMatchObject({ canAct: false, canReviewDelivery: true });
+    expect(await selected(admin)).not.toHaveProperty("canReviewDelivery");
+    expect(await mine(partner)).toBeNull();
+    await reassignRole(admin.actor, { workspaceId, roleId: stage.roleId!,
+      fromMemberId: owner.memberId, toMemberId: partner.memberId });
+    expect(await mine(owner)).toBeNull();
+    expect(await selected(owner)).not.toHaveProperty("canReviewDelivery");
+    expect(await mine(partner)).toEqual(first);
+    expect(await selected(partner)).toMatchObject({ canAct: false, canReviewDelivery: true });
+    vi.stubEnv("CORGTEX_WORLD", "workspace:other");
+    expect(await readRoleWork(partner.actor, workspaceId, partner.memberId)).toBeNull();
+  });
+
   it("pages decisions before usable stock and hands only accepted units to the next stage", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);

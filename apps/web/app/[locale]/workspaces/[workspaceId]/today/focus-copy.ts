@@ -1,6 +1,8 @@
 const en = {
   delivery: {
     title: "Delivery", inbound: "Incoming delivery", outbound: "Outgoing delivery",
+    confirmed: "Delivery confirmed", delivered: "Delivered", confirmedAt: "Confirmed at", lastEta: "Last ETA",
+    lotInput: "Received for this lot", productionLoss: "Lost before dispatch",
     world: "Back to World", loading: "Checking your work…",
     gone: "This item no longer needs your attention.",
     service: "Service request", requester: "Requested by", returned: "Changes requested", handoff: "Handoff note",
@@ -84,6 +86,8 @@ const en = {
 const es: typeof en = {
   delivery: {
     title: "Entrega", inbound: "Entrega pendiente", outbound: "Envío al cliente",
+    confirmed: "Entrega confirmada", delivered: "Entregado", confirmedAt: "Confirmada el", lastEta: "Última hora prevista",
+    lotInput: "Recibido para este lote", productionLoss: "Pérdida antes del envío",
     world: "Volver a Mundo", loading: "Comprobando tu trabajo…",
     gone: "Este elemento ya no requiere tu atención.",
     service: "Solicitud de servicio", requester: "Solicitante", returned: "Cambios solicitados", handoff: "Nota de traspaso",
