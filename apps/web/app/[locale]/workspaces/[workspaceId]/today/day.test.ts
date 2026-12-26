@@ -137,6 +137,25 @@ describe("member views", () => {
     expect(html).toContain("trips=2&amp;requests=4#requests");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("separates a decision from usable stock at the next stage in %s", locale => {
+    const day = example("today");
+    day.starter = { memberId: "viewer", admin: false, hasPeer: true };
+    day.pages = { ...day.pages, trips: 2, stock: 2 };
+    const lot = { label: "Order 4", supplier: "North Mill", unit: "kits", flow: "Production", flowPage: 5, expiresAt: now };
+    day.stock = { more: true, items: [
+      { ...lot, id: "held", stage: "Inspection", shared: false, units: 30, question: "Wrong color?" },
+      { ...lot, id: "ready", stage: "Dispatch", shared: true, units: 18, question: null },
+    ] };
+    const copy = (locale === "en" ? en : es).memberDay;
+    const html = render(day, locale, true);
+    for (const text of [copy.stockHeld, copy.stockReady, copy.sharedStage, "Wrong color?", "30 kits", "18 kits",
+      "today?focus=1&amp;batchId=held&amp;flowPage=5", "world?batchId=ready&amp;flowPage=5",
+      "trips=2&amp;stock=3#stock", "trips=2#stock"]) expect(html).toContain(text);
+    expect(nextDeadline(day)).toBe(Date.parse(now));
+    expect(render({ ...day, starter: undefined }, locale, true)).toContain("world?batchId=held");
+    expect(render({ ...example("team"), stock: day.stock }, locale, true)).not.toContain("North Mill");
+  });
+
   it.each(["en", "es"] as const)("separates an early end from active shifts and preserves the other queues in %s", locale => {
     const day = example("today");
     day.pages = { ...day.pages, requests: 4, stops: 2 };

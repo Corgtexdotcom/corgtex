@@ -150,6 +150,19 @@ describe("Focus entry from Today", () => {
     await expect(open({ requests: "100001" })).rejects.toThrow("not found");
   });
 
+  it("opens the current batch on arrival and retires the snapshot when it leaves the stage", async () => {
+    const stock = { items: [{ id: "lot" }], more: false };
+    mocks.roleWork.mockResolvedValue({ stock });
+    const first = await open({ start: "welcome" });
+    expect(first.type).toBe(DayPanel);
+    expect(first.props.day).toMatchObject({ workTotal: 0, total: 0, stock });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    expect((await open({ stock: "2" }, "team")).props.day).not.toHaveProperty("stock");
+    await expect(open({ stock: "100001" })).rejects.toThrow("not found");
+    mocks.roleWork.mockResolvedValue({ stock: null });
+    expect((await open({})).props.day.revision).not.toBe(first.props.day.revision);
+  });
+
   it("keeps a shift cancellation visible on a welcome visit without counting it as open work", async () => {
     vi.stubEnv("CORGTEX_PRACTICES", "1");
     const shiftStops = { items: [{ id: "earlier" }], more: false };

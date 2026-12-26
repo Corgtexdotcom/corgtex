@@ -70,6 +70,41 @@ describe("World production operations", () => {
     expect(await other()).toBeNull();
   });
 
+  it("pages decisions before usable stock and hands only accepted units to the next stage", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const stock = async (viewer: typeof owner, page = 1) =>
+      (await readRoleWork(viewer.actor, workspaceId, viewer.memberId, { stock: page }))?.stock;
+    const inspect = async () => {
+      const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+      await command(owner.actor, workspaceId, advance(batchId, 1));
+      await command(owner.actor, workspaceId, advance(batchId, 2));
+      return batchId;
+    };
+    const ready = [await inspect(), await inspect(), await inspect()];
+    const batchId = await inspect();
+    await command(partner.actor, workspaceId, advance(batchId, 3, 86));
+    const page = await stock(partner);
+    expect(page?.more).toBe(true);
+    expect(page?.items).toHaveLength(3);
+    expect(page?.items[0]).toMatchObject({ id: batchId, stage: "Inspection", units: 100, shared: false,
+      question: expect.stringContaining("86 of 100"), supplier: "West Forge" });
+    const rest = await stock(partner, 2);
+    expect(rest?.more).toBe(false);
+    expect([...(page?.items.slice(1) ?? []), ...(rest?.items ?? [])].map(lot => lot.id).sort()).toEqual(ready.sort());
+    expect(await stock(owner)).toBeNull();
+    await command(partner.actor, workspaceId, { requestId: randomUUID(), kind: "resolve", batchId,
+      version: 4, decision: "release", note: "Verified damage" });
+    expect((await stock(partner))?.more).toBe(false);
+    expect(await stock(owner)).toMatchObject({ items: [{ id: batchId, stage: "Dispatch", shared: true, units: 86, question: null }] });
+    await command(owner.actor, workspaceId, advance(batchId, 5, 86));
+    expect(await stock(owner)).toBeNull();
+    await reassignRole(admin.actor, { workspaceId, roleId: create.stages[2].roleId!,
+      fromMemberId: partner.memberId, toMemberId: owner.memberId });
+    expect(await stock(partner)).toBeNull();
+    expect((await stock(owner))?.items).toHaveLength(3);
+  });
+
   it("carries corrections and responses between the current service roles until completion", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, {
@@ -86,6 +121,7 @@ describe("World production operations", () => {
       (await readWorldUpdate(owner.actor, workspaceId, { part: "operations", batchId })).changes.selectedBatch;
     await command(owner.actor, workspaceId, advance(batchId, 1, 1));
     expect(await requests(owner)).toEqual([]);
+    expect((await readRoleWork(partner.actor, workspaceId, partner.memberId))?.stock).toBeNull();
     const question = "Who curated this show?";
     const hold = { kind: "hold", requestId: randomUUID(), batchId, version: 2, question };
     await expect(command(owner.actor, workspaceId, hold)).rejects.toMatchObject({ status: 403 });
