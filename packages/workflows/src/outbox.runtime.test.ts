@@ -380,10 +380,13 @@ describe("runPendingJobs", () => {
     });
   });
 
-  it("does not complete feedback jobs that never reach a new review checkpoint", async () => {
+  it.each([
+    { prompt: "Budget policy", sourceAgentRunId: "old-run" },
+    { triggerType: "MANUAL", feedbackInputId: "feedback", priorRunSnapshotId: "snapshot" },
+  ])("retries feedback jobs skipped before creating a run (%j)", async payload => {
     txMock.$queryRaw.mockResolvedValueOnce([{
       id: "feedback-job", workspaceId: "ws-1", type: "agent.proposal-drafting",
-      payload: { prompt: "Budget policy", sourceAgentRunId: "old-run" }, attempts: 1,
+      payload, attempts: 1,
     }]);
     runAgentWorkflowJobMock.mockResolvedValue({ skipped: true, reason: "kill_switch" });
 
@@ -391,6 +394,19 @@ describe("runPendingJobs", () => {
     expect(prismaMock.workflowJob.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "feedback-job" }),
       data: expect.objectContaining({ status: "PENDING", error: "Agent feedback continuation did not reach a review checkpoint." }),
+    });
+  });
+
+  it("does not retry a recovered run after the reviewer has already answered", async () => {
+    txMock.$queryRaw.mockResolvedValueOnce([{
+      id: "answered", workspaceId: "ws-1", type: "agent.proposal-drafting",
+      payload: { feedbackInputId: "feedback", priorRunSnapshotId: "snapshot" }, attempts: 2,
+    }]);
+    runAgentWorkflowJobMock.mockResolvedValue({ status: "COMPLETED" });
+    await runPendingJobs("worker-1", 1);
+    expect(prismaMock.workflowJob.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "answered" }),
+      data: expect.objectContaining({ status: "COMPLETED" }),
     });
   });
 

@@ -257,8 +257,16 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
       <span className={styles.category}>{t("open", { number: i + 1 })} <ArrowRight size={16} aria-hidden="true" /></span>
     </a>
   ));
-  return (
-    <section className={styles.trips} data-agent-questions aria-labelledby="agent-questions">
+  const revisions = day.questions.revisions.map(item => (
+    <a key={item.stepId} data-revision={item.stepId} data-revision-status={item.status} className={styles.load}
+      href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
+      <span className={styles.sub}>{item.name} · <time dateTime={item.submittedAt}>{date.format(new Date(item.submittedAt))} UTC</time></span>
+      <strong dir="auto">{item.title}</strong>
+      <span className={styles.category}>{t(`revision.${item.status}`)} <ArrowRight size={16} aria-hidden="true" /></span>
+    </a>
+  ));
+  return <>
+    {cards.length > 0 && <section className={styles.trips} data-agent-questions aria-labelledby="agent-questions">
       <h2 id="agent-questions">{t("title")}</h2>
       <div className={styles.loads}>{cards.slice(0, 3)}</div>
       {cards.length > 3 && <details className={styles.questions}>
@@ -266,8 +274,16 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
         <div className={styles.loads}>{cards.slice(3)}</div>
       </details>}
       {day.questions.more && <p className={styles.sub}>{t("limited")}</p>}
-    </section>
-  );
+    </section>}
+    {revisions.length > 0 && <section className={styles.trips} data-agent-revisions aria-labelledby="agent-revisions">
+      <h2 id="agent-revisions">{t("history")}</h2>
+      <div className={styles.loads}>{revisions.slice(0, 3)}</div>
+      {revisions.length > 3 && <details className={styles.questions}>
+        <summary>{t("more", { count: revisions.length - 3 })}</summary>
+        <div className={styles.loads}>{revisions.slice(3)}</div>
+      </details>}
+    </section>}
+  </>;
 }
 
 function Stock({ day, base }: Pick<SectionProps, "day" | "base">) {

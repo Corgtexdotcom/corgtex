@@ -195,10 +195,13 @@ describe("member views", () => {
     const day = example("today");
     day.questions = { items: Array.from({ length: 4 }, (_, i) => ({
       name: "Mira", title: "Studio hours", askedAt: now, stepId: "step-" + i, canReply: i > 0,
-    })), more: true };
+    })), more: true, revisions: [{ name: "Mira", title: "Earlier hours", submittedAt: now, stepId: "original", status: "retrying" }] };
     const html = render(day, locale, true);
     const copy = (locale === "en" ? en : es).agentReview;
     expect(html).toContain(copy.paused);
+    expect(html).toContain(copy.revision.retrying);
+    expect(html).toContain("/today?focus=1&amp;question=original");
+    expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("Earlier hours");
     expect(html).toContain(copy.limited);
     for (const { stepId } of day.questions.items) expect(html).toContain("/today?focus=1&amp;question=" + stepId);
     expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("Studio hours");

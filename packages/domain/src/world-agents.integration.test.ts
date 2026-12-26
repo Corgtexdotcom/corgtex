@@ -71,9 +71,23 @@ describe("world agents and the native inbox", () => {
     expect(await open()).toMatchObject({ item: { runId: reply.runId, stepId: reply.stepId, question }, sent: false });
     expect(await open(other)).toMatchObject({ item: null, sent: false });
     await expect(open(await member("CONTRIBUTOR"))).rejects.toMatchObject({ status: 403 });
-    await commandWorldAgent(actor, workspaceId, reply);
-    expect(await today()).toBeNull();
-    expect(await open()).toMatchObject({ item: null, sent: true });
+    const { jobId } = await commandWorldAgent(actor, workspaceId, reply);
+    const summary = { name: "Mira", title: "Late deliveries", stepId: reply.stepId, submittedAt: expect.any(String), status: "queued" };
+    expect(await today()).toEqual({ items: [], more: false, revisions: [summary] });
+    expect(await open()).toMatchObject({ item: null, sent: true, revision: { ...summary, feedback: reply.text } });
+    for (const [status, expected] of [["RUNNING", "working"], ["PENDING", "retrying"], ["FAILED", "failed"],
+      ["CANCELLED", "cancelled"], ["COMPLETED", "unavailable"]] as const) {
+      await prisma.workflowJob.update({ where: { id: jobId }, data: { status, attempts: 1, error: "Private failure" } });
+      const result = await open();
+      expect(result.revision?.status).toBe(expected);
+      expect(result.revision?.nextStepId).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain("Private failure");
+    }
+    const original = await prisma.workflowJob.findUniqueOrThrow({ where: { id: jobId } });
+    await prisma.workflowJob.create({ data: { workspaceId, type: original.type, payload: {
+      ...original.payload as object, runtimeMeta: { replayOfJobId: jobId },
+    } } });
+    expect((await open()).revision?.status).toBe("queued");
     expect(await open(other)).toMatchObject({ item: null, sent: false });
     vi.stubEnv("CORGTEX_WORLD", "workspace:elsewhere");
     await expect(open()).rejects.toMatchObject({ status: 404 });

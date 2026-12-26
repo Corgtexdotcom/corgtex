@@ -1237,8 +1237,14 @@ async function handleJob(job: ClaimedJob, workerId: string, sqlLease?: ReturnTyp
     if (result && typeof result === "object" && "skipped" in result && result.reason === "concurrency_limit") {
       throw new RetryableWorkflowJobError("Agent concurrency limit reached.");
     }
-    if (typeof payload.sourceAgentRunId === "string" && payload.sourceAgentRunId &&
-      (!result || typeof result !== "object" || !("status" in result) || result.status !== "WAITING_APPROVAL")) {
+    // Current feedback jobs carry a private input reference. A gate can
+    // skip execution before a run exists. Retry through the same gates and
+    // bounded attempts, but never restart an already handled checkpoint.
+    const skippedBeforeRun = typeof payload.feedbackInputId === "string" && payload.feedbackInputId &&
+      result && typeof result === "object" && "skipped" in result && result.skipped && !("status" in result);
+    const missedLegacyReview = typeof payload.sourceAgentRunId === "string" && payload.sourceAgentRunId &&
+      (!result || typeof result !== "object" || !("status" in result) || result.status !== "WAITING_APPROVAL");
+    if (skippedBeforeRun || missedLegacyReview) {
       throw new RetryableWorkflowJobError("Agent feedback continuation did not reach a review checkpoint.");
     }
     return result;
