@@ -12,6 +12,7 @@ import { BallotDraft, NewPractice, PracticeControls, useHydrated } from "./Pract
 import { ballotDraftKey, choices, rules } from "./practice-input";
 import { expandForPrint, pageQuery, verifySnapshot } from "./practice-snapshot";
 import { quoteHistory } from "@/lib/practice-quote";
+import { shiftTiming } from "@/lib/practice-timing";
 import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./practices.module.css";
 
@@ -172,6 +173,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
   const { memberId, isAdmin, now } = board;
   const { state, activeIds, caseId, version } = record;
   const { phase, method, leadId, endsAt } = state;
+  const timing = shiftTiming(record);
   const Icon = icons[method];
   const quotes = quoteHistory(record);
   const actions = practiceActions(state, { memberId, isAdmin, activeIds, now });
@@ -228,7 +230,11 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
           </span>
         </div>
         <h2>{focused ? state.title : <a href={link}>{state.title}</a>}</h2>
-        <p className={styles.meta}>{t("revision", { number: state.revision })} · {t("ends")} <time dateTime={endsAt}>{date(endsAt)}</time></p>
+        <p className={styles.meta}>
+          {t("revision", { number: state.revision })}
+          {timing.stoppedAt && <> · {t("endedAt")} <time dateTime={timing.stoppedAt}>{date(timing.stoppedAt)}</time></>}
+          {" · "}{t(timing.deadlineLabel)} <time dateTime={endsAt}>{date(endsAt)}</time>
+        </p>
       </header>
       <div className={styles.body}>
         {updated && <ConflictNotice>{conflictMessage()}</ConflictNotice>}
@@ -241,7 +247,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
             {state.reason && <><h3>{t(method === "ADVICE" && phase === "REVIEW" ? "pastDecision" : "reason")}</h3><p>{state.reason}</p></>}
           </div>
           <dl className={styles.facts}>
-            {method === "SHIFT" && (
+            {method === "SHIFT" && !timing.closed && (
               <div><dt>{t("holder")}</dt><dd>{state.ownerId ? person(state.ownerId) : t("noOwner")}</dd></div>
             )}
             {method === "ADVICE" && (

@@ -32,6 +32,53 @@ async function setup() {
 }
 
 describe("member brief in a real workspace", () => {
+  it("notifies only the last continuous holder until the planned end without restoring a duty", async () =>
+    runWithPracticeClock(start, async () => {
+      const { workspaceId, partner, owner, observer, admin, open, read, send } = await setup();
+      const { caseId } = await open({ eligibleIds: [partner.memberId, observer.memberId] });
+      await send(partner, caseId, 1, { kind: "CLAIM" });
+      await send(partner, caseId, 2, { kind: "RELEASE" });
+      await send(observer, caseId, 3, { kind: "CLAIM" });
+      const reason = "Road closed";
+      await send(owner, caseId, 4, { kind: "STOP", evidence: reason });
+      for (const viewer of [partner, owner, admin]) expect(await read(viewer)).not.toHaveProperty("shiftStops");
+      expect(await read(observer, team)).not.toHaveProperty("shiftStops");
+      expect(await read(observer, { ...today, practices: false })).not.toHaveProperty("shiftStops");
+      const notice = await read(observer);
+      expect(notice).toMatchObject({ total: 0, items: [], hasMore: false });
+      expect(notice.shiftStops).toEqual({ more: false, items: [{
+        id: caseId, title: "Borrowing desk", terms: "Saturday morning", fallback: "Leave the desk closed",
+        reason, endedAt: start, endsAt, version: 5,
+      }] });
+      await runWithPracticeClock(endsAt, async () => {
+        expect(await read(observer)).not.toHaveProperty("shiftStops");
+      });
+      const where = { id: observer.memberId, workspaceId };
+      await prisma.member.update({ where, data: { role: "FACILITATOR" } });
+      await prisma.member.update({ where, data: { role: "CONTRIBUTOR" } });
+      expect(await read(observer)).not.toHaveProperty("shiftStops");
+    }));
+
+  it("pages same-time closures by case after excluding unclaimed shifts", async () =>
+    runWithPracticeClock(start, async () => {
+      const { partner, admin, open, read, send } = await setup();
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const { caseId } = await open();
+        if (i) {
+          await send(partner, caseId, 1, { kind: "CLAIM" });
+          ids.push(caseId);
+        }
+        await send(admin, caseId, i ? 2 : 1, { kind: "STOP", evidence: "Closed " + i });
+      }
+      const first = (await read(partner)).shiftStops;
+      const last = (await read(partner, { ...today, stops: 2 })).shiftStops;
+      expect(first?.more).toBe(true);
+      expect(first?.items).toHaveLength(3);
+      expect(last?.more).toBe(false);
+      expect([...(first?.items ?? []), ...(last?.items ?? [])].map(r => r.id)).toEqual(ids.sort());
+    }));
+
   it("keeps private negotiations out of Team and other members' inboxes, including counts", () =>
     runWithPracticeClock(start, async () => {
       const { workspaceId, owner, partner, observer, admin, read, open, offer } = await setup();

@@ -57,10 +57,21 @@ describe("member day paging", () => {
   it("uses positive, bounded page numbers and keeps work independent of signals", () => {
     expect(dayPages(undefined, null)).toEqual(first);
     expect(dayPages("3", "2")).toEqual({ page: 3, work: 2 });
+    expect(dayPages("3", "2", { stops: "2", requests: "4" })).toEqual({ page: 3, work: 2, stops: 2, requests: 4 });
+    expect(() => dayPages(null, null, { stops: "100001" })).toThrow();
     for (const invalid of ["", "0", "-1", "01", "1.1", "1e4", 2, "999999999", ["1"]]) {
       expect(() => dayPages(invalid, null)).toThrow();
       expect(() => dayPages(null, invalid)).toThrow();
     }
+  });
+
+  it("requires stable shift notices across reads and retires a stale personal snapshot", async () => {
+    const before = await read();
+    const shiftStops = { items: [{ id: "closed" }], more: false };
+    mocks.brief.mockResolvedValue({ ...brief, shiftStops });
+    expect((await read()).revision).not.toBe(before.revision);
+    mocks.brief.mockResolvedValueOnce(brief);
+    await expect(read()).rejects.toMatchObject(changed);
   });
 
   it("requests the current member's live work from its own selected page", async () => {

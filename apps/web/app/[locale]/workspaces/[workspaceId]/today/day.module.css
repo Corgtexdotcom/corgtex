@@ -74,7 +74,7 @@
   gap: 12px;
   margin-top: 12px;
 }
-.load {
+.load, .stop {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -88,6 +88,12 @@
 }
 .load:hover { border-color: var(--accent); }
 .load strong { font-size: 1rem; }
+.stop { min-width: 0; gap: 8px; }
+.stop h3 { font-size: 1.1rem; font-weight: 600; }
+.stop .boundary { background: var(--accent-soft); }
+.stop .original { border-top: var(--day-edge); padding-top: 10px; }
+.stop .original b { display: block; }
+.stop .go { align-self: flex-start; margin-top: auto; }
 .load .category { margin-top: auto; padding-top: 6px; }
 .requestState { margin-top: 6px; font-weight: 600; }
 .requestNote { white-space: pre-wrap; border-inline-start: 3px solid var(--accent); padding-inline-start: 10px; }

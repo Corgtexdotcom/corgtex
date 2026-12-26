@@ -150,6 +150,16 @@ describe("Focus entry from Today", () => {
     await expect(open({ requests: "100001" })).rejects.toThrow("not found");
   });
 
+  it("keeps a shift cancellation visible on a welcome visit without counting it as open work", async () => {
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    const shiftStops = { items: [{ id: "earlier" }], more: false };
+    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true, shiftStops });
+    const day = await open({ start: "welcome" });
+    expect(day.type).toBe(DayPanel);
+    expect(day.props.day).toMatchObject({ total: 0, workTotal: 0, shiftStops });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+  });
+
   it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {
     const first = { start: "welcome" };
     expect((await open(first)).type).toBe(StartWork);

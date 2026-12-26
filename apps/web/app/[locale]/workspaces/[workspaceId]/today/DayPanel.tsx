@@ -16,8 +16,9 @@ const urgent = ["REVIEW", "REVISE", "BLOCKED", "PAUSED"];
 function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
-  const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more, work: day.workMore }[section];
-  const label = { page: "records", trips: "inTransit", requests: "clientRequests", work: "work" } as const;
+  const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more,
+    stops: day.shiftStops?.more, work: day.workMore }[section];
+  const label = { page: "records", trips: "inTransit", requests: "clientRequests", stops: "shiftChanges", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -68,7 +69,9 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
           <p className={styles.proof}>{practice("source")} · {row.source}</p>
         </>
       )}
-      <a className={styles.go} data-open={row.id} href={link}>
+      <a className={styles.go} data-open={row.id} href={link}
+        aria-label={row.kind === "practice" && row.method === "SHIFT"
+          ? t("openShift", { title: row.title, date: format.format(new Date(row.endsAt)) + " UTC" }) : undefined}>
         {row.kind === "commitment" ? t("openOffer") : t("openRecord")} <ArrowRight size={16} aria-hidden="true" />
       </a>
     </article>
@@ -76,6 +79,39 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
 }
 
 type SectionProps = { day: MemberDay; base: string; checked: string };
+
+function ShiftChanges({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const practice = useTranslations("practices");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.shiftStops) return null;
+  const format = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  const date = (value: string) => format.format(new Date(value)) + " UTC";
+  return (
+    <section id="stops" className={styles.trips} data-shift-changes aria-labelledby="shift-changes-heading">
+      <h2 id="shift-changes-heading">{t("shiftChanges")}</h2>
+      <div className={styles.loads}>
+        {!day.shiftStops.items.length && <p>{t("outOfRange")}</p>}
+        {day.shiftStops.items.map(item => (
+          <article key={item.id} data-shift-stop={item.id} className={styles.stop}>
+            <p className={styles.category}><CalendarClock size={17} aria-hidden />{t("shiftEnded")}</p>
+            <h3 dir="auto">{item.title}</h3>
+            <p className={styles.sub}>{practice("endedAt")} <time dateTime={item.endedAt}>{date(item.endedAt)}</time></p>
+            <p className={styles.boundary}><b>{practice("fallbackNow")}</b> <bdi dir="auto">{item.fallback}</bdi></p>
+            <p dir="auto">{item.reason}</p>
+            <p className={styles.original}><b>{t("wasScheduled")}</b> <bdi dir="auto">{item.terms}</bdi></p>
+            <p className={styles.sub}>{practice("scheduledEnd")} <time dateTime={item.endsAt}>{date(item.endsAt)}</time></p>
+            <a className={styles.go} href={`${base}/practices?case=${encodeURIComponent(item.id)}`}
+              aria-label={t("openShift", { title: item.title, date: date(item.endsAt) })}>
+              {t("openRecord")} <ArrowRight size={16} aria-hidden />
+            </a>
+          </article>
+        ))}
+      </div>
+      <Paging day={day} section="stops" />
+    </section>
+  );
+}
 
 function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
   const t = useTranslations("memberDay");
@@ -266,7 +302,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             ) : (
               <>
                 {day.starter && day.workTotal > 0 && <a className={styles.primary} data-focus-link href={base + "/today?focus=1"}>{t("focusTasks")}</a>}
-                {day.starter && <a className={day.workTotal || day.incomingHandoff || day.deliveries || day.requests ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
+                {day.starter && <a className={day.workTotal || day.incomingHandoff || day.deliveries || day.requests || day.shiftStops ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
                 <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
                 {day.commitments && <a className={day.starter ? styles.secondary : styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
               </>
@@ -281,6 +317,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
         </nav>
+        <ShiftChanges day={day} base={base} />
         {!team && day.incomingHandoff && (
           <section className={styles.handoff} data-handoff-notice>
             <div>
@@ -302,7 +339,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             {day.rows.length ? day.rows.map(row => <Summary row={row} key={row.kind + row.id} base={base} />) : (
               <div className={styles.empty}>
                 <ClipboardList size={24} aria-hidden="true" />
-                <p>{t(day.pages.page > 1 ? "outOfRange" : day.incomingHandoff ? "nothingElse"
+                <p>{t(day.pages.page > 1 ? "outOfRange" : day.incomingHandoff || day.shiftStops ? "nothingElse"
                   : !day.practices && (team || !day.commitments) ? "notEnabled" : team ? "noRecords" : "nothing")}</p>
                 {day.practices && <a className={styles.go} href={base + "/practices"}>{t("past")} <ArrowRight size={15} aria-hidden="true" /></a>}
               </div>
