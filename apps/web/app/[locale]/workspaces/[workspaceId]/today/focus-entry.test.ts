@@ -209,13 +209,13 @@ describe("Focus entry from Today", () => {
     expect((await open({ start: "1" })).type).toBe(StartWork);
   });
 
-  it("opens a returning voter's results without creating a new obligation", async () => {
+  it.each(["votes", "consents"])("opens returning members’ %s without creating a new obligation", async section => {
     vi.stubEnv("CORGTEX_PRACTICES", "1");
     const votes = { items: [{ id: "pickup", phase: "DECLINED" }], more: false };
-    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true, votes });
-    const day = await open({ start: "welcome", votes: "2" });
+    mocks.brief.mockResolvedValue({ memberId: "viewer", total: 0, items: [], hasPeer: true, [section]: votes });
+    const day = await open({ start: "welcome", [section]: "2" });
     expect(day.type).toBe(DayPanel);
-    expect(day.props.day).toMatchObject({ total: 0, workTotal: 0, votes, pages: { votes: 2 } });
+    expect(day.props.day).toMatchObject({ total: 0, workTotal: 0, [section]: votes, pages: { [section]: 2 } });
     expect((await open({ start: "1" })).type).toBe(StartWork);
   });
 
