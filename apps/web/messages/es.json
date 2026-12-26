@@ -65,6 +65,26 @@
     "alone": "Otra persona debe unirse al equipo para poder llegar a un acuerdo contigo.",
     "authority": "Un administrador puede registrar una nueva regla. Puedes buscar los acuerdos existentes y participar cuando te corresponda."
   },
+  "agentReview": {
+    "title": "Preguntas de agentes de IA",
+    "open": "Revisar pregunta {number}",
+    "more": "Mostrar más ({count})",
+    "limited": "Se muestran hasta seis preguntas recientes por agente. Las anteriores aparecen a medida que respondes.",
+    "back": "Volver a Hoy",
+    "loading": "Comprobando esta pregunta…",
+    "unavailable": "No pudimos comprobar esta pregunta. Vuelve a conectarte e inténtalo de nuevo.",
+    "retry": "Volver a comprobar",
+    "gone": "Esta pregunta ya no está disponible para ti.",
+    "paused": "Las respuestas a este agente están en pausa.",
+    "context": "Leer borrador y contexto",
+    "guidance": "Tus indicaciones",
+    "effect": "Tus comentarios solicitan una revisión. La aprobación y la publicación son pasos independientes.",
+    "send": "Enviar comentarios",
+    "sending": "Enviando…",
+    "sent": "Se registraron tus comentarios y se solicitó una revisión. Consulta Hoy para ver el próximo borrador.",
+    "retrySend": "No pudimos confirmar tu respuesta. Revisa la pregunta antes de volver a enviarla.",
+    "busy": "El agente está ocupado. Inténtalo más tarde."
+  },
   "memberDay": {
     "world": "Mundo",
     "handoffTitle": "Te han ofrecido una tarea",

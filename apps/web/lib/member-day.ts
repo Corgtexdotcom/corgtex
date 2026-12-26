@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
-  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, readRoleWork, requireWorkspaceMembership, resolveWorkspaceModuleAccess,
+  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, readAgentQuestions, readRoleWork,
+  requireWorkspaceMembership, resolveWorkspaceModuleAccess,
 } from "@corgtex/domain";
 import type { AppActor } from "@corgtex/shared";
 
@@ -54,10 +55,12 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   // Resolve names only for assignees whose joins the action reader released.
   const actionOwnerIds = view === "team" ? work.items.flatMap(action =>
     action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
-  const [brief, incomingHandoff, roleWork] = await Promise.all([
+  const [brief, incomingHandoff, roleWork, questions] = await Promise.all([
     getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options), incoming(),
     view === "today" && access.roles && access.roles !== "none" && access.circles && access.circles !== "none"
       ? readRoleWork(actor, workspaceId, membership.id, pages) : null,
+    view === "today" && (membership.role === "ADMIN" || membership.role === "FACILITATOR")
+      ? readAgentQuestions(actor, workspaceId, membership.id) : null,
   ]);
   if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || JSON.stringify(brief.shiftStops) !== JSON.stringify(initial.shiftStops)
@@ -85,7 +88,8 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
     workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
     ...(view === "today" && practices && brief.shiftStops && { shiftStops: brief.shiftStops }),
-    ...(incomingHandoff && { incomingHandoff }), ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
+    ...(incomingHandoff && { incomingHandoff }), ...(questions && { questions }),
+    ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
     ...(roleWork?.requests && { requests: roleWork.requests }), ...(roleWork?.stock && { stock: roleWork.stock }) };
   // Recheck all inventories on focus and before printing. The verification
   // response carries no details from any of them.

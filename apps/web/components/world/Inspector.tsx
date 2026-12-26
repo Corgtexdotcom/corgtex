@@ -502,7 +502,7 @@ function AgentEditor({ agent, review, text, busy, send, edit, submitted }: {
   </>;
 }
 
-function Agent({ agent, data, base, send, busy }: Props & { agent: Colleague }) {
+function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent: Colleague }) {
   const [selection, select] = useState<string | null>(agent.stepId);
   const [notes, setNotes] = useState(() => new Map<string, string>());
   const { reviews, canCompose, asking, expired, displaced, chosen, editor, inspect } = agentPanel(agent, selection, notes);
@@ -545,6 +545,8 @@ function Agent({ agent, data, base, send, busy }: Props & { agent: Colleague }) 
     {agent.working && (asking || reviews.length > 0) && <small role="status">Another draft is being prepared.</small>}
     {!asking && !agent.canReply && <small>{agent.external ? "Activity is managed by the connected service." :
       agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}
+    {focusEnabled && chosen && <RecordLink base={base} path={"/today?focus=1&question=" + encodeURIComponent(chosen.stepId)}
+      name="Review in Focus" />}
     {data.canManageAgents && <RecordLink base={base} path={inspect ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(inspect)
       : "/agents?tab=registry"} name={inspect ? "Inspect run" : "Agent settings"} />}
   </>;

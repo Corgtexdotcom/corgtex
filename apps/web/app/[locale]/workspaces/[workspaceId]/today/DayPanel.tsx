@@ -150,6 +150,33 @@ function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
   );
 }
 
+function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("agentReview");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.questions) return null;
+  const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "medium" });
+  const cards = day.questions.items.map((item, i) => (
+    <a key={item.stepId} data-question={item.stepId} className={styles.load}
+      href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
+      <span className={styles.sub}>{item.name} · <time dateTime={item.askedAt}>{date.format(new Date(item.askedAt))} UTC</time></span>
+      <strong dir="auto">{item.title}</strong>
+      {!item.canReply && <span>{t("paused")}</span>}
+      <span className={styles.category}>{t("open", { number: i + 1 })} <ArrowRight size={16} aria-hidden="true" /></span>
+    </a>
+  ));
+  return (
+    <section className={styles.trips} data-agent-questions aria-labelledby="agent-questions">
+      <h2 id="agent-questions">{t("title")}</h2>
+      <div className={styles.loads}>{cards.slice(0, 3)}</div>
+      {cards.length > 3 && <details className={styles.questions}>
+        <summary>{t("more", { count: cards.length - 3 })}</summary>
+        <div className={styles.loads}>{cards.slice(3)}</div>
+      </details>}
+      {day.questions.more && <p className={styles.sub}>{t("limited")}</p>}
+    </section>
+  );
+}
+
 function Stock({ day, base }: Pick<SectionProps, "day" | "base">) {
   const t = useTranslations("memberDay");
   const locale = useLocale();
@@ -309,7 +336,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
 
   const current = `${base}/${day.view}`;
   const workFirst = !team && !day.total && day.workTotal > 0;
-  const hasWork = day.workTotal || day.incomingHandoff || day.deliveries || day.requests || day.stock || day.shiftStops;
+  const hasWork = day.workTotal || day.incomingHandoff || day.questions || day.deliveries || day.requests || day.stock || day.shiftStops;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
   </p>;
@@ -361,6 +388,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             </a>
           </section>
         )}
+        <AgentQuestions day={day} base={base} />
         <ClientRequests day={day} base={base} />
         <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />

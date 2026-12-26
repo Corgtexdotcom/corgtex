@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "@corgtex/domain";
 import { MemberDayPage, type DayProps } from "./MemberDayPage";
 import { DeliveryFocus } from "./DeliveryFocus";
+import { QuestionFocus } from "./QuestionFocus";
 import { DayPanel } from "./DayPanel";
 import { ProfileName } from "./ProfileName";
 import { StartWork } from "./StartWork";
@@ -57,6 +58,19 @@ describe("Focus entry from Today", () => {
     expect(mocks.brief).not.toHaveBeenCalled();
     expect(mocks.actions).not.toHaveBeenCalled();
     expect(mocks.focus).toHaveBeenCalledExactlyOnceWith(actor, "studio");
+  });
+
+  it("pins one agent question without falling back to the default task or another selection", async () => {
+    const query = { focus: "1", question: "step-1" };
+    const page = await open(query);
+    expect(page.type).toBe(QuestionFocus);
+    expect(page.props).toMatchObject({ stepId: "step-1", memberId: "viewer" });
+    expect(mocks.brief).not.toHaveBeenCalled();
+    for (const conflict of [{ pick: "a" }, { action: "a" }, { batchId: "a" }, { question: ["a", "b"] }, { focus: "0" }]) {
+      await expect(open({ ...query, ...conflict })).rejects.toThrow("not found");
+    }
+    mocks.world.mockResolvedValue(false);
+    await expect(open(query)).rejects.toThrow("not found");
   });
 
   it("honors a selected task only when World is available", async () => {

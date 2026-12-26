@@ -6,6 +6,7 @@ import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
 import { DayPanel } from "./DayPanel";
 import { DeliveryFocus } from "./DeliveryFocus";
+import { QuestionFocus } from "./QuestionFocus";
 import { TaskFocus } from "./TaskFocus";
 import { ProfileName } from "./ProfileName";
 import { StartWork } from "./StartWork";
@@ -16,6 +17,7 @@ export type DayProps = {
     page?: string; work?: string; trips?: string; requests?: string; stops?: string; stock?: string;
     start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
     batchId?: string | string[]; flowPage?: string | string[]; holdPage?: string | string[];
+    question?: string | string[];
   }>;
 };
 
@@ -32,6 +34,9 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
   const action = view === "today" && world ? search.action : undefined;
   const pick = view === "today" ? search.pick : undefined;
   const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,191}$/.test(id);
+  const question = search.question;
+  if (question !== undefined && (!validId(question) || view !== "today" || !world || search.focus !== "1"
+    || search.action !== undefined || search.pick !== undefined || search.batchId !== undefined)) notFound();
   if (action !== undefined && !validId(action)) notFound();
   if (pick !== undefined && (!validId(pick) || search.focus !== "1" || search.action !== undefined || search.batchId !== undefined)) notFound();
   const shipment = view === "today" && world && search.batchId !== undefined ? focusDeliverySelection.safeParse(search) : undefined;
@@ -48,6 +53,10 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
     if (view === "today" && search.focus === "1" && actor.kind === "user"
       && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR") {
       const member = await requireFocusMember(actor, workspaceId);
+      if (question) {
+        return <QuestionFocus key={[workspaceId, member.id, question].join("/")} memberId={member.id}
+          workspaceId={workspaceId} base={base} stepId={question} />;
+      }
       if (shipment?.success) {
         const { batchId, flowPage, holdPage } = shipment.data;
         return <DeliveryFocus key={[workspaceId, member.id, batchId, flowPage, holdPage].join("/")} memberId={member.id}
@@ -59,7 +68,7 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
     // A first visit should lead to existing offers, assignments and role work.
     // The explicit Start work link always opens the creation form.
     const emptyWelcome = search.start === "welcome" && !day.incomingHandoff && !day.deliveries && !day.requests
-      && !day.stock && !day.shiftStops && day.workTotal === 0 && day.total === 0;
+      && !day.questions && !day.stock && !day.shiftStops && day.workTotal === 0 && day.total === 0;
     if (view === "today" && day.starter && (search.start === "1" || emptyWelcome)) {
       return <StartWork key={day.starter.memberId} workspaceId={workspaceId} base={base}
         {...day.starter} commitments={day.commitments} practices={day.practices} />;

@@ -65,6 +65,26 @@
     "alone": "A teammate needs to join before you can work on an agreement together.",
     "authority": "An administrator can record a new rule. You can still find existing agreements and take part when you’re eligible."
   },
+  "agentReview": {
+    "title": "Questions from AI colleagues",
+    "open": "Review question {number}",
+    "more": "Show more ({count})",
+    "limited": "Up to six recent questions per agent are shown. Earlier questions appear as you reply.",
+    "back": "Back to Today",
+    "loading": "Checking this question…",
+    "unavailable": "We couldn’t check this question. Reconnect and try again.",
+    "retry": "Check again",
+    "gone": "This question is no longer available to you.",
+    "paused": "Replies are paused for this agent.",
+    "context": "Read draft and context",
+    "guidance": "Your guidance",
+    "effect": "Your feedback asks for a revision. Approval and publication are separate steps.",
+    "send": "Send feedback",
+    "sending": "Sending…",
+    "sent": "Your feedback was recorded and a revision was queued. Check Today for the next draft.",
+    "retrySend": "We couldn’t confirm your reply. Check the question before sending again.",
+    "busy": "The agent is busy. Try again later."
+  },
   "memberDay": {
     "world": "World",
     "handoffTitle": "You’ve been offered a task",

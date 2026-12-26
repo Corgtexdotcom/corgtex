@@ -137,6 +137,19 @@ describe("member views", () => {
     expect(html).toContain("trips=2&amp;requests=4#requests");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("links private questions by step and distinguishes paused reviews in %s", locale => {
+    const day = example("today");
+    day.questions = { items: Array.from({ length: 4 }, (_, i) => ({
+      name: "Mira", title: "Studio hours", askedAt: now, stepId: "step-" + i, canReply: i > 0,
+    })), more: true };
+    const html = render(day, locale, true);
+    const copy = (locale === "en" ? en : es).agentReview;
+    expect(html).toContain(copy.paused);
+    expect(html).toContain(copy.limited);
+    for (const { stepId } of day.questions.items) expect(html).toContain("/today?focus=1&amp;question=" + stepId);
+    expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("Studio hours");
+  });
+
   it.each(["en", "es"] as const)("separates a decision from usable stock at the next stage in %s", locale => {
     const day = example("today");
     day.starter = { memberId: "viewer", admin: false, hasPeer: true };

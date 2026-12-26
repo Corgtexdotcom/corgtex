@@ -4,7 +4,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { seedWorldAgents } from "../../../scripts/world-agents";
 import { createAgentIdentity, updateAgentIdentity } from "./agent-identity";
 import { recordArtifactInputLineage } from "./source-lineage";
-import { commandWorldAgent, readWorldAgents } from "./world-agents";
+import { commandWorldAgent, readAgentQuestions, readWorldAgents, readWorldQuestion } from "./world-agents";
 
 beforeEach(() => {
   vi.stubEnv("CORGTEX_WORLD", "1");
@@ -57,6 +57,28 @@ describe("world agents and the native inbox", () => {
     expect(await prisma.proposal.count({ where: { workspaceId } })).toBe(0);
   });
 
+  it("keeps the private summary, exact review and queued receipt scoped to the same reviewer", async () => {
+    const { actor, workspaceId, reply, member, question } = await fixture();
+    if (actor.kind !== "user") throw new Error("Expected a human reviewer");
+    const { id } = await prisma.member.findFirstOrThrow({ where: { workspaceId, userId: actor.user.id } });
+    const other = await member("ADMIN");
+    const today = () => readAgentQuestions(actor, workspaceId, id);
+    const open = (viewer: AppActor = actor) => readWorldQuestion(viewer, workspaceId, reply.stepId);
+    expect(await readAgentQuestions(actor, workspaceId, randomUUID())).toBeNull();
+    const page = await today();
+    expect(page?.items).toEqual([{ name: "Mira", title: "Late deliveries", stepId: reply.stepId,
+      askedAt: expect.any(String), canReply: true }]);
+    expect(await open()).toMatchObject({ item: { runId: reply.runId, stepId: reply.stepId, question }, sent: false });
+    expect(await open(other)).toMatchObject({ item: null, sent: false });
+    await expect(open(await member("CONTRIBUTOR"))).rejects.toMatchObject({ status: 403 });
+    await commandWorldAgent(actor, workspaceId, reply);
+    expect(await today()).toBeNull();
+    expect(await open()).toMatchObject({ item: null, sent: true });
+    expect(await open(other)).toMatchObject({ item: null, sent: false });
+    vi.stubEnv("CORGTEX_WORLD", "workspace:elsewhere");
+    await expect(open()).rejects.toMatchObject({ status: 404 });
+  });
+
   it("keeps simultaneous reviews separate and admits a reply to an older live checkpoint", async () => {
     const { actor, workspaceId, agentId, reply, read } = await fixture();
     if (actor.kind !== "user") throw new Error("Expected a human reviewer");
@@ -88,9 +110,13 @@ describe("world agents and the native inbox", () => {
       { runId: reply.runId, stepId: reply.stepId, review: expect.stringContaining("Late deliveries") },
     ] });
     expect(JSON.stringify(both)).not.toContain(prompt);
+    const earlier = () => readWorldQuestion(actor, workspaceId, reply.stepId);
+    expect((await earlier()).item?.runId).toBe(reply.runId);
     await expect(commandWorldAgent(actor, workspaceId, { ...reply, stepId: step.id })).rejects.toMatchObject({ status: 403 });
     await commandWorldAgent(actor, workspaceId, reply);
     const pending = await view();
+    expect((await earlier()).item).toBeNull();
+    expect((await readWorldQuestion(actor, workspaceId, step.id)).item?.runId).toBe(run.id);
     expect(pending).toMatchObject({ runId: run.id, stepId: step.id, canReply: true, working: true });
     expect(pending.otherReviews).toBeUndefined();
     await expect(commandWorldAgent(actor, workspaceId, reply)).rejects.toMatchObject({ status: 403 });
@@ -127,6 +153,7 @@ describe("world agents and the native inbox", () => {
     const f = await fixture();
     const { workspaceId, actor, reply } = f;
     vi.stubEnv("AGENT_KILL_SWITCH", "true");
+    expect((await readWorldQuestion(actor, workspaceId, reply.stepId)).item?.canReply).toBe(false);
     await expect(commandWorldAgent(actor, workspaceId, reply)).rejects.toMatchObject({ code: "FORBIDDEN" });
     vi.stubEnv("AGENT_KILL_SWITCH", "false");
     await prisma.modelUsageBudget.create({ data: { workspaceId, monthlyCostCapUsd: 0 } });

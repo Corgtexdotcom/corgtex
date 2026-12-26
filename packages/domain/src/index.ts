@@ -6,6 +6,7 @@ export { readWorld, readWorldMap, commandWorld, worldInboxSignal, readWorldUpdat
 export { canOpenWorld, worldEnabledForWorkspace } from "./world-directory";
 export { hasIncomingWorldHandoff } from "./world-inbox";
 export { readRoleWork } from "./world-role-work";
+export { readAgentQuestions, readWorldQuestion } from "./world-agents";
 export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";
 export * from "./commitments";
 export * from "./member-brief";

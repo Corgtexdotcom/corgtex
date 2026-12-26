@@ -68,6 +68,7 @@
 .handoff h2 { font-size: 1.125rem; margin-bottom: 4px; }
 .trips { margin-bottom: 26px; scroll-margin-top: 88px; }
 .trips h2 { font-size: 1.125rem; }
+.questions summary { cursor: pointer; color: var(--accent); padding-block: 12px; font-weight: 600; }
 .loads {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
