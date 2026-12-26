@@ -32,6 +32,56 @@ async function setup() {
 }
 
 describe("member brief in a real workspace", () => {
+  it("follows my latest choice and the effective result through expiry and revoked seats", () =>
+    runWithPracticeClock(start, async () => {
+      const { workspaceId, owner, partner, observer, open, read, send } = await setup();
+      const { caseId } = await open({ method: "BALLOT", rule: "ALL_RESPOND", eligibleIds: [partner.memberId, observer.memberId] });
+      const respond = (person: Person, version: number, choice: "ABSTAIN" | "YES" | "NO") =>
+        send(person, caseId, version, { kind: "RESPOND", choice, evidence: "Participant rationale" });
+      await respond(partner, 1, "NO");
+      await respond(partner, 2, "ABSTAIN");
+      const page = await read(partner);
+      expect(page.total).toBe(0);
+      expect(page.votes).toEqual({ more: false, items: [{
+        id: caseId, version: 3, title: "Borrowing desk", terms: "Saturday morning", fallback: "Leave the desk closed",
+        choice: "ABSTAIN", phase: "OPEN", endsAt,
+      }] });
+      expect(await read(observer)).not.toHaveProperty("votes");
+      expect(await read(partner, team)).not.toHaveProperty("votes");
+      expect(await read(partner, { ...today, practices: false })).not.toHaveProperty("votes");
+      await respond(observer, 3, "YES");
+      await send(owner, caseId, 4, { kind: "DECIDE", evidence: "Complete" });
+      const phase = async () => (await read(partner)).votes?.items[0].phase;
+      expect(await phase()).toBe("ACTIVE");
+      await runWithPracticeClock(endsAt, async () => { expect(await phase()).toBe("EXPIRED"); });
+      for (const { memberId } of [observer, partner]) {
+        const where = { id: memberId, workspaceId };
+        await prisma.member.update({ where, data: { role: "FACILITATOR" } });
+        await prisma.member.update({ where, data: { role: "CONTRIBUTOR" } });
+        if (memberId === observer.memberId) expect(await phase()).toBe("REVIEW");
+      }
+      expect(await read(partner)).not.toHaveProperty("votes");
+    }));
+
+  it("pages tied timestamps by case, omitting other voters and consent replies", () =>
+    runWithPracticeClock(start, async () => {
+      const { partner, observer, open, read, send } = await setup();
+      const ids: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const voter = i ? partner : observer;
+        const { caseId } = await open({ eligibleIds: [voter.memberId],
+          ...(i === 1 ? { method: "CONSENT" } : { method: "BALLOT", rule: "MAJORITY" }) });
+        await send(voter, caseId, 1, { kind: "RESPOND", choice: "YES", evidence: "OK" });
+        if (i > 1) ids.push(caseId);
+      }
+      const first = (await read(partner)).votes;
+      const last = (await read(partner, { ...today, votes: 2 })).votes;
+      expect(first?.more).toBe(true);
+      expect(first?.items).toHaveLength(3);
+      expect(last?.more).toBe(false);
+      expect([...(first?.items ?? []), ...(last?.items ?? [])].map(vote => vote.id)).toEqual(ids.sort());
+    }));
+
   it("notifies only the last continuous holder until the planned end without restoring a duty", async () =>
     runWithPracticeClock(start, async () => {
       const { workspaceId, partner, owner, observer, admin, open, read, send } = await setup();

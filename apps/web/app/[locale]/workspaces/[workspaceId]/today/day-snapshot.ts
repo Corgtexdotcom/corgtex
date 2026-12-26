@@ -1,17 +1,19 @@
 import type { DayPages, MemberDay } from "@/lib/member-day";
 
-export function pageQuery({ page, work, trips, requests, stops, stock }: DayPages) {
+export function pageQuery({ page, work, trips, requests, stops, stock, votes }: DayPages) {
   return `?page=${page}&work=${work}` + (trips && trips > 1 ? "&trips=" + trips : "")
     + (requests && requests > 1 ? "&requests=" + requests : "")
     + (stops && stops > 1 ? "&stops=" + stops : "")
-    + (stock && stock > 1 ? "&stock=" + stock : "");
+    + (stock && stock > 1 ? "&stock=" + stock : "")
+    + (votes && votes > 1 ? "&votes=" + votes : "");
 }
 
 export function nextDeadline(day: MemberDay) {
   const duties = [...(day.deliveries?.items ?? []), ...(day.requests?.items ?? []), ...(day.stock?.items ?? [])];
   const expiry = duties.reduce((earliest, duty) =>
     duty.expiresAt ? Math.min(earliest, Date.parse(duty.expiresAt)) : earliest, Infinity);
-  const scheduled = [...day.rows.filter(row => row.kind === "practice"), ...(day.shiftStops?.items ?? [])];
+  const changingVotes = day.votes?.items.filter(vote => ["OPEN", "ACTIVE", "REVIEW"].includes(vote.phase)) ?? [];
+  const scheduled = [...day.rows.filter(row => row.kind === "practice"), ...(day.shiftStops?.items ?? []), ...changingVotes];
   return scheduled.reduce((earliest, row) => Math.min(earliest, Date.parse(row.endsAt)), expiry);
 }
 

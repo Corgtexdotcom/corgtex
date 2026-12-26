@@ -33,6 +33,9 @@ export type MemberBriefRow = Summary & ({
 });
 
 type ShiftStop = Summary & { fallback: string; reason: string; endedAt: string; endsAt: string };
+type RecordedVote = Summary & Pick<PracticeState, "endsAt" | "fallback" | "phase"> & {
+  choice: PracticeState["decisions"][string];
+};
 
 export type MemberBrief = {
   view: View;
@@ -43,11 +46,14 @@ export type MemberBrief = {
   hasMore: boolean;
   items: MemberBriefRow[];
   shiftStops?: { items: ShiftStop[]; more: boolean };
+  votes?: { items: RecordedVote[]; more: boolean };
   ownerLabels?: Record<string, string>;
   hasPeer?: boolean;
 };
 
-type Options = { view: View; practices: boolean; commitments: boolean; page?: number; stops?: number; actionOwnerIds?: string[] };
+type Options = {
+  view: View; practices: boolean; commitments: boolean; page?: number; stops?: number; votes?: number; actionOwnerIds?: string[];
+};
 type Tx = Prisma.TransactionClient;
 const pageSize = 20;
 
@@ -110,7 +116,38 @@ async function stoppedShifts({ tx, workspaceId, memberId, now, people }: Reader,
   })) };
 }
 
-async function collectPractices({ tx, workspaceId, memberId, isAdmin, now, people, include }: Reader, view: View) {
+type PracticeHead = { caseId: string; version: number; state: unknown; epochs: unknown };
+
+function resolvePractice({ memberId, isAdmin, now, people }: Reader, head: PracticeHead) {
+  const epochs = head.epochs as Record<string, number>;
+  const named = Object.keys(epochs).flatMap(id => people.get(id) ?? []);
+  const context = { memberId, isAdmin, activeIds: practiceActiveIds(named, epochs), now };
+  return { context, state: effectivePractice(head.state as PracticeState, context) };
+}
+
+// Use the current ballot, not individual response events. A correction replaces
+// the previous vote, and a decision can change what applies after the voter left.
+async function recordedVotes(reader: Reader, page: number): Promise<MemberBrief["votes"]> {
+  const { tx, workspaceId, memberId, people } = reader;
+  const viewer = people.get(memberId);
+  if (!viewer) return;
+  const limit = 3;
+  const heads = await tx.$queryRaw<PracticeHead[]>`
+    SELECT "caseId", version, state, epochs FROM "PracticeTurn"
+    WHERE "workspaceId" = ${workspaceId} AND "isCurrent"
+      AND state->>'method' = 'BALLOT' AND state->'decisions'->>${memberId}::text IS NOT NULL
+      AND epochs->>${memberId}::text = ${String(viewer.practiceEpoch)}
+    ORDER BY "createdAt" DESC, "caseId" ASC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`;
+  if (!heads.length && page === 1) return;
+  const items = heads.slice(0, limit).map(head => {
+    const { phase, title, terms, fallback, endsAt, decisions } = resolvePractice(reader, head).state;
+    return { id: head.caseId, version: head.version, title, terms, fallback, endsAt, phase, choice: decisions[memberId] };
+  });
+  return { items, more: heads.length > limit };
+}
+
+async function collectPractices(reader: Reader, view: View) {
+  const { tx, workspaceId, memberId, now, people, include } = reader;
   const personal = view === "today" ? { OR: [
     { state: { path: ["leadId"], equals: memberId } },
     { state: { path: ["eligibleIds"], array_contains: [memberId] } },
@@ -132,11 +169,8 @@ async function collectPractices({ tx, workspaceId, memberId, isAdmin, now, peopl
       orderBy: [{ endsAt: "asc" }, { caseId: "asc" }], take: 25,
     });
     for (const head of heads) {
-      const epochs = head.epochs as Record<string, number>;
-      const named = Object.keys(epochs).flatMap(id => people.get(id) ?? []);
-      const activeIds = practiceActiveIds(named, epochs);
-      const context = { memberId, isAdmin, activeIds, now };
-      const state = effectivePractice(head.state as PracticeState, context);
+      const { state, context } = resolvePractice(reader, head);
+      const { activeIds } = context;
       const { phase, method, leadId, ownerId, title, terms, endsAt, fallback, source, amountCents, ceilingCents } = state;
       if (phase !== "OPEN" && phase !== "ACTIVE" && phase !== "REVIEW") continue;
       const signal = practiceSignal(view, state, context);
@@ -191,10 +225,11 @@ const priority: Record<MemberBriefRow["signal"], number> = {
 export async function getMemberBrief(actor: AppActor, workspaceId: string, opts: Options): Promise<MemberBrief> {
   const page = opts.page ?? 1;
   const stops = opts.stops ?? 1;
+  const votesPage = opts.votes ?? 1;
   const end = page * pageSize;
   const { view } = opts;
   invariant((view === "today" || view === "team") && Number.isSafeInteger(end) && Number.isInteger(page) && page > 0
-    && Number.isInteger(stops) && stops > 0 && stops <= 100_000
+    && [stops, votesPage].every(n => Number.isInteger(n) && n > 0 && n <= 100_000)
     && typeof opts.practices === "boolean" && typeof opts.commitments === "boolean",
   400, "INVALID_INPUT", "Invalid brief settings.");
   return prisma.$transaction(async tx => {
@@ -219,6 +254,7 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
     const ownerIds = view === "team" ? opts.actionOwnerIds : undefined;
     let ownerLabels: Record<string, string> | undefined;
     let shiftStops: MemberBrief["shiftStops"];
+    let votes: MemberBrief["votes"];
     let hasPeer: boolean | undefined;
     if (offers || opts.practices || ownerIds?.length) {
       const people = await memberRoster(tx, practiceMemberWhere(workspaceId));
@@ -232,10 +268,13 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
       const reader = { tx, workspaceId, memberId, now, isAdmin: member.role === "ADMIN", people, include };
       if (offers) await collectOffers(reader);
       if (opts.practices) await collectPractices(reader, view);
-      if (view === "today" && opts.practices) shiftStops = await stoppedShifts(reader, stops);
+      if (view === "today" && opts.practices) {
+        shiftStops = await stoppedShifts(reader, stops);
+        votes = await recordedVotes(reader, votesPage);
+      }
     }
     const items = Array.from(groups).sort(([a], [b]) => a - b).flatMap(([, rows]) => rows).slice(end - pageSize, end);
     return { view, memberId, now, page, total, hasMore: total > end, items, ...(ownerLabels && { ownerLabels }),
-      ...(shiftStops && { shiftStops }), ...(hasPeer !== undefined && { hasPeer }) };
+      ...(shiftStops && { shiftStops }), ...(votes && { votes }), ...(hasPeer !== undefined && { hasPeer }) };
   }, { isolationLevel: "RepeatableRead" });
 }

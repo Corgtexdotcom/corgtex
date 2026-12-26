@@ -17,9 +17,9 @@ function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
   const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more,
-    stock: day.stock?.more, stops: day.shiftStops?.more, work: day.workMore }[section];
+    stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more, work: day.workMore }[section];
   const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
-    stops: "shiftChanges", work: "work" } as const;
+    stops: "shiftChanges", votes: "myVotes", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
@@ -42,13 +42,15 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
     : `${base}/actions/commitments?thread=${encodeURIComponent(row.id)}`;
   const label = row.kind === "practice" ? practice(`method.${row.method}`) : t(row.offer);
   const active = row.kind === "practice" && row.phase === "ACTIVE";
+  const datedLabel = row.kind === "practice" && (row.method === "SHIFT" || row.method === "BALLOT")
+    ? t("openDatedRecord", { title: row.title, date: format.format(new Date(row.endsAt)) + " UTC" }) : undefined;
   return (
     <article className={styles.entry} data-signal={row.signal} data-item={row.id}>
       <div className={styles.entryHead}>
         <span className={styles.category}><Icon size={16} aria-hidden="true" />{label}</span>
         <span className={`tag ${urgent.includes(row.signal) ? "warning" : active ? "success" : ""}`}>{t(`signals.${row.signal}`)}</span>
       </div>
-      <h3><a href={link}>{row.title}</a></h3>
+      <h3><a href={link} aria-label={datedLabel}>{row.title}</a></h3>
       {row.kind === "commitment" ? (
         <>
           {row.peer && <p className={styles.sub}>{t("between", { peer: row.peer })}</p>}
@@ -70,9 +72,7 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
           <p className={styles.proof}>{practice("source")} · {row.source}</p>
         </>
       )}
-      <a className={styles.go} data-open={row.id} href={link}
-        aria-label={row.kind === "practice" && row.method === "SHIFT"
-          ? t("openShift", { title: row.title, date: format.format(new Date(row.endsAt)) + " UTC" }) : undefined}>
+      <a className={styles.go} data-open={row.id} href={link} aria-label={datedLabel}>
         {row.kind === "commitment" ? t("openOffer") : t("openRecord")} <ArrowRight size={16} aria-hidden="true" />
       </a>
     </article>
@@ -94,7 +94,7 @@ function ShiftChanges({ day, base }: Pick<SectionProps, "day" | "base">) {
       <div className={styles.loads}>
         {!day.shiftStops.items.length && <p>{t("outOfRange")}</p>}
         {day.shiftStops.items.map(item => (
-          <article key={item.id} data-shift-stop={item.id} className={styles.stop}>
+          <article key={item.id} data-shift-stop={item.id} className={styles.record}>
             <p className={styles.category}><CalendarClock size={17} aria-hidden />{t("shiftEnded")}</p>
             <h3 dir="auto">{item.title}</h3>
             <p className={styles.sub}>{practice("endedAt")} <time dateTime={item.endedAt}>{date(item.endedAt)}</time></p>
@@ -103,13 +103,53 @@ function ShiftChanges({ day, base }: Pick<SectionProps, "day" | "base">) {
             <p className={styles.original}><b>{t("wasScheduled")}</b> <bdi dir="auto">{item.terms}</bdi></p>
             <p className={styles.sub}>{practice("scheduledEnd")} <time dateTime={item.endsAt}>{date(item.endsAt)}</time></p>
             <a className={styles.go} href={`${base}/practices?case=${encodeURIComponent(item.id)}`}
-              aria-label={t("openShift", { title: item.title, date: date(item.endsAt) })}>
+              aria-label={t("openDatedRecord", { title: item.title, date: date(item.endsAt) })}>
               {t("openRecord")} <ArrowRight size={16} aria-hidden />
             </a>
           </article>
         ))}
       </div>
       <Paging day={day} section="stops" />
+    </section>
+  );
+}
+
+function MyVotes({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const practice = useTranslations("practices");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.votes) return null;
+  const format = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" });
+  return (
+    <section id="votes" className={styles.trips} data-my-votes aria-labelledby="my-votes-heading">
+      <h2 id="my-votes-heading">{t("myVotes")}</h2>
+      <div className={styles.loads}>
+        {!day.votes.items.length && <p>{t("outOfRange")}</p>}
+        {day.votes.items.map(vote => {
+          const active = vote.phase === "ACTIVE";
+          const date = format.format(new Date(vote.endsAt)) + " UTC";
+          return (
+            <article key={vote.id} data-ballot={vote.id} className={styles.record}>
+              <p className={styles.category}><Vote size={17} aria-hidden />{practice(`phase.${vote.phase}`)}</p>
+              <h3 dir="auto">{vote.title}</h3>
+              <p>{practice("recordedVote")} · <b>{practice(`choice.${vote.choice}`)}</b></p>
+              <p className={styles.boundary}>
+                <b>{practice(active ? "now" : "fallbackNow")}</b>
+                <bdi dir="auto">{active ? vote.terms : vote.fallback}</bdi>
+              </p>
+              {!active && <p className={styles.terms}><b>{practice(vote.phase === "OPEN" ? "proposed" : "previousTerms")}</b>
+                <bdi dir="auto">{vote.terms}</bdi>
+              </p>}
+              <p className={styles.sub}>{practice("scheduledEnd")} <time dateTime={vote.endsAt}>{date}</time></p>
+              <a className={styles.go} href={`${base}/practices?case=${encodeURIComponent(vote.id)}`}
+                aria-label={t("openDatedRecord", { title: vote.title, date })}>
+                {t("openRecord")} <ArrowRight size={16} aria-hidden />
+              </a>
+            </article>
+          );
+        })}
+      </div>
+      <Paging day={day} section="votes" />
     </section>
   );
 }
@@ -336,6 +376,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
 
   const current = `${base}/${day.view}`;
   const workFirst = !team && !day.total && day.workTotal > 0;
+  const pending = day.total > 0 || day.workTotal > 0;
   const hasWork = day.workTotal || day.incomingHandoff || day.questions || day.deliveries || day.requests || day.stock || day.shiftStops;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
@@ -374,6 +415,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           {world && <a href={base + "/world"}>{t("world")}</a>}
           {day.practices && <a href={base + "/practices"}>{t("practices")}</a>}
           {day.practices && <a href={base + "/practices/find"}>{t("find")}</a>}
+          {!team && day.votes && pending && <a href="#votes">{t("myVotes")}</a>}
           <a aria-label={t("reload")} title={t("reload")} href={current + pageQuery(day.pages)}><RefreshCw size={16} aria-hidden="true" /></a>
         </nav>
         <ShiftChanges day={day} base={base} />
@@ -392,6 +434,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         <ClientRequests day={day} base={base} />
         <Stock day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
+        {!pending && <MyVotes day={day} base={base} />}
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
           {workFirst && <Work day={day} base={base} checked={checked} />}
@@ -409,6 +452,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
           </section>
           {!workFirst && <Work day={day} base={base} checked={checked} />}
         </div>
+        {pending && <MyVotes day={day} base={base} />}
       </div>
     </div>
   );

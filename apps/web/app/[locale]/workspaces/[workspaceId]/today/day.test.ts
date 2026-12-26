@@ -184,6 +184,26 @@ describe("member views", () => {
     expect(render({ ...example("team"), shiftStops: day.shiftStops }, locale)).not.toContain("River rising");
   });
 
+  it.each(["en", "es"] as const)("distinguishes what I voted for from what applies in %s", locale => {
+    const day = example("today");
+    const votes = [
+      { id: "east", version: 5, title: "Pickup", terms: "East gate", fallback: "Use the shed", endsAt,
+        choice: "ABSTAIN", phase: "ACTIVE" },
+      { id: "west", version: 4, title: "Pickup", terms: "West gate", fallback: "Use the depot", endsAt: now,
+        choice: "YES", phase: "EXPIRED" },
+    ] as const;
+    day.pages = { ...day.pages, requests: 2, votes: 2 };
+    day.votes = { items: [...votes], more: true };
+    const html = render(day, locale);
+    const messages = locale === "en" ? en : es;
+    for (const label of [messages.memberDay.myVotes, messages.practices.phase.EXPIRED, messages.practices.choice.ABSTAIN,
+      "East gate", "West gate", "Use the depot", "requests=2&amp;votes=3#votes", "requests=2#votes",
+      "/practices?case=west", "/practices?case=east"]) expect(html).toContain(label);
+    expect(html).not.toContain("Use the shed");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...example("team"), votes: day.votes }, locale)).not.toContain("Use the depot");
+  });
+
   it("omits disabled entry points even on an empty page", () => {
     const html = render({ ...example("today"), practices: false, commitments: false, rows: [], total: 0 });
     expect(html).not.toContain("/actions/commitments");
