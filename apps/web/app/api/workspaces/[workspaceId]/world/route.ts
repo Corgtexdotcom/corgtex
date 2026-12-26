@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { commandWorld, readWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest } from "@corgtex/domain";
+import { commandWorld, readWorld, worldInboxSignal, readWorldUpdate, readWorldQuestion, readWorldTask, worldRequest } from "@corgtex/domain";
 import { checkApiDemoGuard } from "@/lib/demo-guard";
 import { validateBody } from "@/lib/http";
 import { withWorkspaceRoute } from "@/lib/route-handler";
@@ -10,6 +10,7 @@ const headers = { "Cache-Control": "private, no-store" };
 
 export const GET = withWorkspaceRoute(async (req, { actor, workspaceId }) => {
   const options = Object.fromEntries(req.nextUrl.searchParams);
+  if (options.question !== undefined) return NextResponse.json(await readWorldQuestion(actor, workspaceId, options.question), { headers });
   if (options.part) return NextResponse.json(await readWorldUpdate(actor, workspaceId, options), { headers });
   if (options.task) return NextResponse.json(await readWorldTask(actor, workspaceId, options.task), { headers });
   if (options.signal === "1") {

@@ -6,8 +6,8 @@ import { AGENT_REGISTRY } from "./agent-registry";
 import { submitAgentFeedback, triggerAgentRun } from "./agent-runs";
 import { checkBudget } from "./cost-budget";
 import { DigestReadRelease } from "./digest-lineage";
-import { invariant } from "./errors";
-import { requireWorldAccess } from "./world-directory";
+import { AppError, invariant } from "./errors";
+import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 
 const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000]+$/);
 const id = text(191);
@@ -30,9 +30,11 @@ export type WorldAgent = {
 async function access(actor: AppActor, workspaceId: string, db: Prisma.TransactionClient = prisma) {
   const member = await requireWorldAccess(db, actor, workspaceId);
   return {
+    memberId: member.memberId,
     enabled: member.canSeeAgents,
     circles: member.access.circles !== "none",
     review: member.canReviewAgents,
+    actions: member.access.actions !== "none",
     admin: member.admin,
   };
 }
@@ -73,7 +75,7 @@ export function worldAgentReview(
 type Activity = Pick<WorldAgent, "status" | "runId" | "question" | "review" | "stepId" | "askedAt" | "otherReviews" | "moreReviews">;
 const reviewLimit = 6;
 
-async function currentActivity(release: DigestReadRelease, keys: string[], requestedRun?: string) {
+async function currentActivity(release: DigestReadRelease, keys: string[], runIds?: string[]) {
   const { workspaceId } = release;
   const activity = new Map<string, Activity>();
   const unresolved = new Set(keys);
@@ -84,7 +86,7 @@ async function currentActivity(release: DigestReadRelease, keys: string[], reque
   while (unresolved.size && examined.length < 200) {
     const candidates = await prisma.agentRun.findMany({
       where: {
-        workspaceId, agentKey: { in: [...unresolved] }, id: requestedRun ?? { notIn: examined },
+        workspaceId, agentKey: { in: [...unresolved] }, id: { in: runIds, notIn: examined },
         status: { in: ["PENDING", "RUNNING", "WAITING_APPROVAL"] },
       },
       orderBy: [{ status: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 20,
@@ -164,12 +166,17 @@ async function authoredJobs(workspaceId: string, userId: string) {
   return new Map(jobs.map(job => [job.type.slice("agent.".length), job.status]));
 }
 
-async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], command?: WorldAgentCommand) {
+type Selection = { agentId?: string; runIds?: string[]; reviewer?: string };
+
+async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], select: Selection = {}) {
   const scope = await access(actor, workspaceId);
-  if (!scope.enabled) return { rows: [], canManageAgents: false };
+  if (!scope.enabled || (select.reviewer && (!scope.review || !scope.actions || select.reviewer !== scope.memberId))) {
+    return { rows: [], canManageAgents: false };
+  }
   const release = new DigestReadRelease(actor, workspaceId);
   const identities = await directoryRows(release, "AgentIdentity", await prisma.agentIdentity.findMany({
-    where: { workspaceId, id: command?.agentId, isActive: true, archivedAt: null, agentKey: { not: "__workspace__" } },
+    where: { workspaceId, id: select.agentId, isActive: true, archivedAt: null,
+      agentKey: select.reviewer ? { in: ["proposal-drafting", "constitution-update-trigger"] } : { not: "__workspace__" } },
     orderBy: [{ displayName: "asc" }, { id: "asc" }],
   }));
   if (!identities.length) return { rows: [], canManageAgents: scope.admin };
@@ -180,15 +187,15 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
       where: { agentIdentityId: { in: identities.map(i => i.id) }, circleId: { in: visibleCircleIds }, circle: { workspaceId, archivedAt: null } },
       orderBy: [{ assignedAt: "asc" }, { id: "asc" }],
     }) : [],
-    currentActivity(release, scope.review ? keys : [], command?.kind === "AGENT_REPLY" ? command.runId : undefined),
+    currentActivity(release, scope.review ? keys : [], select.runIds),
     Promise.all(keys.map(async key => [key, await isAgentEnabled(workspaceId, key)] as const)),
-    scope.admin ? prisma.agentCredential.findMany({
+    scope.admin && !select.reviewer ? prisma.agentCredential.findMany({
       where: { workspaceId, isActive: true, id: { in: identities.flatMap(i => i.linkedCredentialId ? [i.linkedCredentialId] : []) } },
       select: { id: true },
     }) : [],
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { plan: true } }),
     prisma.modelUsageBudget.findUnique({ where: { workspaceId }, select: { monthlyCostCapUsd: true } }),
-    scope.review && actor.kind === "user" && keys.length ? authoredJobs(workspaceId, actor.user.id) : new Map<string, "RUNNING" | "PENDING">(),
+    !select.reviewer && scope.review && actor.kind === "user" && keys.length ? authoredJobs(workspaceId, actor.user.id) : new Map<string, "RUNNING" | "PENDING">(),
   ]);
   const safe = await directoryRows(release, "CircleAgentAssignment", assignments);
   const circles = (await release.captureDirectory("Circle", [...new Set(safe.map(a => a.circleId))].map(id => ({ id })))).records;
@@ -226,14 +233,84 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
   });
   return release.finish({ rows: projected, canManageAgents: scope.admin }, async tx => {
     const now = await access(actor, workspaceId, tx);
-    invariant(now.enabled && (!scope.review || now.review) && (!scope.admin || now.admin) && (!scope.circles || now.circles),
+    invariant(now.enabled && now.memberId === scope.memberId && (!scope.review || now.review) && (!scope.admin || now.admin) && (!scope.circles || now.circles),
       403, "FORBIDDEN", "Agent directory access changed.");
+    if (select.reviewer) {
+      invariant(now.actions, 403, "FORBIDDEN", "Work is unavailable.");
+      const steps = projected.flatMap(({ agent }) => questions(agent).map(item => item.stepId));
+      if (steps.length) {
+        const pending = await tx.agentStep.count({ where: {
+          id: { in: steps }, name: "approval-checkpoint", status: "PENDING", humanFeedback: null,
+          agentRun: { workspaceId, status: "WAITING_APPROVAL", approvalRequired: true },
+        } });
+        invariant(pending === steps.length, 409, "SOURCE_CHANGED", "A question changed during review.");
+      }
+    }
   });
 }
 
 export async function readWorldAgents(actor: AppActor, workspaceId: string, visibleCircleIds: string[]) {
   const { rows, canManageAgents } = await project(actor, workspaceId, visibleCircleIds);
   return { agents: rows.map(row => row.agent), canManageAgents };
+}
+
+function questions(agent: WorldAgent) {
+  const { id: agentId, name, canReply, runId, stepId, question, review, askedAt } = agent;
+  if (!runId || !stepId || !question || !review || !askedAt) return [];
+  return [{ runId, stepId, question, review, askedAt }, ...(agent.otherReviews ?? [])]
+    .map(item => ({ ...item, agentId, name, canReply }));
+}
+
+// Omit other authors' private jobs before taking the sample. This is only a
+// candidate filter. World still verifies the agent, run, step and proposal,
+// including runs without a workflow job.
+export async function readAgentQuestions(actor: AppActor, workspaceId: string, memberId: string) {
+  if (!worldEnabledForWorkspace(workspaceId) || actor.kind !== "user" || !memberId) return null;
+  const candidates = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT r.id FROM "AgentRun" r
+    LEFT JOIN "WorkflowJob" j ON j.id = r."triggerRef" AND j."workspaceId" = r."workspaceId"
+    LEFT JOIN "AgentRequestInput" a ON a.id = j.payload->>'requestInputId' AND a."workspaceId" = r."workspaceId"
+    LEFT JOIN "AgentFeedbackInput" f ON f.id = j.payload->>'feedbackInputId' AND f."workspaceId" = r."workspaceId"
+    WHERE r."workspaceId" = ${workspaceId} AND r.status = 'WAITING_APPROVAL' AND r."approvalRequired"
+      AND r."agentKey" IN ('proposal-drafting','constitution-update-trigger')
+      AND (a.id IS NULL OR a."userId" = ${actor.user.id}) AND (f.id IS NULL OR f."userId" = ${actor.user.id})
+    ORDER BY r."createdAt" DESC, r.id DESC LIMIT 200`;
+  if (!candidates.length) return null;
+  try {
+    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: candidates.map(r => r.id) });
+    const items = rows.flatMap(({ agent }) => questions(agent)).map(({ name, stepId, review, askedAt, canReply }) =>
+      ({ name, stepId, title: review.split("\n", 1)[0].slice(0, 110), askedAt, canReply }));
+    if (!items.length) return null;
+    return { items, more: rows.some(({ agent }) => agent.moreReviews) };
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return null;
+    throw error;
+  }
+}
+
+// Pin the step, independent of the latest six questions shown on the map.
+// A feedback input and its continuation job are committed together. On a
+// lost acknowledgement confirm only the current author's own submission.
+export async function readWorldQuestion(actor: AppActor, workspaceId: string, stepId: string) {
+  invariant(id.safeParse(stepId).success, 400, "INVALID_INPUT", "Invalid question.");
+  const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(viewer.canReviewAgents && viewer.access.actions !== "none", 403, "FORBIDDEN", "Review unavailable.");
+  const memberId = viewer.memberId;
+  const step = await prisma.agentStep.findFirst({
+    where: { id: stepId, name: "approval-checkpoint", agentRun: { workspaceId } },
+    select: { agentRunId: true, status: true },
+  });
+  if (step?.status === "PENDING") {
+    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: [step.agentRunId] });
+    const item = rows.flatMap(({ agent }) => questions(agent)).find(q => q.stepId === stepId);
+    if (item) return { workspaceId, memberId, item, sent: false };
+  }
+  const receipt = step && await prisma.agentFeedbackInput.findFirst({
+    where: { workspaceId, agentRunId: step.agentRunId, stepId, userId: viewer.userId }, select: { id: true },
+  });
+  const now = await access(actor, workspaceId);
+  invariant(now.review && now.actions && now.memberId === memberId, 403, "FORBIDDEN", "Review unavailable.");
+  return { workspaceId, memberId, item: null, sent: !!receipt };
 }
 
 // Check volatile limits before consuming a review. The worker independently
@@ -259,7 +336,9 @@ export async function commandWorldAgent(actor: AppActor, workspaceId: string, co
   const input = parsed.data;
   // Another question can become current between opening and sending. Recheck
   // the chosen run and its pending step through the same visibility rules.
-  const { rows: [row] } = await project(actor, workspaceId, [], input);
+  const { rows: [row] } = await project(actor, workspaceId, [], {
+    agentId: input.agentId, runIds: input.kind === "AGENT_REPLY" ? [input.runId] : undefined,
+  });
   invariant(row && (input.kind === "AGENT_ASK" ? row.agent.canAsk : row.agent.canReply &&
     row.agent.runId === input.runId && row.agent.stepId === input.stepId),
     403, "FORBIDDEN", "This agent action is unavailable. Refresh the workspace.");

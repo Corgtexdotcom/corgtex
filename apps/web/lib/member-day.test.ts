@@ -3,7 +3,7 @@ import type { HumanActor } from "@corgtex/shared";
 import { dayPages, readMemberDay, workPageSize } from "./member-day";
 
 const mocks = vi.hoisted(() => ({
-  membership: vi.fn(), access: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(),
+  membership: vi.fn(), access: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(), questions: vi.fn(),
 }));
 vi.mock("@corgtex/domain", () => ({
   AppError: class extends Error {
@@ -12,6 +12,7 @@ vi.mock("@corgtex/domain", () => ({
   requireWorkspaceMembership: mocks.membership, resolveWorkspaceModuleAccess: mocks.access,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
   hasIncomingWorldHandoff: mocks.incoming,
+  readAgentQuestions: mocks.questions,
 }));
 
 const actor: HumanActor = { kind: "user", user: { id: "person", displayName: "Ari", email: "ari@example.test" } };
@@ -99,6 +100,18 @@ describe("member day combined reads", () => {
     expect(mocks.incoming).toHaveBeenCalledWith(actor, "studio", "member");
     mocks.incoming.mockResolvedValueOnce(false).mockResolvedValue(true);
     await expect(read()).rejects.toMatchObject(changed);
+  });
+
+  it("revises a facilitator’s day after feedback without loading questions on Team or for contributors", async () => {
+    mocks.brief.mockResolvedValue({ ...brief, items: [], total: 0 });
+    await read();
+    mocks.membership.mockResolvedValue({ id: "member", role: "FACILITATOR" });
+    await readMemberDay(actor, "studio", "team", first);
+    expect(mocks.questions).not.toHaveBeenCalled();
+    mocks.questions.mockResolvedValueOnce({ items: [{ stepId: "checkpoint" }], more: false });
+    const waiting = await read();
+    expect(waiting.questions?.items[0].stepId).toBe("checkpoint");
+    expect((await read()).revision).not.toBe(waiting.revision);
   });
 
   it("only offers a start path to a human on Today, using the current roster and role", async () => {

@@ -1,0 +1,118 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ArrowLeft, Send } from "lucide-react";
+import { useLocale, useTranslations } from "next-intl";
+import type { readWorldQuestion } from "@corgtex/domain";
+import { watchVisiblePage } from "@/components/world/revalidate";
+import styles from "./focus.module.css";
+
+type Props = { workspaceId: string; memberId: string; stepId: string; base: string };
+type ResponseData = Awaited<ReturnType<typeof readWorldQuestion>>;
+type Item = NonNullable<ResponseData["item"]>;
+type View = Item | "loading" | "unavailable" | "gone" | "sent" | "answered";
+
+async function read(api: string, { memberId, workspaceId, stepId }: Props, signal: AbortSignal): Promise<View> {
+  try {
+    const response = await fetch(api + "?question=" + encodeURIComponent(stepId), {
+      cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    if ([401, 403, 404].includes(response.status)) return "gone";
+    if (!response.ok) return "unavailable";
+    const result: ResponseData = await response.json();
+    if (result.memberId !== memberId || result.workspaceId !== workspaceId) return "gone";
+    // A read proves the checkpoint was answered, possibly in another tab.
+    // Only a direct acknowledgement confirms this particular submission.
+    if (result.sent) return "answered";
+    return result.item?.stepId === stepId ? result.item : "gone";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export function QuestionFocus(props: Props) {
+  const { base, workspaceId, memberId, stepId } = props;
+  const api = `/api/workspaces/${encodeURIComponent(workspaceId)}/world`;
+  const t = useTranslations("agentReview");
+  const locale = useLocale();
+  const [view, setView] = useState<View>("loading");
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<"retrySend" | "busy">();
+  const [retry, setRetry] = useState(0);
+  const closed = view === "sent" || view === "answered" || view === "gone";
+
+  useEffect(() => {
+    if (closed || sending) return;
+    return watchVisiblePage(async signal => {
+      const result = await read(api, { base, workspaceId, memberId, stepId }, signal);
+      if (signal.aborted) return;
+      if (result === "gone" || result === "answered") setText("");
+      setView(result);
+    }, 15_000, true);
+  }, [api, base, workspaceId, memberId, stepId, closed, sending, retry]);
+
+  async function reply(item: Item) {
+    if (sending || !item.canReply || !text.trim()) return;
+    setSending(true);
+    setError(undefined);
+    try {
+      const command = { kind: "AGENT_REPLY", agentId: item.agentId, runId: item.runId, stepId, text: text.trim() };
+      const result = await fetch(api, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId, command }),
+        redirect: "error", signal: AbortSignal.timeout(20_000),
+      });
+      if (result.ok && (await result.json()).jobId) {
+        setText("");
+        setView("sent");
+        return;
+      }
+      setError(result.status === 429 ? "busy" : "retrySend");
+    } catch {
+      setError("retrySend");
+    } finally {
+      // Recheck the original checkpoint on any uncertain result. Never
+      // replay a POST or move an unsent reply to a different review.
+      setView(current => current === "sent" ? current : "loading");
+      setSending(false);
+    }
+  }
+
+  return <div className={styles.root} data-question-focus>
+    <header><a href={base + "/today"}><ArrowLeft size={16} aria-hidden />{t("back")}</a></header>
+    <section className={styles.surface}>
+      {typeof view === "string" ? <>
+        <h1>{t("title")}</h1>
+        <p role="status">{t(view === "answered" && error ? "uncertain" : view)}</p>
+        {view === "unavailable" && <button type="button" className={styles.link} onClick={() => {
+          setView("loading");
+          setRetry(value => value + 1);
+        }}>{t("retry")}</button>}
+      </> : <>
+        <p className={styles.info}>{view.name} · <time dateTime={view.askedAt}>
+          {new Date(view.askedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" })} UTC
+        </time></p>
+        <h1 dir="auto">{view.review.split("\n", 1)[0]}</h1>
+        <p className={styles.note} dir="auto">{view.question}</p>
+        <details className={styles.thread}>
+          <summary>{t("context")}</summary>
+          <p className={styles.note} dir="auto">{view.review}</p>
+        </details>
+        {view.canReply ? <form className={styles.composer} aria-busy={sending}
+          onSubmit={event => { event.preventDefault(); void reply(view); }}>
+          <label>{t("guidance")}
+            <textarea rows={4} required maxLength={4000} value={text} readOnly={sending}
+              onChange={event => setText(event.target.value)} />
+          </label>
+          <p className={styles.meta}>{t("effect")}</p>
+          {error && <p role="alert">{t(error)}</p>}
+          <div className={styles.actions}>
+            <button type="submit" className="primary" disabled={!text.trim() || sending}>
+              <Send size={16} aria-hidden /> {t(sending ? "sending" : "send")}
+            </button>
+          </div>
+        </form> : <p role="status">{t("paused")}</p>}
+      </>}
+    </section>
+  </div>;
+}
