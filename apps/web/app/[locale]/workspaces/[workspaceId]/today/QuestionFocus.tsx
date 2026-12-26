@@ -10,7 +10,7 @@ import styles from "./focus.module.css";
 type Props = { workspaceId: string; memberId: string; stepId: string; base: string };
 type ResponseData = Awaited<ReturnType<typeof readWorldQuestion>>;
 type Item = NonNullable<ResponseData["item"]>;
-type View = Item | "loading" | "unavailable" | "gone" | "sent";
+type View = Item | "loading" | "unavailable" | "gone" | "sent" | "answered";
 
 async function read(api: string, { memberId, workspaceId, stepId }: Props, signal: AbortSignal): Promise<View> {
   try {
@@ -21,7 +21,9 @@ async function read(api: string, { memberId, workspaceId, stepId }: Props, signa
     if (!response.ok) return "unavailable";
     const result: ResponseData = await response.json();
     if (result.memberId !== memberId || result.workspaceId !== workspaceId) return "gone";
-    if (result.sent) return "sent";
+    // A read proves the checkpoint was answered, possibly in another tab.
+    // Only a direct acknowledgement confirms this particular submission.
+    if (result.sent) return "answered";
     return result.item?.stepId === stepId ? result.item : "gone";
   } catch {
     return "unavailable";
@@ -38,14 +40,14 @@ export function QuestionFocus(props: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<"retrySend" | "busy">();
   const [retry, setRetry] = useState(0);
-  const closed = view === "sent" || view === "gone";
+  const closed = view === "sent" || view === "answered" || view === "gone";
 
   useEffect(() => {
     if (closed || sending) return;
     return watchVisiblePage(async signal => {
       const result = await read(api, { base, workspaceId, memberId, stepId }, signal);
       if (signal.aborted) return;
-      if (result === "gone" || result === "sent") setText("");
+      if (result === "gone" || result === "answered") setText("");
       setView(result);
     }, 15_000, true);
   }, [api, base, workspaceId, memberId, stepId, closed, sending, retry]);
@@ -81,7 +83,7 @@ export function QuestionFocus(props: Props) {
     <section className={styles.surface}>
       {typeof view === "string" ? <>
         <h1>{t("title")}</h1>
-        <p role="status">{t(view)}</p>
+        <p role="status">{t(view === "answered" && error ? "uncertain" : view)}</p>
         {view === "unavailable" && <button type="button" className={styles.link} onClick={() => {
           setView("loading");
           setRetry(value => value + 1);

@@ -103,6 +103,7 @@ describe("member day combined reads", () => {
   });
 
   it("revises a facilitator’s day after feedback without loading questions on Team or for contributors", async () => {
+    mocks.brief.mockResolvedValue({ ...brief, items: [], total: 0 });
     await read();
     mocks.membership.mockResolvedValue({ id: "member", role: "FACILITATOR" });
     await readMemberDay(actor, "studio", "team", first);

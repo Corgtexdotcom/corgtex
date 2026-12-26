@@ -82,6 +82,8 @@
     "send": "Enviar comentarios",
     "sending": "Enviando…",
     "sent": "Se registraron tus comentarios y se solicitó una revisión. Consulta Hoy para ver el próximo borrador.",
+    "answered": "Ya se respondió a esta pregunta y se solicitó una revisión. Consulta Hoy para ver el próximo borrador.",
+    "uncertain": "Ya se respondió a esta pregunta y se solicitó una revisión. No pudimos verificar qué respuesta se guardó. Consulta el próximo borrador en Hoy.",
     "retrySend": "No pudimos confirmar tu respuesta. Revisa la pregunta antes de volver a enviarla.",
     "busy": "El agente está ocupado. Inténtalo más tarde."
   },

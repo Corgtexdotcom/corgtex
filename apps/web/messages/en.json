@@ -82,6 +82,8 @@
     "send": "Send feedback",
     "sending": "Sending…",
     "sent": "Your feedback was recorded and a revision was queued. Check Today for the next draft.",
+    "answered": "This question was answered and a revision was queued. Check Today for the next draft.",
+    "uncertain": "This question was answered and a revision was queued. We couldn’t verify which reply was saved. Check the next draft in Today.",
     "retrySend": "We couldn’t confirm your reply. Check the question before sending again.",
     "busy": "The agent is busy. Try again later."
   },
