@@ -4,7 +4,7 @@ export * from "./actions";
 export { requireFocusMember, readActionFocus, requireFocusedActionForWrite, completeFocusStep, focusDiscussion, requireFocusDiscussion, setActionFocus } from "./action-focus";
 export { readWorld, readWorldMap, commandWorld, worldInboxSignal, readWorldUpdate, readWorldTask, worldRequest, type WorldTask, type WorldSnapshot } from "./world";
 export { canOpenWorld, worldEnabledForWorkspace } from "./world-directory";
-export { hasIncomingWorldHandoff } from "./world-inbox";
+export { hasIncomingWorldHandoff, readMemberHandoffs } from "./world-inbox";
 export { readRoleWork } from "./world-role-work";
 export { readAgentQuestions, readWorldQuestion } from "./world-agents";
 export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";

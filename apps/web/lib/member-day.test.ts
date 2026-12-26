@@ -11,7 +11,7 @@ vi.mock("@corgtex/domain", () => ({
   },
   requireWorkspaceMembership: mocks.membership, resolveWorkspaceModuleAccess: mocks.access,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
-  hasIncomingWorldHandoff: mocks.incoming,
+  readMemberHandoffs: mocks.incoming,
   readAgentQuestions: mocks.questions,
 }));
 
@@ -107,10 +107,13 @@ describe("member day combined reads", () => {
     mocks.access.mockResolvedValue({ actions: "read", members: "read" });
     await readMemberDay(actor, "studio", "team", first);
     expect(mocks.incoming).not.toHaveBeenCalled();
-    mocks.incoming.mockResolvedValueOnce(true).mockResolvedValue(false);
+    mocks.incoming.mockResolvedValueOnce({ incoming: true, decisions: [] }).mockResolvedValue(null);
     await expect(read()).rejects.toMatchObject(changed);
     expect(mocks.incoming).toHaveBeenCalledWith(actor, "studio", "member");
-    mocks.incoming.mockResolvedValueOnce(false).mockResolvedValue(true);
+    mocks.incoming.mockResolvedValueOnce(null).mockResolvedValue({ incoming: true, decisions: [] });
+    await expect(read()).rejects.toMatchObject(changed);
+    mocks.incoming.mockResolvedValueOnce({ incoming: false, decisions: [{ assignedToMe: true }] })
+      .mockResolvedValue({ incoming: false, decisions: [{ assignedToMe: false }] });
     await expect(read()).rejects.toMatchObject(changed);
   });
 

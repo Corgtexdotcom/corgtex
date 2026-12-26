@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  AppError, getMemberBrief, hasIncomingWorldHandoff, listActions, readAgentQuestions, readRoleWork,
+  AppError, getMemberBrief, listActions, readAgentQuestions, readMemberHandoffs, readRoleWork,
   requireWorkspaceMembership, resolveWorkspaceModuleAccess,
 } from "@corgtex/domain";
 import type { AppActor } from "@corgtex/shared";
@@ -41,9 +41,9 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     ...(view === "today" && pages.stops && { stops: pages.stops }),
     ...(view === "today" && pages.consents && { consents: pages.consents }),
     ...(view === "today" && pages.votes && { votes: pages.votes }) };
-  const incoming = () => view === "today" && access.members && access.members !== "none"
-    ? hasIncomingWorldHandoff(actor, workspaceId, membership.id) : false;
-  const [initial, offered] = await Promise.all([getMemberBrief(actor, workspaceId, options), incoming()]);
+  const handoffs = () => view === "today" && access.members && access.members !== "none"
+    ? readMemberHandoffs(actor, workspaceId, membership.id) : null;
+  const [initial, offered] = await Promise.all([getMemberBrief(actor, workspaceId, options), handoffs()]);
   if (initial.memberId !== membership.id) throw new AppError(409, "SOURCE_CHANGED", "Membership changed during the read.");
   // Read the original authorized action list with status and assignee already
   // applied. Never pass source proofs, markdown, emails or private drafts to the client.
@@ -57,14 +57,14 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
   // Resolve names only for assignees whose joins the action reader released.
   const actionOwnerIds = view === "team" ? work.items.flatMap(action =>
     action.assigneeMember?.isActive ? [action.assigneeMember.id] : []) : [];
-  const [brief, incomingHandoff, roleWork, questions] = await Promise.all([
-    getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options), incoming(),
+  const [brief, latest, roleWork, questions] = await Promise.all([
+    getMemberBrief(actor, workspaceId, actionOwnerIds.length ? { ...options, actionOwnerIds } : options), handoffs(),
     view === "today" && access.roles && access.roles !== "none" && access.circles && access.circles !== "none"
       ? readRoleWork(actor, workspaceId, membership.id, pages) : null,
     view === "today" && (membership.role === "ADMIN" || membership.role === "FACILITATOR")
       ? readAgentQuestions(actor, workspaceId, membership.id) : null,
   ]);
-  if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
+  if (JSON.stringify(offered) !== JSON.stringify(latest) || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || JSON.stringify(brief.shiftStops) !== JSON.stringify(initial.shiftStops)
     || JSON.stringify(brief.consents) !== JSON.stringify(initial.consents)
     || JSON.stringify(brief.votes) !== JSON.stringify(initial.votes)
@@ -94,7 +94,8 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     ...(view === "today" && practices && brief.shiftStops && { shiftStops: brief.shiftStops }),
     ...(view === "today" && practices && brief.consents && { consents: brief.consents }),
     ...(view === "today" && practices && brief.votes && { votes: brief.votes }),
-    ...(incomingHandoff && { incomingHandoff }), ...(questions && { questions }),
+    ...(latest?.incoming && { incomingHandoff: true }), ...(questions && { questions }),
+    ...(latest?.decisions.length && { handoffDecisions: latest.decisions }),
     ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
     ...(roleWork?.untracked && { untracked: roleWork.untracked }),
     ...(roleWork?.confirmed && { confirmed: roleWork.confirmed }),

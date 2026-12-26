@@ -191,6 +191,25 @@ describe("member views", () => {
     expect(html).toContain("trips=2&amp;requests=4#requests");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("links each private handoff to the current work or outcome in %s", locale => {
+    const day = example("today");
+    day.starter = { memberId: "member", hasPeer: true, admin: false };
+    const item = { at: now, peer: "Jules", title: "Collect crates", due: endsAt, answeredByMe: false };
+    day.handoffDecisions = [
+      { ...item, actionId: "east", kind: "DECLINE", owner: "Me", assignedToMe: true, status: "OPEN" },
+      { ...item, actionId: "west", kind: "ACCEPT", owner: "Ada", assignedToMe: false, status: "IN_PROGRESS" },
+      { ...item, actionId: "south", kind: "ACCEPT", owner: null, assignedToMe: true, status: "COMPLETED" },
+    ];
+    const html = render(day, locale, true);
+    for (const url of ["/today?action=east", "/actions/west", "/world?action=west", "/world?action=east", "/actions/south#completion"]) {
+      expect(html).toContain("/" + locale + "/workspaces/test" + url);
+    }
+    expect(html).toContain("Ada");
+    expect(html).not.toContain("/today?action=west");
+    expect(html).not.toContain("/world?action=south");
+    expect(render({ ...day, view: "team" }, locale, true)).not.toContain("Jules");
+  });
+
   it.each(["en", "es"] as const)("links private questions by step and distinguishes paused reviews in %s", locale => {
     const day = example("today");
     day.questions = { items: Array.from({ length: 4 }, (_, i) => ({

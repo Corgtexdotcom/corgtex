@@ -9,7 +9,7 @@ import { getModuleByKey, resolveModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
 import { isRoleAssignmentActive } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { readWorkItemListSnapshot } from "./work-item-readable-page";
+import { readWorkItemListSnapshot, type WorkItemReadRelease } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 
@@ -278,58 +278,117 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
   };
 }
 
-export async function readWorldInbox(actor: AppActor, workspaceId: string, options: { peerId?: string; before?: string } = {}) {
-  const parsed = optionsSchema.safeParse(options);
+export async function readWorldInbox(actor: AppActor, workspaceId: string, filters: { peerId?: string; before?: string } = {}) {
+  const parsed = optionsSchema.safeParse(filters);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid conversation filters.");
-  return readInbox(actor, workspaceId, parsed.data);
-}
-
-// Today needs one bit. Read only live incoming pins, never chat history or
-// outgoing requests. Apply the same task and directory proofs as World.
-export async function hasIncomingWorldHandoff(actor: AppActor, workspaceId: string, memberId: string) {
-  if (!worldEnabledForWorkspace(workspaceId)) return false;
-  try {
-    const { items } = await readInbox(actor, workspaceId, "incoming");
-    const senders = items.filter(m => m.recipientId === memberId && m.status === "pending").map(m => m.senderId);
-    if (!senders.length) return false;
-    const directory = await readWorldDirectory(actor, workspaceId, { participants: [memberId, ...new Set(senders)] });
-    const members = new Set(directory.people.map(p => p.id));
-    return directory.viewer.id === memberId && members.has(memberId) && senders.some(id => members.has(id));
-  } catch (error) {
-    // A member can use Today without access to World conversations.
-    if (error instanceof AppError && [403, 404].includes(error.status)) return false;
-    throw error;
-  }
-}
-
-async function readInbox(actor: AppActor, workspaceId: string, options: z.infer<typeof optionsSchema> | "incoming") {
+  const options = parsed.data;
   const { member, items, nextBefore } = await readWorkItemListSnapshot(actor, workspaceId, async release => {
     const db = release.db;
     const member = await requireViewer(db, actor, workspaceId);
-    const incoming = options === "incoming";
-    invariant(incoming || options.peerId !== member.id, 400, "INVALID_INPUT", "Choose a colleague.");
-    const history = incoming ? [] : await timeline(db, workspaceId, member.id, options, "history");
+    invariant(options.peerId !== member.id, 400, "INVALID_INPUT", "Choose a colleague.");
+    const history = await timeline(db, workspaceId, member.id, options, "history");
     const nextBefore = history.length > pageSize ? history[pageSize - 1].id : null;
-    const pinned = incoming ? await timeline(db, workspaceId, member.id, {}, "incoming")
-      : nextBefore && !options.before ? await timeline(db, workspaceId, member.id, options, "pinned") : [];
+    const pinned = nextBefore && !options.before ? await timeline(db, workspaceId, member.id, options, "pinned") : [];
     const rows = Array.from(new Map([...history.slice(0, pageSize), ...pinned].map(row => [row.id, row])).values());
     if (!rows.length) return { member, items: [], nextBefore };
-    const people = await participants(db, workspaceId, [...new Set(rows.flatMap(r => [r.senderId, r.recipientId]))]);
-    const active = new Set(people.map(p => p.id));
-    const visible = rows.filter(r => active.has(r.senderId) && active.has(r.recipientId));
-    const actionIds = [...new Set(visible.flatMap(r => r.actionId ? [r.actionId] : []))];
-    const actions = new Map<string, Action>();
-    for (let offset = 0; offset < actionIds.length; offset += pageSize) {
-      const page = await db.action.findMany({
-        where: { workspaceId, id: { in: actionIds.slice(offset, offset + pageSize) }, isPrivate: false,
-          archivedAt: null, duplicateOfActionId: null },
-      });
-      for (const action of await release.admit("Action", page)) actions.set(action.id, action);
-    }
+    const { visible, actions } = await admitInboxRows(release, workspaceId, rows);
     const items = visible.reverse().map(row => project(row, row.actionId ? actions.get(row.actionId) : undefined));
     return { member, items, nextBefore };
   }, "Action");
   const latest = await requireViewer(prisma, actor, workspaceId);
   invariant(latest.id === member.id && latest.practiceEpoch === member.practiceEpoch, 409, "SOURCE_CHANGED", "Membership changed.");
   return { items, hasMore: nextBefore !== null, nextBefore };
+}
+
+async function admitInboxRows<T extends Pick<WorldInboxEvent, "senderId" | "recipientId" | "actionId">>(
+  release: WorkItemReadRelease, workspaceId: string, rows: T[],
+) {
+  const db = release.db;
+  const people = await participants(db, workspaceId, [...new Set(rows.flatMap(r => [r.senderId, r.recipientId]))]);
+  const active = new Set(people.map(p => p.id));
+  const visible = rows.filter(r => active.has(r.senderId) && active.has(r.recipientId));
+  const actionIds = [...new Set(visible.flatMap(r => r.actionId ? [r.actionId] : []))];
+  const actions = new Map<string, Action>();
+  for (let offset = 0; offset < actionIds.length; offset += pageSize) {
+    const page = await db.action.findMany({
+      where: { workspaceId, id: { in: actionIds.slice(offset, offset + pageSize) }, isPrivate: false,
+        archivedAt: null, duplicateOfActionId: null },
+    });
+    for (const action of await release.admit("Action", page)) actions.set(action.id, action);
+  }
+  return { visible, actions };
+}
+
+type Answer = Pick<WorldInboxEvent, "senderId" | "senderEpoch" | "recipientId" | "recipientEpoch" | "createdAt"> & {
+  kind: "ACCEPT" | "DECLINE"; actionId: string;
+};
+
+// Search the participant's decisions independently of the latest chat page.
+// The reply identifies the offered revision, not the task's present owner.
+function recentAnswers(db: Tx, workspaceId: string, memberId: string) {
+  return db.$queryRaw<Answer[]>`
+    SELECT e.kind, e."senderId", e."senderEpoch", e."recipientId", e."recipientEpoch", e."actionId", e."createdAt"
+    ${currentParticipants}
+    JOIN "WorldInboxEvent" o ON o.id = e."offerId" AND o."workspaceId" = e."workspaceId" AND o.kind = 'OFFER'
+      AND o."senderId" = e."recipientId" AND o."recipientId" = e."senderId"
+      AND o."senderEpoch" = e."recipientEpoch" AND o."recipientEpoch" = e."senderEpoch"
+      AND o."actionId" = e."actionId" AND o."actionVersion" = e."actionVersion" AND o."actionUpdatedAt" = e."actionUpdatedAt"
+    WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${memberId} OR e."recipientId" = ${memberId})
+      AND e.kind IN ('ACCEPT','DECLINE')
+    ORDER BY e."createdAt" DESC, e.id DESC LIMIT 6`;
+}
+
+export async function readMemberHandoffs(actor: AppActor, workspaceId: string, memberId: string) {
+  if (!worldEnabledForWorkspace(workspaceId)) return null;
+  try {
+    const results = await readWorkItemListSnapshot(actor, workspaceId, async release => {
+      const viewer = await requireViewer(release.db, actor, workspaceId);
+      if (viewer.id !== memberId) return null;
+      const pending = await timeline(release.db, workspaceId, memberId, {}, "incoming");
+      const answers = await recentAnswers(release.db, workspaceId, memberId);
+      if (!pending.length && !answers.length) return null;
+      const { visible, actions } = await admitInboxRows(release, workspaceId, [...pending, ...answers]);
+      return visible.flatMap(row => {
+        const action = row.actionId && actions.get(row.actionId);
+        if (!action || action.status === "DRAFT") return [];
+        const mine = row.senderId === memberId;
+        return [{
+          peerId: mine ? row.recipientId : row.senderId, peerEpoch: mine ? row.recipientEpoch : row.senderEpoch,
+          viewerEpoch: viewer.practiceEpoch, answeredByMe: mine, kind: row.kind, at: row.createdAt.toISOString(),
+          actionId: action.id, title: action.title, status: action.status, due: action.dueAt?.toISOString() ?? null,
+          ownerId: action.assigneeMemberId,
+        }];
+      });
+    }, "Action");
+    if (!results?.length) return null;
+    const ids = new Set([memberId]);
+    for (const item of results) {
+      ids.add(item.peerId);
+      if (item.ownerId) ids.add(item.ownerId);
+    }
+    const directory = await readWorldDirectory(actor, workspaceId, { participants: [...ids] });
+    const names = new Map(directory.people.map(p => [p.id, p.name]));
+    if (directory.viewer.id !== memberId || !names.has(memberId)) return null;
+    // A rejoin can preserve the member ID while retiring the conversation.
+    const current = await participants(prisma, workspaceId, [...ids]);
+    const epochs = new Map(current.map(p => [p.id, p.practiceEpoch]));
+    const visible = results.filter(row => names.has(row.peerId) && epochs.get(row.peerId) === row.peerEpoch &&
+      epochs.get(memberId) === row.viewerEpoch);
+    const decisions = visible.flatMap(row => {
+      if (row.kind !== "ACCEPT" && row.kind !== "DECLINE") return [];
+      const { kind, at, answeredByMe, actionId, title, status, due, ownerId } = row;
+      const owner = ownerId && epochs.has(ownerId) ? names.get(ownerId) : null;
+      return [{ kind, at, answeredByMe, peer: names.get(row.peerId)!, actionId, title, status, due,
+        assignedToMe: ownerId === memberId, owner: owner ?? null } as const];
+    });
+    return { incoming: visible.some(row => row.kind === "OFFER"), decisions };
+  } catch (error) {
+    // A member can use Today without access to World conversations.
+    if (error instanceof AppError && [403, 404].includes(error.status)) return null;
+    throw error;
+  }
+}
+
+export async function hasIncomingWorldHandoff(actor: AppActor, workspaceId: string, memberId: string) {
+  return !!(await readMemberHandoffs(actor, workspaceId, memberId))?.incoming;
 }
