@@ -1,5 +1,6 @@
 import { createTranslator } from "next-intl";
 import { quoteHistory } from "@/lib/practice-quote";
+import { shiftTiming } from "@/lib/practice-timing";
 import type { PracticeBoard, PracticeRecord } from "@corgtex/domain";
 import { practiceOutcome } from "@corgtex/domain/practice-preview";
 import en from "@/messages/en.json";
@@ -65,6 +66,7 @@ export function practiceFile(
     return t("next.decide", { lead });
   }
 
+  const timing = shiftTiming(record);
   const lines = [
     "Corgtex · " + t("title") + " · " + t(`method.${method}`),
     line(state.title),
@@ -75,7 +77,8 @@ export function practiceFile(
     "",
     t("recordStatus") + " · " + t(`phase.${phase}`),
     t("recordVersion") + " " + version + " · " + t("revision", { number: state.revision }),
-    t("ends") + " · " + state.endsAt + " (UTC)",
+    ...(timing.stoppedAt ? [t("endedAt") + " · " + timing.stoppedAt + " (UTC)"] : []),
+    t(timing.deadlineLabel) + " · " + state.endsAt + " (UTC)",
     t(phase === "ACTIVE" ? "now" : phase === "OPEN" ? "proposed" : "previousTerms") + " · " + line(state.terms),
     t(phase === "ACTIVE" ? "after" : "fallbackNow") + " · " + line(state.fallback),
     t("nextLabel") + " · " + next(),
@@ -87,7 +90,7 @@ export function practiceFile(
   ];
   if (state.reason) lines.push(t(method === "ADVICE" && phase === "REVIEW" ? "pastDecision" : "reason") + " · " + line(state.reason));
   const quotes = quoteHistory(record);
-  if (method === "SHIFT") lines.push(t("holder") + " · " + (state.ownerId ? person(state.ownerId) : t("noOwner")));
+  if (method === "SHIFT" && !timing.closed) lines.push(t("holder") + " · " + (state.ownerId ? person(state.ownerId) : t("noOwner")));
   if (method === "ADVICE") lines.push(t("quoteLimit") + " · " + cost(state.amountCents) + " / " + cost(state.ceilingCents));
   if (quotes) {
     lines.push(t("quoteNumber", { number: quotes.number }) + " · " + line(quotes.scope));

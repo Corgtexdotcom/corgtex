@@ -39,6 +39,19 @@ function render(state: Partial<PracticeState>, locale: "en" | "es" = "en", membe
 }
 
 describe("practice handoff", () => {
+  it.each(["en", "es"] as const)("distinguishes the early stop from the old deadline and a vacant shift in %s", locale => {
+    const board = exampleBoard({ method: "SHIFT", phase: "STOPPED", reason: "Road closed" });
+    const record = board.items[0];
+    record.events = [{ version: 2, at: board.now, actorId: "lead", step: { kind: "STOP", evidence: "Road closed" } }];
+    const html = render(record.state, locale, "A", true, board);
+    const t = (locale === "en" ? en : es).practices;
+    expect(html).toContain(t.scheduledEnd);
+    expect(html).toContain(t.endedAt);
+    expect(html).toContain(t.fallbackNow);
+    expect(html).not.toContain(t.noOwner);
+    expect(html).not.toContain("data-step=");
+  });
+
   it("shows fallback and source after expiry in both languages without decision controls", () => {
     for (const locale of ["en", "es"] as const) {
       const html = render({ phase: "EXPIRED", endsAt: "2026-01-15T11:00:00.000Z" }, locale);

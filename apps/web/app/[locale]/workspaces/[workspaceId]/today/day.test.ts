@@ -137,6 +137,21 @@ describe("member views", () => {
     expect(html).toContain("trips=2&amp;requests=4#requests");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("separates an early end from active shifts and preserves the other queues in %s", locale => {
+    const day = example("today");
+    day.pages = { ...day.pages, requests: 4, stops: 2 };
+    day.shiftStops = { more: true, items: [{ id: "south", version: 3, title: "Pickup", terms: "South gate",
+      fallback: "Use the cooler", reason: "River rising", endedAt: now, endsAt }] };
+    const html = render(day, locale);
+    const messages = locale === "en" ? en : es;
+    for (const copy of [messages.memberDay.shiftEnded, messages.practices.scheduledEnd, "River rising", "Use the cooler",
+      "South gate", "requests=4&amp;stops=3#stops", "requests=4#stops",
+      "/practices?case=south"]) expect(html).toContain(copy);
+    expect(pageQuery(day.pages)).toBe("?page=1&work=1&requests=4&stops=2");
+    expect(nextDeadline(day)).toBe(Date.parse(endsAt));
+    expect(render({ ...example("team"), shiftStops: day.shiftStops }, locale)).not.toContain("River rising");
+  });
+
   it("omits disabled entry points even on an empty page", () => {
     const html = render({ ...example("today"), practices: false, commitments: false, rows: [], total: 0 });
     expect(html).not.toContain("/actions/commitments");

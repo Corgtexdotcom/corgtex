@@ -61,6 +61,18 @@ beforeEach(() => {
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
 
 describe("download one authorized practice", () => {
+  it("labels both shift times without reporting an ended shift as vacant", async () => {
+    const data = board();
+    const item = data.items[0];
+    item.state = { ...item.state, method: "SHIFT", phase: "STOPPED", reason: "Gate closed", decisions: {}, rule: undefined };
+    item.events[1] = { version: 2, actorId: "lead", at: now, step: { kind: "STOP", evidence: "Gate closed" } };
+    list.mockResolvedValue(data);
+    const text = await (await request(query.replace("phase=OPEN", "phase=STOPPED"))).text();
+    expect(text).toContain("Ended · " + now);
+    expect(text).toContain("Scheduled end · " + item.state.endsAt);
+    expect(text).not.toContain("Unfilled");
+  });
+
   it.each(["en", "es"])("uses server time and status, labels %s and keeps user text as data", async locale => {
     const response = await request(query.replace("locale=en", "locale=" + locale));
     expect(response.status).toBe(200);

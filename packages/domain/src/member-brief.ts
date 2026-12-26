@@ -32,6 +32,8 @@ export type MemberBriefRow = Summary & ({
   ceilingCents?: number;
 });
 
+type ShiftStop = Summary & { fallback: string; reason: string; endedAt: string; endsAt: string };
+
 export type MemberBrief = {
   view: View;
   memberId: string;
@@ -40,11 +42,12 @@ export type MemberBrief = {
   total: number;
   hasMore: boolean;
   items: MemberBriefRow[];
+  shiftStops?: { items: ShiftStop[]; more: boolean };
   ownerLabels?: Record<string, string>;
   hasPeer?: boolean;
 };
 
-type Options = { view: View; practices: boolean; commitments: boolean; page?: number; actionOwnerIds?: string[] };
+type Options = { view: View; practices: boolean; commitments: boolean; page?: number; stops?: number; actionOwnerIds?: string[] };
 type Tx = Prisma.TransactionClient;
 const pageSize = 20;
 
@@ -82,6 +85,30 @@ type Reader = {
   people: Map<string, RosterMember>;
   include: (row: MemberBriefRow) => void;
 };
+
+// STOP removes the owner. Only the immediately preceding claim identifies
+// whose plans changed. Do not revive a released or revoked assignment.
+async function stoppedShifts({ tx, workspaceId, memberId, now, people }: Reader, page: number) {
+  const viewer = people.get(memberId);
+  if (!viewer) return;
+  const limit = 3;
+  type Row = Omit<ShiftStop, "endedAt" | "endsAt"> & { endedAt: Date; endsAt: Date };
+  const rows = await tx.$queryRaw<Row[]>`
+    SELECT s."caseId" AS id, s.version, s."createdAt" AS "endedAt", s."endsAt", s.state->>'title' AS title,
+      s.state->>'terms' AS terms, s.state->>'fallback' AS fallback, s.state->>'reason' AS reason
+    FROM "PracticeTurn" s
+    JOIN "PracticeTurn" c ON c."workspaceId" = s."workspaceId" AND c."caseId" = s."caseId" AND c.version = s.version - 1
+    WHERE s."workspaceId" = ${workspaceId} AND s."isCurrent"
+      AND s."endsAt" > (${new Date(now)}::timestamptz AT TIME ZONE 'UTC')
+      AND s.step->>'kind' = 'STOP' AND s.state->>'phase' = 'STOPPED' AND s.state->>'method' = 'SHIFT'
+      AND c.step->>'kind' = 'CLAIM' AND c.state->>'phase' = 'ACTIVE' AND c.state->>'ownerId' = ${memberId}
+      AND c.epochs->>${memberId}::text = ${String(viewer.practiceEpoch)}
+    ORDER BY s."createdAt" DESC, s."caseId" ASC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`;
+  if (rows.length === 0 && page === 1) return;
+  return { more: rows.length > limit, items: rows.slice(0, limit).map(({ endedAt, endsAt, ...row }) => ({
+    ...row, endedAt: endedAt.toISOString(), endsAt: endsAt.toISOString(),
+  })) };
+}
 
 async function collectPractices({ tx, workspaceId, memberId, isAdmin, now, people, include }: Reader, view: View) {
   const personal = view === "today" ? { OR: [
@@ -163,9 +190,11 @@ const priority: Record<MemberBriefRow["signal"], number> = {
 
 export async function getMemberBrief(actor: AppActor, workspaceId: string, opts: Options): Promise<MemberBrief> {
   const page = opts.page ?? 1;
+  const stops = opts.stops ?? 1;
   const end = page * pageSize;
   const { view } = opts;
   invariant((view === "today" || view === "team") && Number.isSafeInteger(end) && Number.isInteger(page) && page > 0
+    && Number.isInteger(stops) && stops > 0 && stops <= 100_000
     && typeof opts.practices === "boolean" && typeof opts.commitments === "boolean",
   400, "INVALID_INPUT", "Invalid brief settings.");
   return prisma.$transaction(async tx => {
@@ -189,6 +218,7 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
     const offers = view === "today" && opts.commitments;
     const ownerIds = view === "team" ? opts.actionOwnerIds : undefined;
     let ownerLabels: Record<string, string> | undefined;
+    let shiftStops: MemberBrief["shiftStops"];
     let hasPeer: boolean | undefined;
     if (offers || opts.practices || ownerIds?.length) {
       const people = await memberRoster(tx, practiceMemberWhere(workspaceId));
@@ -202,9 +232,10 @@ export async function getMemberBrief(actor: AppActor, workspaceId: string, opts:
       const reader = { tx, workspaceId, memberId, now, isAdmin: member.role === "ADMIN", people, include };
       if (offers) await collectOffers(reader);
       if (opts.practices) await collectPractices(reader, view);
+      if (view === "today" && opts.practices) shiftStops = await stoppedShifts(reader, stops);
     }
     const items = Array.from(groups).sort(([a], [b]) => a - b).flatMap(([, rows]) => rows).slice(end - pageSize, end);
     return { view, memberId, now, page, total, hasMore: total > end, items, ...(ownerLabels && { ownerLabels }),
-      ...(hasPeer !== undefined && { hasPeer }) };
+      ...(shiftStops && { shiftStops }), ...(hasPeer !== undefined && { hasPeer }) };
   }, { isolationLevel: "RepeatableRead" });
 }

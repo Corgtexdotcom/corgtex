@@ -1,16 +1,17 @@
 import type { DayPages, MemberDay } from "@/lib/member-day";
 
-export function pageQuery({ page, work, trips, requests }: DayPages) {
+export function pageQuery({ page, work, trips, requests, stops }: DayPages) {
   return `?page=${page}&work=${work}` + (trips && trips > 1 ? "&trips=" + trips : "")
-    + (requests && requests > 1 ? "&requests=" + requests : "");
+    + (requests && requests > 1 ? "&requests=" + requests : "")
+    + (stops && stops > 1 ? "&stops=" + stops : "");
 }
 
 export function nextDeadline(day: MemberDay) {
   const duties = [...(day.deliveries?.items ?? []), ...(day.requests?.items ?? [])];
   const expiry = duties.reduce((earliest, duty) =>
     duty.expiresAt ? Math.min(earliest, Date.parse(duty.expiresAt)) : earliest, Infinity);
-  return day.rows.reduce((earliest, row) => row.kind === "practice"
-    ? Math.min(earliest, Date.parse(row.endsAt)) : earliest, expiry);
+  const scheduled = [...day.rows.filter(row => row.kind === "practice"), ...(day.shiftStops?.items ?? [])];
+  return scheduled.reduce((earliest, row) => Math.min(earliest, Date.parse(row.endsAt)), expiry);
 }
 
 export async function verifyDay(day: MemberDay, workspaceId: string, signal: AbortSignal) {

@@ -5,19 +5,23 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-export type DayPages = { page: number; work: number; trips?: number; requests?: number };
+type PersonalPages = { trips?: number; requests?: number; stops?: number };
+export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
 
-export function dayPages(page: unknown, work: unknown, trips?: unknown, requests?: unknown): DayPages {
+export function dayPages(page: unknown, work: unknown, personal: Partial<Record<keyof PersonalPages, unknown>> = {}): DayPages {
   const parse = (value: unknown) => {
     if (value == null) return 1;
     if (typeof value !== "string" || !/^[1-9]\d{0,7}$/.test(value)) throw new AppError(400, "INVALID_INPUT", "Invalid page.");
     return Number(value);
   };
-  const deliveryPage = parse(trips), requestPage = parse(requests);
-  if (Math.max(deliveryPage, requestPage) > 100_000) throw new AppError(400, "INVALID_INPUT", "Invalid role work page.");
-  return { page: parse(page), work: parse(work), ...(deliveryPage > 1 && { trips: deliveryPage }),
-    ...(requestPage > 1 && { requests: requestPage }) };
+  const pages: DayPages = { page: parse(page), work: parse(work) };
+  for (const key of ["trips", "requests", "stops"] as const) {
+    const value = parse(personal[key]);
+    if (value > 100_000) throw new AppError(400, "INVALID_INPUT", "Invalid personal page.");
+    if (value > 1) pages[key] = value;
+  }
+  return pages;
 }
 
 export async function readMemberDay(actor: AppActor, workspaceId: string, view: DayView, pages: DayPages) {
@@ -31,7 +35,8 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
 
   const practices = process.env.CORGTEX_PRACTICES === "1";
   const commitments = process.env.CORGTEX_COMMITMENTS === "1";
-  const options = { view, page: pages.page, practices, commitments: commitments && view === "today" };
+  const options = { view, page: pages.page, practices, commitments: commitments && view === "today",
+    ...(view === "today" && pages.stops && { stops: pages.stops }) };
   const incoming = () => view === "today" && access.members && access.members !== "none"
     ? hasIncomingWorldHandoff(actor, workspaceId, membership.id) : false;
   const [initial, offered] = await Promise.all([getMemberBrief(actor, workspaceId, options), incoming()]);
@@ -54,6 +59,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
       ? readRoleWork(actor, workspaceId, membership.id, pages) : null,
   ]);
   if (offered !== incomingHandoff || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
+    || JSON.stringify(brief.shiftStops) !== JSON.stringify(initial.shiftStops)
     || brief.hasPeer !== initial.hasPeer || brief.total !== initial.total || JSON.stringify(brief.items) !== JSON.stringify(initial.items)) {
     throw new AppError(409, "SOURCE_CHANGED", "The handoff changed during the read.");
   }
@@ -77,6 +83,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     : undefined;
   const data = { view, rows, total: brief.total, pages, more: brief.hasMore, tasks, workTotal: work.total,
     workMore: pages.work * workPageSize < work.total, practices, commitments, ...(starter && { starter }),
+    ...(view === "today" && practices && brief.shiftStops && { shiftStops: brief.shiftStops }),
     ...(incomingHandoff && { incomingHandoff }), ...(roleWork?.deliveries && { deliveries: roleWork.deliveries }),
     ...(roleWork?.requests && { requests: roleWork.requests }) };
   // Recheck all inventories on focus and before printing. The verification
