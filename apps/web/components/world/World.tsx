@@ -7,7 +7,7 @@ import { companyView, selectedLoad } from "./company";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  acceptedTask, batchOutcome, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, sceneAt, watchAgents,
+  acceptedTask, batchOutcome, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, roomSize, sceneAt, watchAgents,
   type Acceptance, type BatchCheck, type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -84,7 +84,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const split = !!(batch?.sourceBatchId || batch?.latestReceiptBatchId);
   const place = locate(data, index, focus, path.slice().reverse().find(f => f.kind === "circle")?.id);
   const company = place.kind === "campus" && !place.id ? companyView(index.company, focus) : null;
-  const pageSize = place.kind === "campus" ? 7 : place.kind === "room" ? 6 : 8;
+  const pageSize = place.kind === "campus" ? 7 : place.kind === "factory" ? 8 : roomSize;
   const total = company ? 1 : Math.max(1, Math.ceil(place.entries.length / pageSize));
   const current = Math.min(total - 1, page ?? place.page);
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
@@ -682,10 +682,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
             if (focus.kind === "role" || focus.kind === "circle") void pageWork({ ...first, flowPage });
             else { go("home"); void refresh({ ...first, flowPage }); }
           }} />
-          <Pager label="Batches" page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
+          <Pager label={place.kind === "studio" ? "Requests" : "Batches"} page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
             if (focus.kind === "stage") void pageWork({ ...pages, batchPage });
             else {
-              if (place.kind === "factory") go("flow", place.id);
+              if (place.kind === "factory" || place.kind === "studio") go("flow", place.id);
               void refresh({ ...pages, batchPage });
             }
           }} />

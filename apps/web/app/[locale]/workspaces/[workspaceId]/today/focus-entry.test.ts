@@ -9,7 +9,7 @@ import { StartWork } from "./StartWork";
 import { TaskFocus } from "./TaskFocus";
 
 const mocks = vi.hoisted(() => ({
-  actor: vi.fn(), world: vi.fn(), focus: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(), deliveries: vi.fn(),
+  actor: vi.fn(), world: vi.fn(), focus: vi.fn(), brief: vi.fn(), actions: vi.fn(), incoming: vi.fn(), roleWork: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));
 vi.mock("next-intl/server", () => ({ getLocale: async () => "en" }));
@@ -21,7 +21,7 @@ vi.mock("@corgtex/domain", () => ({
   canOpenWorld: mocks.world, requireFocusMember: mocks.focus,
   requireWorkspaceMembership: async () => ({ id: "viewer", role: "CONTRIBUTOR" }),
   resolveWorkspaceModuleAccess: async () => ({ actions: "read", members: "read", roles: "read", circles: "read" }),
-  readRoleDeliveries: mocks.deliveries,
+  readRoleWork: mocks.roleWork,
   hasIncomingWorldHandoff: mocks.incoming,
   getMemberBrief: mocks.brief, listActions: mocks.actions,
 }));
@@ -128,15 +128,26 @@ describe("Focus entry from Today", () => {
   });
 
   it("finds deliveries on the first visit without counting them as tasks or disclosing them on Team", async () => {
-    mocks.deliveries.mockResolvedValue({ items: [{ id: "load" }], more: false });
+    mocks.roleWork.mockResolvedValue({ deliveries: { items: [{ id: "load" }], more: false } });
     const day = await open({ start: "welcome" });
     expect(day.type).toBe(DayPanel);
     expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, deliveries: { items: [{ id: "load" }] } });
     expect((await open({ start: "1" })).type).toBe(StartWork);
-    mocks.deliveries.mockClear();
+    mocks.roleWork.mockClear();
     expect((await open({ trips: "3" }, "team")).props.day).not.toHaveProperty("deliveries");
-    expect(mocks.deliveries).not.toHaveBeenCalled();
+    expect(mocks.roleWork).not.toHaveBeenCalled();
     await expect(open({ trips: "0" })).rejects.toThrow("not found");
+  });
+
+  it("opens existing client work on arrival while keeping explicit creation and Team separate", async () => {
+    const requests = { items: [{ id: "review" }], more: false };
+    mocks.roleWork.mockResolvedValue({ requests });
+    const day = await open({ start: "welcome" });
+    expect(day.type).toBe(DayPanel);
+    expect(day.props.day).toMatchObject({ workTotal: 0, total: 0, requests });
+    expect((await open({ start: "1" })).type).toBe(StartWork);
+    expect((await open({ requests: "2" }, "team")).props.day).not.toHaveProperty("requests");
+    await expect(open({ requests: "100001" })).rejects.toThrow("not found");
   });
 
   it("opens existing responsibilities on first entry and preserves explicit task creation", async () => {

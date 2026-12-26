@@ -391,6 +391,24 @@ describe("company map", () => {
     expect(lotsAt(data, place).map(l => l.id)).toEqual([incoming.id]);
   });
 
+  it("opens the exact review desk for a late service stage without placing parcels in a factory", () => {
+    const { data, incoming } = freight();
+    const flow = data.flows[0];
+    flow.finish = "complete";
+    flow.stages = Array.from({ length: 8 }, (_, i) => ({ name: "Desk " + i, kind: "assembly" }));
+    flow.totals.stages = flow.stages.map((_, i) => ({ active: 0, held: i === 7 ? 1 : 0, units: i === 7 ? 8 : 0 }));
+    data.deliveries = [];
+    data.batches = [{ ...incoming, status: "held", stage: 7, received: 8, delivery: undefined, question: "Revise?" }];
+    const place = locate(data, makeIndex(data), { kind: "batch", id: incoming.id });
+    expect(place).toMatchObject({ kind: "studio", page: 1 });
+    expect(lotsAt(data, place)).toEqual([]);
+    expect(place.entries[7]).toMatchObject({ question: true, detail: "1 request" });
+    expect(sceneAt(data, place, place.entries.slice(6))).toMatchObject({ type: "room", seats: [
+      { id: "stage/mill/6", name: "Desk 6", kind: "task", active: false },
+      { id: "stage/mill/7", name: "Desk 7", kind: "task", active: true },
+    ] });
+  });
+
   it("does not turn the sources of a service workflow into freight or supplier sites", () => {
     const { data, incoming } = freight();
     data.flows[0].finish = "complete";

@@ -89,6 +89,8 @@
 .load:hover { border-color: var(--accent); }
 .load strong { font-size: 1rem; }
 .load .category { margin-top: auto; padding-top: 6px; }
+.requestState { margin-top: 6px; font-weight: 600; }
+.requestNote { white-space: pre-wrap; border-inline-start: 3px solid var(--accent); padding-inline-start: 10px; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(245px, 1fr); align-items: start; gap: 24px; }
 .column { display: grid; gap: 14px; min-width: 0; scroll-margin-top: 80px; }
 .column h2 { font-size: clamp(1rem, 2vw, 1.125rem); line-height: 1.35; letter-spacing: -.02em; }

@@ -72,6 +72,24 @@ describe("Focus delivery", () => {
     }
   });
 
+  it("follows an active or held service request only while it is this person's work", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows: [{ ...flows[0], finish: "complete" }],
+        selectedBatch: { ...batch, status: "active", delivery: undefined, ...change } },
+    }));
+    const update = { kind: "handoff", note: "Credit restored." };
+    select({ serviceUpdate: update });
+    expect(await read()).toMatchObject({ direction: "service", requester: "Forest", stage: "Intake", update });
+    select({ status: "held", question: "Confirm credit?" });
+    expect(await read()).toMatchObject({ direction: "service", question: "Confirm credit?" });
+    for (const change of [{ canAct: false }, { status: "shipped" }, { id: "other" }]) {
+      select(change);
+      expect(await read()).toBeNull();
+    }
+  });
+
   it("marks the ETA as passed on refresh and names only the role for this stage", async () => {
     const owners = { circleId: "dock", roleId: "receiver", roleName: "Dock lead" };
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...result, owners }))

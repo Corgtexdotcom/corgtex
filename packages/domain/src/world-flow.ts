@@ -34,7 +34,7 @@ export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...source, ...transit, kind: z.literal("expect") }),
   z.strictObject({ ...change, kind: z.literal("arrive"), units: quantity.optional() }),
   z.strictObject({ ...change, kind: z.literal("reschedule"), eta: timestamp }),
-  z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional() }),
+  z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional(), note: text(400).optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
   z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]),
     note: text(400), delivery: shipment.optional() }),
@@ -88,6 +88,7 @@ type ReceiptPage = {
 };
 export type WorldBatch = WorldBatchState & {
   id: string; flowId: string; label: string; version: number; canAct: boolean;
+  serviceUpdate?: ServiceUpdate;
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;
@@ -108,6 +109,19 @@ export type WorldOperations = {
 
 type Movement = Exclude<WorldOperationCommand, { kind: "createFlow" }>;
 type Transition = { state: WorldBatchState; summary: string; portion?: WorldBatchState };
+
+type ServiceUpdate = { kind: "returned" | "handoff"; note: string };
+
+// A rework counter is cumulative. Only the move that opened the current
+// stage can tell the person taking over what to change or what was done.
+export function serviceUpdate(command: unknown, batchId: string, version: number): ServiceUpdate | undefined {
+  const event = worldOperationCommand.safeParse(command);
+  if (!event.success) return;
+  const move = event.data;
+  if ((move.kind !== "advance" && move.kind !== "resolve") || move.batchId !== batchId || move.version + 1 !== version) return;
+  if (move.kind === "resolve" && move.decision === "rework") return { kind: "returned", note: move.note };
+  if (move.kind === "advance" && move.note) return { kind: "handoff", note: move.note };
+}
 
 export function isWorldBatchClosed(state: WorldBatchState) {
   return state.status === "rejected" || (state.status === "shipped" &&
@@ -144,7 +158,8 @@ export function nextWorldBatch(
     }
     return {
       state: { ...start, received: move.units, status: "active" },
-      summary: `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
+      summary: flow.finish === "complete" && move.units === 1 ? `Request from ${move.supplier} opened at ${destination}.`
+        : `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
     };
   }
 
@@ -189,6 +204,7 @@ export function nextWorldBatch(
     409, "INVALID_STATE", "This batch is closed or unavailable.");
   const stage = flow.stages[old.stage];
   invariant(stage, 409, "INVALID_STATE", "Batch stage unavailable.");
+  const service = flow.finish === "complete";
   const outbound = move.kind === "advance" || move.kind === "resolve" ? move.delivery : undefined;
   if (outbound) {
     invariant(flow.finish !== "complete" && old.stage === flow.stages.length - 1 &&
@@ -200,8 +216,9 @@ export function nextWorldBatch(
   const advance = (units: number, approval = ""): Transition => {
     const scrap = old.units - units;
     const next = flow.stages[old.stage + 1];
-    const movement = next ? `Moved ${units} ${flow.unit} to ${next.name}.`
-      : flow.finish === "complete" ? `Completed ${units} ${flow.unit}.` : `Shipped ${units} ${flow.unit} of ${flow.output}.`;
+    const amount = service && old.received === 1 ? "request" : `${units} ${flow.unit}`;
+    const movement = next ? `Moved ${amount} to ${next.name}.`
+      : service ? `Completed ${amount}.` : `Shipped ${amount} of ${flow.output}.`;
     const route = outbound ? ` Due at ${outbound.destination} by ${outbound.eta}.` : "";
     return {
       state: {
@@ -225,7 +242,8 @@ export function nextWorldBatch(
       const target = Math.max(0, old.stage - 1);
       return {
         state: { ...clear, stage: target, reworks: old.reworks + 1 },
-        summary: `Sent ${old.units} ${flow.unit} to ${flow.stages[target].name} for rework. ${move.note}`,
+        summary: service ? `Changes requested at ${flow.stages[target].name}. ${move.note}`
+          : `Sent ${old.units} ${flow.unit} to ${flow.stages[target].name} for rework. ${move.note}`,
       };
     }
     if (old.proposedUnits !== null) return advance(old.proposedUnits, ` Exception approved. ${move.note}`);
@@ -244,13 +262,17 @@ export function nextWorldBatch(
     400, "INVALID_INPUT", "Enter a positive output no larger than the available quantity.");
   const limit = stage.minYield ?? 0;
   // Compare integer basis points so an exact yield never trips a decimal threshold.
-  if (move.units * 10_000 < old.units * Math.round(limit * 100)) {
+  const pause = move.units * 10_000 < old.units * Math.round(limit * 100);
+  invariant(!move.note || (service && old.stage + 1 < flow.stages.length && !pause),
+    400, "INVALID_INPUT", "Only a handoff to the next service stage can include a note.");
+  if (pause) {
     invariant(!outbound, 400, "INVALID_INPUT", "Report the loss for review before starting delivery.");
-    const question = `${stage.name} reported ${move.units} of ${old.units} ${flow.unit}, below the ${limit}% minimum. Accept the loss, rework or reject the batch?`;
+    const decision = service ? "Accept the loss, request changes or reject the request?" : "Accept the loss, rework or reject the batch?";
+    const question = `${stage.name} reported ${move.units} of ${old.units} ${flow.unit}, below the ${limit}% minimum. ${decision}`;
     return {
       state: { ...old, status: "held", question, proposedUnits: move.units },
-      summary: `Yield check put this batch on hold. ${question}`,
+      summary: service ? `Request on hold. ${question}` : `Yield check put this batch on hold. ${question}`,
     };
   }
-  return advance(move.units);
+  return advance(move.units, move.note ? " " + move.note : "");
 }

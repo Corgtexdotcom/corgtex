@@ -3,12 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
-import { AppError, invariant } from "./errors";
+import { invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
+import { requireWorldAccess } from "./world-directory";
 import {
-  batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, worldBatchId, worldOperationCommand,
+  batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
   type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
 } from "./world-flow";
 
@@ -55,11 +55,15 @@ async function permissions(
     return (!stage.circleId || circles.has(stage.circleId))
       && (!stage.roleId || parent.get(stage.roleId) === stage.circleId);
   }
-  function canAct(stage: WorldStage) {
-    return readable(stage) && (viewer.admin || active.some(a => (!a.expiresAt || a.expiresAt > new Date())
-      && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId)));
+  function assigned(stage: WorldStage) {
+    if (!stage.circleId) return undefined;
+    return active.find(a => (!a.expiresAt || a.expiresAt > new Date())
+      && (stage.roleId ? a.roleId === stage.roleId : parent.get(a.roleId) === stage.circleId));
   }
-  return { readable, canAct, assigned: (stage: WorldStage) => active.find(a => a.roleId === stage.roleId) };
+  function canAct(stage: WorldStage) {
+    return readable(stage) && (viewer.admin || !!assigned(stage));
+  }
+  return { readable, canAct, assigned };
 }
 
 function parseRecord<T>(result: { success: true; data: T } | { success: false }) {
@@ -253,7 +257,7 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
 
 // Both the map and personal links count only wholly readable routes. Stop
 // early when reading one map page, without loading any batch history here.
-async function* readableFlows(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>) {
+export async function* readableFlows(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>) {
   let cursor: string | undefined;
   let rank = 0;
   while (true) {
@@ -274,70 +278,34 @@ async function* readableFlows(tx: Tx, actor: AppActor, workspaceId: string, view
   }
 }
 
-const inTransit = Prisma.sql`NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
+export const inTransit = Prisma.sql`NOT closed AND state->'delivery'->>'departedAt' IS NOT NULL
   AND state->'delivery'->>'arrivedAt' IS NULL`;
-const arrivalOrder = Prisma.sql`ORDER BY (state->'delivery'->>'eta') COLLATE "C", id`;
-const arrivalsPerPage = 3;
+export const arrivalOrder = Prisma.sql`ORDER BY (state->'delivery'->>'eta') COLLATE "C", id`;
 
-// Personal responsibility comes from holding the named role, never from an
-// administrator override or an unrelated seat in the same circle.
-async function roleArrivals(tx: Tx, actor: AppActor, workspaceId: string, viewer: Viewer, circles: Set<string>, page: number) {
-  type Route = { flowPage: number; flow: string; unit: string; stage: string; position: number; expiresAt: string | null };
-  const inbound = new Map<string, Route>();
-  const outbound = new Map<string, Route>();
-  for await (const { def, access, flowPage } of readableFlows(tx, actor, workspaceId, { ...viewer, admin: false }, circles)) {
-    if (def.finish === "complete") continue;
-    for (const [routes, position] of [[inbound, 0], [outbound, def.stages.length - 1]] as const) {
-      const stage = def.stages[position];
-      const seat = access.assigned(stage);
-      if (seat) routes.set(def.id, { flowPage, flow: def.title, unit: def.unit, stage: stage.name, position,
-        expiresAt: seat.expiresAt?.toISOString() ?? null });
-    }
-  }
-  if (!inbound.size && !outbound.size) return null;
-  // Filter before paging. The map's first 96 trips may all belong to others.
-  const rows = await tx.$queryRaw<{ id: string; flowId: string; label: string; state: Prisma.JsonValue }[]>`
-    SELECT id, "flowId", label, state FROM "WorldBatch"
-    WHERE "workspaceId" = ${workspaceId} AND ${inTransit} AND (
-      (state->'delivery'->>'direction' = 'inbound' AND "flowId" = ANY(${[...inbound.keys()]}::text[])) OR
-      (state->'delivery'->>'direction' = 'outbound' AND "flowId" = ANY(${[...outbound.keys()]}::text[])))
-    ${arrivalOrder} LIMIT ${arrivalsPerPage + 1} OFFSET ${(page - 1) * arrivalsPerPage}`;
-  if (!rows.length && page === 1) return null;
-  const items = rows.slice(0, arrivalsPerPage).map(({ id, flowId, label, state }) => {
-    const { delivery, units, stage, supplier } = parseRecord(batchState.safeParse(state));
-    invariant(delivery && !delivery.arrivedAt, 409, "SOURCE_CHANGED", "Delivery changed.");
-    const { direction, destination, carrier, eta } = delivery;
-    const route = (direction === "inbound" ? inbound : outbound).get(flowId);
-    invariant(route && route.position === stage, 409, "SOURCE_CHANGED", "Delivery stage changed.");
-    return { id, label, direction, party: direction === "inbound" ? supplier : destination, carrier, eta, units,
-      unit: route.unit, stage: route.stage, flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
-  });
-  return { items, more: rows.length > arrivalsPerPage };
-}
+// Find the move that opened this stage, even after repeated holds and
+// resumes. A below-minimum advance proposes a change while held. Once
+// accepted it is a real move with no note, which ends the previous context.
+export const serviceOpening = Prisma.sql`
+  LEFT JOIN LATERAL (
+    SELECT e.command, e.version FROM "WorldFlowEvent" e
+    WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+      AND e.version <= b.version - CASE WHEN b.state->>'status' = 'held' THEN 1 ELSE 0 END
+      AND (e.command->>'kind' = 'advance' OR e.command->>'decision' = 'rework')
+    ORDER BY e.version DESC LIMIT 1
+  ) opening ON true`;
 
-export async function readRoleDeliveries(actor: AppActor, workspaceId: string, memberId: string, page = 1) {
-  if (!worldEnabledForWorkspace(workspaceId)) return null;
-  invariant(Number.isSafeInteger(page) && page > 0 && page <= 100_000, 400, "INVALID_INPUT", "Invalid delivery page.");
-  try {
-    const viewer = await requireWorldAccess(prisma, actor, workspaceId);
-    const { actions, circles, roles } = viewer.access;
-    if (viewer.memberId !== memberId || [actions, circles, roles].includes("none")) return null;
-    // Avoid building a directory in workspaces without any shipments.
-    const open = await prisma.$queryRaw<unknown[]>`
-      SELECT 1 FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId} AND ${inTransit} LIMIT 1`;
-    if (!open.length) return null;
-    const directory = await readWorldDirectory(actor, workspaceId, "circles");
-    const ids = new Set(directory.circles.map(c => c.id));
-    const trips = await prisma.$transaction(tx => roleArrivals(tx, actor, workspaceId, viewer, ids, page),
-      { isolationLevel: "RepeatableRead", timeout: 15_000 });
-    invariant(directory.viewer.id === memberId && isDeepStrictEqual(viewer, await requireWorldAccess(prisma, actor, workspaceId))
-      && !trips?.items.some(t => t.expiresAt && Date.parse(t.expiresAt) <= Date.now()),
-      409, "SOURCE_CHANGED", "Delivery access changed.");
-    return trips;
-  } catch (error) {
-    if (error instanceof AppError && [403, 404].includes(error.status)) return null;
-    throw error;
+async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
+  const updates = new Map<string, WorldBatch["serviceUpdate"]>();
+  if (!ids.length) return updates;
+  const rows = await tx.$queryRaw<Pick<Turn, "batchId" | "command" | "version">[]>`
+    SELECT b.id AS "batchId", opening.command, opening.version
+    FROM "WorldBatch" b ${serviceOpening}
+    WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND NOT b.closed
+      AND opening.version IS NOT NULL`;
+  for (const { batchId, command, version } of rows) {
+    if (batchId) updates.set(batchId, serviceUpdate(command, batchId, version));
   }
+  return updates;
 }
 
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
@@ -409,6 +377,8 @@ export async function readWorldOperations(
         )
       ORDER BY e.version` : [];
     const history = new Map<string, WorldBatch["events"]>();
+    const updates = await serviceUpdates(tx, workspaceId, shown.filter(b => byId.get(b.flowId)?.finish === "complete")
+      .map(b => b.id));
     const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId" | "dispatchEta">>();
     for (const t of turns) {
       if (!t.batchId) continue;
@@ -435,7 +405,9 @@ export async function readWorldOperations(
       const current = byId.get(flowId)!.stages[data.stage];
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
       const canAct = !isWorldBatchClosed(data) && rights.get(flowId)!(current);
-      visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), canAct, events: history.get(id) ?? [] });
+      const update = updates.get(id);
+      visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
+        canAct, events: history.get(id) ?? [] });
     }
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selected = batchId && visible.get(batchId);

@@ -16,11 +16,12 @@ const urgent = ["REVIEW", "REVISE", "BLOCKED", "PAUSED"];
 function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
-  const more = section === "page" ? day.more : section === "trips" ? day.deliveries?.more : day.workMore;
+  const more = { page: day.more, trips: day.deliveries?.more, requests: day.requests?.more, work: day.workMore }[section];
+  const label = { page: "records", trips: "inTransit", requests: "clientRequests", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
-    <nav aria-label={t(section === "page" ? "records" : section === "trips" ? "inTransit" : "work")} className={styles.paging}>
+    <nav aria-label={t(label[section])} className={styles.paging}>
       {page > 1 && <a href={dest(page - 1)}>{t("previous")}</a>}
       <span>{t("page", { page })}</span>
       {more && <a href={dest(page + 1)}>{t("next")}</a>}
@@ -75,6 +76,42 @@ function Summary({ row, base }: { row: MemberBriefRow; base: string }) {
 }
 
 type SectionProps = { day: MemberDay; base: string; checked: string };
+
+function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
+  const t = useTranslations("memberDay");
+  const locale = useLocale();
+  if (day.view !== "today" || !day.requests) return null;
+  return (
+    <section id="requests" className={styles.trips} data-service-work aria-labelledby="requests-heading">
+      <h2 id="requests-heading">{t("clientRequests")}</h2>
+      <div className={styles.loads}>
+        {!day.requests.items.length && <p>{t("outOfRange")}</p>}
+        {day.requests.items.map(item => {
+          const context = item.update?.kind === "returned" ? "changesRequested" : "handoffNoteLabel";
+          return (
+            <a key={item.id} data-request={item.id} className={styles.load}
+              href={`${base}/world?batchId=${encodeURIComponent(item.id)}&flowPage=${item.flowPage}`}>
+              <span className={styles.sub}>{item.flow} · {item.stage}</span>
+              <strong dir="auto">{item.label}</strong>
+              <span>{item.requester}{item.units > 1 && " · " + item.units.toLocaleString(locale) + " " + item.unit}</span>
+              {item.question && <>
+                <b className={styles.requestState}>{t("decisionNeeded")}</b>
+                <span dir="auto" className={styles.requestNote}>{item.question}</span>
+              </>}
+              {item.update && <>
+                <b className={styles.requestState}>{t(context)}</b>
+                <span dir="auto" className={styles.requestNote}>{item.update.note}</span>
+              </>}
+              {!item.question && !item.update && <b className={styles.requestState}>{t("readyForYou")}</b>}
+              <span className={styles.category}>{t("reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
+            </a>
+          );
+        })}
+      </div>
+      <Paging day={day} section="requests" />
+    </section>
+  );
+}
 
 function Deliveries({ day, base, checked }: SectionProps) {
   const t = useTranslations("memberDay");
@@ -229,7 +266,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             ) : (
               <>
                 {day.starter && day.workTotal > 0 && <a className={styles.primary} data-focus-link href={base + "/today?focus=1"}>{t("focusTasks")}</a>}
-                {day.starter && <a className={day.workTotal || day.incomingHandoff || day.deliveries ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
+                {day.starter && <a className={day.workTotal || day.incomingHandoff || day.deliveries || day.requests ? styles.secondary : styles.primary} data-start-work href={base + "/today?start=1"}>{t("start")}</a>}
                 <a className={styles.secondary} href={base + "/add?kind=action"}><Plus size={16} aria-hidden="true" />{t("newAction")}</a>
                 {day.commitments && <a className={day.starter ? styles.secondary : styles.primary} href={base + "/actions/commitments"}><HandHeart size={16} aria-hidden="true" />{t("offer")}</a>}
               </>
@@ -255,6 +292,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
             </a>
           </section>
         )}
+        <ClientRequests day={day} base={base} />
         <Deliveries day={day} base={base} checked={checked} />
         <p className={styles.printOnly}>{t("paper", { records: day.rows.length, total: day.total, work: day.tasks.length, workTotal: day.workTotal })}</p>
         <div className={styles.columns}>
