@@ -3,7 +3,7 @@
 import { z } from "zod";
 import {
   AppError, actionRequestSource, createAction, humanMemberIdentityWhere, isGlobalOperator,
-  requireWorkspaceMembership, resolveSingleModuleAccess,
+  requireBatchSource, requireWorkspaceMembership, resolveSingleModuleAccess,
 } from "@corgtex/domain";
 import { getModuleByKey } from "@corgtex/domain/modules";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma } from "@corgtex/shared";
@@ -13,6 +13,7 @@ import { checkApiDemoGuard } from "@/lib/demo-guard";
 const id = z.string().trim().min(1).max(191);
 const input = z.strictObject({
   workspaceId: id, memberId: id, requestId: z.uuid(),
+  batchId: z.uuid().optional(),
   title: z.string().trim().min(1).max(160),
   bodyMd: z.string().trim().min(1).max(2000),
   dueAt: z.union([z.literal(""), z.iso.date().refine(date => !date.startsWith("0000"))]),
@@ -27,7 +28,7 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
   if (process.env.CORGTEX_MEMBER_HOME !== "1") return { status: "unavailable" };
   const parsed = input.safeParse(value);
   if (!parsed.success) return { status: "invalid" };
-  const { workspaceId, memberId, requestId, title, bodyMd, dueAt } = parsed.data;
+  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId } = parsed.data;
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount || isGlobalOperator(actor) || getMcpOrigin()) {
     return { status: "unavailable" };
@@ -55,10 +56,14 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
       if (!human || !actions || await resolveSingleModuleAccess({
         workspaceId, memberId: member.id, role: member.role, module: actions, db: tx,
       }) === "none") return null;
+      const source = actionRequestSource("WEB_REQUEST", actor.user.id, "own-work:" + requestId);
+      const groupId = batchId && await requireBatchSource(tx, actor, workspaceId, batchId);
       const action = await createAction(actor, {
         workspaceId, title, bodyMd, assigneeMemberId: member.id, isPrivate: false,
         dueAt: dueAt ? new Date(dueAt) : null,
-        source: actionRequestSource("WEB_REQUEST", actor.user.id, "own-work:" + requestId),
+        source: groupId ? { ...source, groupId } : source,
+        // Reusing a request for a different lot must conflict, even with identical notes.
+        ...(groupId && { sourcePayload: { batchId } }),
         _tx: tx,
       });
       return action.id;

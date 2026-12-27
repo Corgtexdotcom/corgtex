@@ -8,7 +8,7 @@ import { NewPractice } from "../practices/PracticeForms";
 import { methods } from "../practices/practice-input";
 import { StartWork } from "./StartWork";
 
-vi.mock("./own-work", () => ({ publishOwnWork: vi.fn() }));
+vi.mock("@/lib/own-work", () => ({ publishOwnWork: vi.fn() }));
 beforeEach(() => vi.stubGlobal("React", React));
 afterEach(() => vi.unstubAllGlobals());
 

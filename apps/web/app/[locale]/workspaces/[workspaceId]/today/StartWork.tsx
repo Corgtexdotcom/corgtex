@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, CalendarClock, Coins, HandHeart, Search, Users, Vote, Waypoints } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { OwnWork } from "./OwnWork";
+import { OwnWork } from "@/components/OwnWork";
 import styles from "./start-work.module.css";
 
 type Props = {

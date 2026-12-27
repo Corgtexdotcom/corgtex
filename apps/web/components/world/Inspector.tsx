@@ -2,6 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
+import { TaskBatches } from "../TaskBatches";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -437,6 +438,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     {current?.agreement && <TaskAgreement agreement={current.agreement}
       historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
+    {base && current && <TaskBatches base={base} batches={current.batches} newTab />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {base && current && <TaskInvitations base={base} task={current} />}
     {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}

@@ -1,14 +1,64 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
+import { getAction, readWorldMap, readWorldTask, returnActionToDraft } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
-import { publishOwnWork } from "./own-work";
+import { publishOwnWork } from "@/lib/own-work";
 
 const auth = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth", () => ({ requirePageActor: auth }));
 afterEach(() => {
   vi.unstubAllEnvs();
   auth.mockReset();
+});
+
+it("binds a shared follow-up to one visible lot through retry, paging and withdrawal", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const [team, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+  const { workspaceId, owner, admin } = team;
+  auth.mockResolvedValue(owner.actor);
+  const definition = { unit: "kits", output: "Checked kits", stages: [{ name: "Inspect" }] };
+  const line = { workspaceId, createdByMemberId: admin.memberId, title: "Checks", definition };
+  const flow = await prisma.worldFlow.create({ data: { ...line, createdAt: new Date("2020-01-01") } });
+  const receive = (supplier: string) => prisma.worldBatch.create({ data: {
+    workspaceId, flowId: flow.id, label: "Lot 19", version: 1,
+    state: { supplier, stage: 0, status: "active", received: 2, units: 2, scrap: 0, reworks: 0, question: null, proposedUnits: null },
+  } });
+  const first = await receive("North Mill");
+  const second = await receive("South Mill");
+  const request = {
+    workspaceId, memberId: owner.memberId, batchId: first.id, requestId: randomUUID(),
+    title: "Check the mounts", bodyMd: "Ask the inspector about the first pallet.", dueAt: "",
+  };
+  const saved = await publishOwnWork(request);
+  expect(saved.status).toBe("saved");
+  if (saved.status !== "saved") throw new Error("Missing follow-up");
+  const { actionId } = saved;
+  expect(await publishOwnWork(request)).toEqual(saved);
+  expect(await publishOwnWork({ ...request, batchId: second.id })).toEqual({ status: "conflict" });
+  expect(await readWorldTask(owner.actor, workspaceId, actionId)).toMatchObject({
+    body: request.bodyMd, batches: [{ id: first.id, label: first.label, supplier: "North Mill" }],
+  });
+  auth.mockResolvedValue(other.owner.actor);
+  expect(await publishOwnWork({ ...request, workspaceId: other.workspaceId, memberId: other.owner.memberId }))
+    .toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(owner.actor);
+  await prisma.worldFlow.createMany({ data: Array.from({ length: 64 }, () => line) });
+  const open = (batchId: string) => readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 });
+  expect(await open(first.id)).toMatchObject({ selectedFlowPage: 2, selectedBatch: {
+    id: first.id, followUps: [{ id: actionId, title: request.title, completed: false }],
+  } });
+  expect((await open(second.id)).selectedBatch?.followUps).toBeUndefined();
+  vi.stubEnv("CORGTEX_WORLD", "0");
+  const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskBatches: true });
+  expect((await detail()).taskBatches).toEqual([]);
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  await returnActionToDraft(admin.actor, { workspaceId, actionId });
+  expect((await open(first.id)).selectedBatch?.followUps).toBeUndefined();
+  expect((await detail()).taskBatches).toEqual([]);
 });
 
 it("lets a lone founder publish once, then refuses stale forms after an account switch or departure", async () => {

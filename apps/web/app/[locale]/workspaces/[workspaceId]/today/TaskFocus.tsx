@@ -5,6 +5,7 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import { QueueActions } from "@/components/QueueActions";
 import { TaskProposal } from "@/components/TaskProposal";
+import { TaskBatches } from "@/components/TaskBatches";
 import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
 import { TaskInvitations } from "@/components/TaskInvitations";
 import { ChooseWorkspace } from "@/components/WorkspaceRecovery";
@@ -348,6 +349,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         {current.detail.agreement && <TaskAgreement agreement={current.detail.agreement}
           historyHref={item.version > 1 ? taskHistoryHref(base, item.id) : undefined} />}
         {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
+        <TaskBatches base={base} batches={current.detail.batches} newTab={!!draft} />
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
         <TaskInvitations base={base} task={current.detail} />
         <TaskNotes detail={current.detail} t={t} draft={draft} />

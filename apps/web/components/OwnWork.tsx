@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocale } from "next-intl";
-import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "./own-work";
+import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "@/lib/own-work";
 import styles from "./own-work.module.css";
 
 const copy = {
@@ -10,6 +10,9 @@ const copy = {
     audience: "You’ll own this action. Members who can view shared work will see the title and can open the notes.",
     title: "What will you do?",
     example: "Confirm support coverage for the client launch",
+    followUp: "Confirm the next handoff",
+    followUpNote: "What needs checking, and who needs the result?",
+    linked: "The World link appears only for people with access. Keep restricted details out of shared notes.",
     note: "What should someone else know?",
     noteExample: "Check the rota by Friday and share the escalation contact with the client.",
     due: "Due date (optional, UTC)",
@@ -26,6 +29,9 @@ const copy = {
     audience: "Tú serás responsable de esta acción. Quienes tengan acceso al trabajo compartido verán el título y podrán leer las notas.",
     title: "¿Qué vas a hacer?",
     example: "Confirmar los turnos de soporte para el lanzamiento",
+    followUp: "Confirmar el próximo traspaso",
+    followUpNote: "¿Qué hay que revisar y quién necesita el resultado?",
+    linked: "Solo verán el enlace a Mundo quienes tengan acceso. Evita incluir información restringida en las notas compartidas.",
     note: "¿Qué debe saber el resto del equipo?",
     noteExample: "Revisar los turnos antes del viernes e indicar al cliente a quién contactar en caso de incidencia.",
     due: "Fecha límite (opcional, UTC)",
@@ -40,7 +46,9 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId }: { workspaceId: string; base: string; memberId: string }) {
+export function OwnWork({ workspaceId, base, memberId, batchId }: {
+  workspaceId: string; base: string; memberId: string; batchId?: string;
+}) {
   const t = copy[useLocale() === "es" ? "es" : "en"];
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
@@ -62,7 +70,7 @@ export function OwnWork({ workspaceId, base, memberId }: { workspaceId: string; 
       if (!uncertain.current) {
         const fields = new FormData(event.currentTarget);
         uncertain.current = {
-          workspaceId, memberId, requestId: crypto.randomUUID(),
+          workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
           title: String(fields.get("title")), bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
       }
@@ -84,16 +92,16 @@ export function OwnWork({ workspaceId, base, memberId }: { workspaceId: string; 
     <form method="post" onSubmit={submit} className={styles.form} data-own-work data-ready={ready} aria-busy={pending}>
       <fieldset disabled={!ready || pending || stopped || error === "failed"}>
         <label>{t.title}
-          <input name="title" required maxLength={160} placeholder={t.example} />
+          <input name="title" required maxLength={160} placeholder={batchId ? t.followUp : t.example} />
         </label>
         <label>{t.note}
-          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={t.noteExample} />
+          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={batchId ? t.followUpNote : t.noteExample} />
         </label>
         <label>{t.due}
           <input name="dueAt" type="date" max="9999-12-31" />
         </label>
       </fieldset>
-      <p>{t.audience}</p>
+      <p>{t.audience}{batchId && ` ${t.linked}`}</p>
       {error && <div className="form-message form-message-error" role="alert">
         {t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}
       </div>}

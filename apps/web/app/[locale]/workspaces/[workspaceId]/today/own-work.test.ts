@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { publishOwnWork, type OwnWorkInput } from "./own-work";
+import { publishOwnWork, type OwnWorkInput } from "@/lib/own-work";
 
 const f = vi.hoisted(() => ({
   actor: vi.fn(), support: vi.fn(), mcp: vi.fn(), guard: vi.fn(),

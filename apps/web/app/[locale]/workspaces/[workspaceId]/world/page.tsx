@@ -23,7 +23,7 @@ export default async function WorldPage({ params, searchParams }: {
   try {
     const initial = await readWorldMap(actor, workspaceId, shipment);
     return <World key={[initial.viewer.id, shipment?.batchId, shipment?.flowPage].join("/")} initial={initial} base={base} mapOnly
-      flowPage={shipment?.flowPage}
+      flowPage={initial.selectedFlowPage ?? shipment?.flowPage}
       focusEnabled={process.env.CORGTEX_MEMBER_HOME === "1" && actor.kind === "user"
         && !actor.user.isSupportAccount && actor.user.globalRole !== "OPERATOR"} actionId={typeof action === "string" ? action : undefined}
       api={`/api/workspaces/${encodeURIComponent(workspaceId)}/world`} />;

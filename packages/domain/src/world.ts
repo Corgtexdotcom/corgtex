@@ -79,7 +79,8 @@ export async function readWorldMap(
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   const directory = await readWorldDirectory(actor, workspaceId, "circles");
-  const operations = await readWorldOperations(actor, workspaceId, directory.circles.map(c => c.id), selection);
+  const operations = await readWorldOperations(actor, workspaceId, directory.circles.map(c => c.id),
+    selection && { ...selection, locateBatch: true });
   invariant(!selection || operations.selectedBatch, 404, "NOT_FOUND", "Delivery unavailable.");
   invariant(directory.viewer.id === access.memberId && isDeepStrictEqual(access, await requireWorldAccess(prisma, actor, workspaceId)),
     409, "SOURCE_CHANGED", "Membership changed.");
@@ -210,7 +211,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   async function active(detail = false) {
     const record = await getAction(actor, {
-      workspaceId, actionId, includeTaskProposal: detail && viewer.canReadProposals, includeTaskAgreement: detail,
+      workspaceId, actionId, includeTaskProposal: detail && viewer.canReadProposals, includeTaskAgreement: detail, includeTaskBatches: detail,
     });
     invariant(!record.isPrivate && !record.archivedAt && !record.duplicateOfActionId &&
       (record.status === "OPEN" || record.status === "IN_PROGRESS"), 404, "NOT_FOUND", "Task unavailable.");
@@ -236,6 +237,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     id: actionId, version: current.version, updatedAt: current.updatedAt.toISOString(),
     proposal: current.taskProposal ?? null,
     agreement: current.taskAgreement ?? null,
+    batches: current.taskBatches,
     invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({

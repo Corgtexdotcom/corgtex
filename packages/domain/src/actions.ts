@@ -19,6 +19,7 @@ import { humanMemberIdentityWhere } from "./member-identity";
 import { requireDraftManager, requireCreationInputRoots } from "./draft-permissions";
 import { requireCollaborativeWorkItemEditor } from "./collaborative-permissions";
 import { resolveWorkspaceProposalLink } from "./proposal-links";
+import { taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
 import { createWorkItemEvidenceLinks } from "./work-item-evidence";
@@ -518,6 +519,7 @@ async function readAction(actor: AppActor, params: {
   includeArchived?: boolean;
   includeTaskProposal?: boolean;
   includeTaskAgreement?: boolean;
+  includeTaskBatches?: boolean;
 }) {
   const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
   const action = await prisma.action.findFirst({
@@ -586,12 +588,16 @@ async function readAction(actor: AppActor, params: {
     assigneeChanged: publication.ownerMemberId !== visible.assigneeMemberId,
     vacant: !visible.assigneeMemberId && (visible.status === "OPEN" || visible.status === "IN_PROGRESS"),
   };
+  const taskBatches = params.includeTaskBatches && !visible.isPrivate && !visible.archivedAt
+    && !visible.duplicateOfActionId && visible.status !== "DRAFT"
+    ? await taskBatchLinks(actor, params.workspaceId, visible.id) : [];
   return release.finish({
     ...visible,
     proposalId: proposal?.id ?? null,
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
     ...(params.includeTaskAgreement && { taskAgreement }),
+    ...(params.includeTaskBatches && { taskBatches }),
   });
 }
 

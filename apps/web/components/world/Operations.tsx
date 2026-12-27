@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { OwnWork } from "@/components/OwnWork";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
@@ -483,6 +484,25 @@ function UntrackedShipment(props: BatchProps) {
   </div>;
 }
 
+function BatchFollowUps({ batch, base, data, focusEnabled }: BatchProps) {
+  if (!base || (!batch.followUps?.length && !focusEnabled)) return null;
+  return <div className={s.divider} data-batch-follow-ups>
+    {!!batch.followUps?.length && <>
+      <h3>Recent follow-ups</h3>
+      {batch.followUps.map(action => <a key={action.id}
+        href={action.completed ? base + "/actions/" + encodeURIComponent(action.id) + "#completion"
+          : base + "/world?action=" + encodeURIComponent(action.id)}>
+        <span>{action.completed ? "View outcome" : "Open task"} · {action.title}</span>
+        <ArrowRight size={15} aria-hidden />
+      </a>)}
+    </>}
+    {focusEnabled && <details>
+      <summary>Create follow-up</summary>
+      <OwnWork base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id} />
+    </details>}
+  </div>;
+}
+
 function BatchDetails(props: BatchProps) {
   const { batch, flow } = props;
   const service = flow.finish === "complete";
@@ -496,7 +516,6 @@ function BatchDetails(props: BatchProps) {
     <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
     <Shipment {...props} />
     <ReceiptLinks {...props} />
-    <RecentActivity {...props} />
   </>;
   return <>
     <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
@@ -541,7 +560,6 @@ function BatchDetails(props: BatchProps) {
     {!closed && <div className={s.divider}>
       <Responsibility {...props} stage={stage} />
     </div>}
-    <RecentActivity {...props} open={closed} />
   </>;
 }
 
@@ -650,7 +668,15 @@ export function Operations(props: PanelProps) {
   if (focus.kind === "create" && data.canCreate) return <CreateFlow {...props} />;
   const batch = focus.kind === "batch" || focus.kind === "delivery" ? visibleBatches(data).get(focus.id) : undefined;
   const flow = data.flows.find(f => f.id === (batch?.flowId ?? focus.id));
-  if (flow && batch) return <BatchDetails key={`${batch.id}-${batch.version}`} {...props} flow={flow} batch={batch} />;
+  if (flow && batch) {
+    const details = { ...props, flow, batch };
+    const closed = !inTransit(batch) && (batch.status === "shipped" || batch.status === "rejected");
+    return <>
+      <BatchDetails key={`${batch.id}-${batch.version}`} {...details} />
+      <BatchFollowUps key={batch.id} {...details} />
+      <RecentActivity key={`history-${batch.id}`} {...details} open={closed} />
+    </>;
+  }
   if (flow && focus.kind === "receive" && flow.canReceive) return <Receive key={flow.id} {...props} flow={flow} />;
   if (flow) return <Route key={`${flow.id}-${focus.stage}`} {...props} flow={flow} />;
   return <>
