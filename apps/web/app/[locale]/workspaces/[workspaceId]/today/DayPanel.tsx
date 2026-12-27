@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowRight, CalendarClock, CheckCheck, ChevronRight, ClipboardList, HandHeart, LockKeyhole, MessagesSquare, Plus, Printer, RefreshCw, Vote } from "lucide-react";
 import type { MemberBriefRow } from "@corgtex/domain";
 import type { DayPages, MemberDay } from "@/lib/member-day";
+import { AgentReviewPair } from "@/components/AgentReviewPair";
 import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
 import { printVerifiedHandoff } from "@/lib/verified-print";
 import styles from "./day.module.css";
@@ -294,19 +295,24 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
   const locale = useLocale();
   if (day.view !== "today" || !day.questions) return null;
   const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "medium" });
-  const cards = day.questions.items.map((item, i) => (
-    <a key={item.stepId} data-question={item.stepId} className={styles.load}
-      href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
-      <span className={styles.sub}>{item.name} · <time dateTime={item.askedAt}>{date.format(new Date(item.askedAt))} UTC</time></span>
-      <strong dir="auto">{item.title}</strong>
-      {!item.canReply && <span>{t("paused")}</span>}
-      <span className={styles.category}>{t("open", { number: i + 1 })} <ArrowRight size={16} aria-hidden="true" /></span>
-    </a>
-  ));
-  const revisions = day.questions.revisions.map(item => (
+  const { items, revisions: history } = day.questions;
+  const cards = items.map((item, i) => {
+    const original = history.find(r => r.nextStepId === item.stepId)?.stepId;
+    return <AgentReviewPair key={item.stepId} base={base} stepId={item.stepId} original={original}
+      number={i + 1} className={styles.reviewPair}>
+      <a data-question={item.stepId} className={styles.load}
+        href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
+        <span className={styles.sub}>{item.name} · <time dateTime={item.askedAt}>{date.format(new Date(item.askedAt))} UTC</time></span>
+        <strong dir="auto">{item.title}</strong>
+        {!item.canReply && <span>{t("paused")}</span>}
+        <span className={styles.category}>{t(original ? "openRevised" : "open", { number: i + 1 })} <ArrowRight size={16} aria-hidden="true" /></span>
+      </a>
+    </AgentReviewPair>;
+  });
+  const revisions = history.filter(item => !item.nextStepId).map((item, i) => (
     <a key={item.stepId} data-revision={item.stepId} data-revision-status={item.status} className={styles.load}
       href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
-      <span className={styles.sub}>{item.name} · <time dateTime={item.submittedAt}>{date.format(new Date(item.submittedAt))} UTC</time></span>
+      <span className={styles.sub}>{item.name} · {t("submission", { number: i + 1 })} · <time dateTime={item.submittedAt}>{date.format(new Date(item.submittedAt))} UTC</time></span>
       <strong dir="auto">{item.title}</strong>
       <span className={styles.category}>{t(`revision.${item.status}`)} <ArrowRight size={16} aria-hidden="true" /></span>
     </a>

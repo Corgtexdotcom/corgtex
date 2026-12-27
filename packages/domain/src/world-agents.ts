@@ -2,7 +2,7 @@ import { env, prisma, type AppActor } from "@corgtex/shared";
 import type { AgentIdentity, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { isAgentEnabled } from "./agent-config";
-import { readRevisions, worldAgentReview, type RevisionSummary } from "./agent-revisions";
+import { captureReviewPage, readRevisions, worldAgentReview, type RevisionSummary } from "./agent-revisions";
 import { AGENT_REGISTRY } from "./agent-registry";
 import { submitAgentFeedback, triggerAgentRun } from "./agent-runs";
 import { checkBudget } from "./cost-budget";
@@ -68,8 +68,7 @@ async function currentActivity(release: DigestReadRelease, keys: string[], runId
     });
     if (!candidates.length) break;
     examined.push(...candidates.map(run => run.id));
-    const runs = (await release.captureSourcePage("AgentRun", candidates)).records;
-    const steps = (await release.captureSourcePage("AgentStep", runs.flatMap(run => run.steps))).records;
+    const { runs, steps } = await captureReviewPage(release, candidates);
     const checkpoints = new Map(steps.map(step => [step.agentRunId, step]));
     for (const run of runs) {
       if (!unresolved.has(run.agentKey)) continue;
@@ -200,10 +199,18 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
       question: current?.question ?? null, review: current?.review ?? null,
       askedAt: current?.askedAt, otherReviews: current?.otherReviews, moreReviews: current?.moreReviews,
       working: !!job,
-      revisions: history.length ? history.map(({ stepId, title, submittedAt, status }) => ({ stepId, title, submittedAt, status })) : undefined,
       canAsk: !external && !job && ready && scope.review && agentKey === "proposal-drafting",
       canReply: !external && ready && scope.review && !!current?.stepId,
     };
+    if (history.length) {
+      // Only join questions already visible on this page. An older receipt
+      // still opens independently, without exposing another checkpoint.
+      const visible = new Set(questions(agent).map(item => item.stepId));
+      agent.revisions = history.map(({ stepId, title, submittedAt, status, nextStepId }) => ({
+        stepId, title, submittedAt, status,
+        ...(status === "ready" && nextStepId && visible.has(nextStepId) && { nextStepId }),
+      }));
+    }
     const pinned = history.find(item => item.stepId === select.revisions);
     const detail = pinned && { ...pinned, name };
     return { identity, agent, detail };

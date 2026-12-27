@@ -93,6 +93,42 @@ describe("world agents and the native inbox", () => {
     await expect(open()).rejects.toMatchObject({ status: 404 });
   });
 
+  it("links an author's receipt only to the visible checkpoint produced by its own job", async () => {
+    const { actor, workspaceId, agentId, reply, read, member } = await fixture();
+    const { jobId } = await commandWorldAgent(actor, workspaceId, reply);
+    const { id: inputId } = await prisma.agentFeedbackInput.findFirstOrThrow({ where: { workspaceId, stepId: reply.stepId } });
+    const detail = { prompt: "Change the route", proposalDraft: { title: "Late deliveries", bodyMd: "Check with dispatch." } };
+    const question = "Review the updated route.";
+    const step = await prisma.$transaction(async tx => {
+      const run = await tx.agentRun.create({ data: {
+        workspaceId, agentKey: "proposal-drafting", triggerType: "MANUAL", triggerRef: jobId, goal: detail.prompt,
+        status: "WAITING_APPROVAL", approvalRequired: true, resultJson: { ...detail, approvalCheckpoint: { summary: question, detail } },
+      } });
+      const checkpoint = await tx.agentStep.create({ data: {
+        agentRunId: run.id, name: "approval-checkpoint", status: "PENDING", inputJson: detail, outputJson: { question },
+      } });
+      for (const [kind, row] of [["AgentRun", run], ["AgentStep", checkpoint]] as const) {
+        await recordArtifactInputLineage({ tx, actor, workspaceId, artifact: { kind, id: row.id }, content: row,
+          origin: "DERIVED", inputs: [{ kind: "AgentFeedbackInput", id: inputId }] });
+      }
+      return checkpoint;
+    });
+    const view = async () => (await read()).find(a => a.id === agentId)!;
+    expect((await view()).revisions?.[0].nextStepId).toBeUndefined();
+    await prisma.workflowJob.update({ where: { id: jobId }, data: { status: "COMPLETED", completedAt: new Date() } });
+    const ready = await view();
+    expect(ready.stepId).toBe(step.id);
+    expect(ready.revisions).toMatchObject([{ stepId: reply.stepId, status: "ready", nextStepId: step.id }]);
+    expect(JSON.stringify(ready.revisions)).not.toContain(reply.text);
+    const peer = (await read(await member("ADMIN"))).find(a => a.id === agentId)!;
+    expect(peer.revisions).toBeUndefined();
+    expect(peer.stepId).not.toBe(step.id);
+    await commandWorldAgent(actor, workspaceId, { ...reply, runId: step.agentRunId, stepId: step.id });
+    const previous = (await view()).revisions?.find(r => r.stepId === reply.stepId);
+    expect(previous?.status).toBe("closed");
+    expect(previous?.nextStepId).toBeUndefined();
+  });
+
   it("keeps simultaneous reviews separate and admits a reply to an older live checkpoint", async () => {
     const { actor, workspaceId, agentId, reply, read } = await fixture();
     if (actor.kind !== "user") throw new Error("Expected a human reviewer");

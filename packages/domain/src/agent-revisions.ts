@@ -3,6 +3,7 @@ import type { AgentRun, AgentStep, Prisma, WorkflowJobStatus } from "@prisma/cli
 import { z } from "zod";
 import type { DigestReadRelease } from "./digest-lineage";
 import { invariant } from "./errors";
+import { captureArtifactInputProof, readableArtifactIds } from "./source-lineage";
 
 const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000]+$/);
 const draft = z.object({ title: text(1000), bodyMd: text(100_000) });
@@ -43,10 +44,10 @@ function reviewContent(run: Pick<AgentRun, "agentKey" | "resultJson">, step: Pic
 }
 
 export type RevisionSummary = {
-  stepId: string; title: string; submittedAt: string;
+  stepId: string; title: string; submittedAt: string; nextStepId?: string;
   status: "queued" | "working" | "retrying" | "failed" | "cancelled" | "ready" | "closed" | "unavailable";
 };
-type Revision = RevisionSummary & { agentKey: string; feedback: string; nextStepId?: string };
+type Revision = RevisionSummary & { agentKey: string; feedback: string };
 type Match = {
   inputId: string; agentKey: string; jobId: string | null; status: WorkflowJobStatus | null;
   attempts: number | null; childId: string | null; childStatus: string | null; childApproval: boolean | null;
@@ -90,6 +91,25 @@ function progress(job: Match): RevisionSummary["status"] {
   }
 }
 
+// Runs and their checkpoints share source history. Admit each independently,
+// then verify their original snapshots together in this request's read.
+export async function captureReviewPage(release: DigestReadRelease, rows: (AgentRun & { steps: AgentStep[] })[]) {
+  invariant(rows.length <= 100 && rows.every(row => row.steps.length <= 1), 400, "INVALID_INPUT", "Expected one review page.");
+  const { actor, workspaceId } = release;
+  return release.observeRead(async () => {
+    const runIds = await readableArtifactIds(actor, workspaceId, "AgentRun", rows);
+    const runs = rows.filter(row => runIds.has(row.id));
+    const candidates = runs.flatMap(run => run.steps);
+    const stepIds = await readableArtifactIds(actor, workspaceId, "AgentStep", candidates);
+    const steps = candidates.filter(step => stepIds.has(step.id));
+    if (runs.length) release.add(await captureArtifactInputProof(actor, workspaceId, [
+      ...runs.map(snapshot => ({ kind: "AgentRun" as const, id: snapshot.id, snapshot })),
+      ...steps.map(snapshot => ({ kind: "AgentStep" as const, id: snapshot.id, snapshot })),
+    ]));
+    return { runs, steps };
+  });
+}
+
 export async function readRevisions(release: DigestReadRelease, keys: string[], userId: string, stepId?: string) {
   const { workspaceId } = release;
   const jobs = await matches(prisma, workspaceId, userId, stepId);
@@ -104,8 +124,7 @@ export async function readRevisions(release: DigestReadRelease, keys: string[], 
     ] } },
     include: { steps: { where: { name: "approval-checkpoint" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1 } },
   });
-  const runs = (await release.captureSourcePage("AgentRun", rows)).records;
-  const steps = (await release.captureSourcePage("AgentStep", runs.flatMap(r => r.steps))).records;
+  const { runs, steps } = await captureReviewPage(release, rows);
   const reviews = new Map(steps.map(step => {
     const run = runs.find(r => r.id === step.agentRunId)!;
     return [run.id, { run, step, review: reviewContent(run, step) }];
