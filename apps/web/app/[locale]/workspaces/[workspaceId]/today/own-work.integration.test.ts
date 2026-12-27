@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, returnActionToDraft, submitPractice } from "@corgtex/domain";
+import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -164,7 +164,8 @@ it("links the publisher to the precise agent review without sharing it or answer
   const [{ workspaceId, admin, partner }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
   await prisma.workspace.update({ where: { id: workspaceId }, data: { plan: "PAYG_AI" } });
   const circle = await prisma.circle.findFirstOrThrow({ where: { workspaceId } });
-  const { stepId, agentId, question } = await seedWorldAgents(admin.actor, workspaceId, [circle.id]);
+  vi.stubEnv("AGENT_KILL_SWITCH", "false");
+  const { runId, stepId, agentId, question } = await seedWorldAgents(admin.actor, workspaceId, [circle.id]);
   const request = {
     workspaceId, memberId: admin.memberId, reviewStepId: stepId, requestId: randomUUID(),
     title: "Check the roster", bodyMd: "Record who will cover the next shift", dueAt: "",
@@ -192,6 +193,14 @@ it("links the publisher to the precise agent review without sharing it or answer
     stepId, question, followUps: [{ id: saved.actionId, title: request.title, completed: false }],
   });
   expect(await prisma.agentStep.findUnique({ where: { id: stepId } })).toMatchObject({ humanFeedback: null, status: "PENDING" });
+
+  // Another device answered before a lost publication acknowledgement was retried.
+  await submitAgentFeedback(admin.actor, { workspaceId, agentRunId: runId, stepId, feedback: "Mention the new opening hours" });
+  expect(await publishOwnWork(request)).toEqual(saved);
+  expect(await publishOwnWork({ ...request, title: "New work" })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
+  expect((await getAction(admin.actor, detail)).taskReviews).toEqual([{ ...linked, answered: true }]);
+
   await prisma.agentIdentity.update({ where: { id: agentId }, data: { isActive: false } });
   expect((await source()).item).toBeNull();
   expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
