@@ -1,6 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
-import { AgentReviewPair } from "../AgentReviewPair";
+import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
@@ -503,16 +503,16 @@ function AgentEditor({ agent, review, text, busy, send, edit, submitted }: {
   </>;
 }
 
-function RevisionLinks({ agent, base }: { agent: Colleague; base: string }) {
+function RevisionLinks({ agent, base, newTab }: { agent: Colleague; base: string; newTab: boolean }) {
   const t = useTranslations("agentReview");
   const history = agent.revisions?.filter(item => !item.nextStepId);
   if (!history?.length) return null;
   return <div className={s.reviews} data-agent-revisions role="group" aria-label={t("history")}>
     <h3>{t("history")}</h3>
     {history.map((item, i) => (
-      <a key={item.stepId} className={s.item} data-revision={item.stepId} data-revision-status={item.status}
+      <a key={item.stepId} className={s.item} data-revision={item.stepId} data-revision-status={item.status} {...(newTab && separateTab)}
         href={base + "/today?focus=1&question=" + encodeURIComponent(item.stepId)}>
-        <span className={s.grow}><bdi>{item.title}</bdi>
+        <span className={s.grow}><bdi>{item.title}</bdi>{newTab && ` (${t("newTab")})`}
           <small>{t("submission", { number: i + 1 })} · {t(`revision.${item.status}`)} · <time dateTime={item.submittedAt}>{reviewTime.format(new Date(item.submittedAt))} UTC</time></small>
         </span>
         <ArrowRight size={16} aria-hidden />
@@ -526,6 +526,8 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
   const paired = focusEnabled && base ? agent.revisions?.filter(item => item.nextStepId) : undefined;
   const [selection, select] = useState<string | null>(agent.stepId);
   const [notes, setNotes] = useState(() => new Map<string, string>());
+  // Looking up earlier guidance must not unmount another draft's local reply.
+  const newTab = notes.size > 0;
   const { reviews, canCompose, asking, expired, displaced, chosen, editor, inspect } = agentPanel(agent, selection, notes);
   if (expired.length) {
     const next = new Map(notes);
@@ -550,7 +552,7 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
       {reviews.map((item, index) => {
         const original = paired?.find(r => r.nextStepId === item.stepId)?.stepId;
         return <AgentReviewPair key={item.stepId} base={base} stepId={item.stepId} original={original}
-          number={index + 1} className={s.reviewPair}>
+          number={index + 1} className={s.reviewPair} newTab={newTab}>
           <button className={s.item} disabled={busy} aria-pressed={item === chosen} onClick={() => select(item.stepId)}>
             <span className={s.grow}>{item.review.split("\n", 1)[0].slice(0, 110)}
               <small>{t(original ? "revised" : "draft", { number: index + 1 })} · <time dateTime={item.askedAt}>{reviewTime.format(new Date(item.askedAt))} UTC</time></small>
@@ -571,9 +573,11 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
     {agent.working && (asking || reviews.length > 0) && <small role="status">Another draft is being prepared.</small>}
     {!asking && !agent.canReply && <small>{agent.external ? "Activity is managed by the connected service." :
       agent.status === "RUNNING" || agent.status === "PENDING" ? "The worker is preparing the next step." : "This agent has no request for you right now."}</small>}
-    {focusEnabled && chosen && <RecordLink base={base} path={"/today?focus=1&question=" + encodeURIComponent(chosen.stepId)}
-      name="Review in Focus" />}
-    {focusEnabled && base && !!agent.revisions?.length && <RevisionLinks agent={agent} base={base} />}
+    {focusEnabled && base && chosen && <a href={base + "/today?focus=1&question=" + encodeURIComponent(chosen.stepId)}
+      {...(newTab && separateTab)}>
+      {t("inFocus")}{newTab && ` (${t("newTab")})`}<ArrowUpRight size={14} aria-hidden />
+    </a>}
+    {focusEnabled && base && !!agent.revisions?.length && <RevisionLinks agent={agent} base={base} newTab={newTab} />}
     {data.canManageAgents && <RecordLink base={base} path={inspect ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(inspect)
       : "/agents?tab=registry"} name={inspect ? "Inspect run" : "Agent settings"} />}
   </>;

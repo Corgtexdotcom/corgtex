@@ -70,6 +70,8 @@
     "open": "Revisar pregunta {number}",
     "openRevised": "Revisar el borrador actualizado {number}",
     "feedbackFor": "Tus indicaciones para el borrador {number}",
+    "inFocus": "Revisar en Focus",
+    "newTab": "pestaña nueva",
     "draft": "Borrador {number}",
     "revised": "Borrador actualizado {number}",
     "submission": "Respuesta {number}",

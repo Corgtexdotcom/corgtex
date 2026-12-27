@@ -70,6 +70,8 @@
     "open": "Review question {number}",
     "openRevised": "Review revised draft {number}",
     "feedbackFor": "Your feedback for draft {number}",
+    "inFocus": "Review in Focus",
+    "newTab": "new tab",
     "draft": "Draft {number}",
     "revised": "Revised draft {number}",
     "submission": "Reply {number}",
