@@ -89,27 +89,25 @@ export function changedHandoffs(previous: Handoff[], current: Handoff[], sameLat
   return changed;
 }
 
-export function incomingHandoffs(data: Data, { people, handoffTask, circleNames }: WorldIndex): Entry[] {
+export function incomingHandoffs(data: Data, { people, handoffTask, circleNames }: WorldIndex, locale: string,
+  t: (key: "handoff" | "offered" | "offerNumber", values?: Record<string, string | number>) => string): Entry[] {
   const offers = data.inbox.items.filter(m => m.status === "pending" && m.recipientId === data.viewer.id);
-  const label = (m: Message) => JSON.stringify([people.get(m.senderId), m.actionTitle ?? "Handoff"]);
+  const label = (m: Message) => JSON.stringify([people.get(m.senderId), m.actionTitle]);
   const counts = new Map<string, number>();
   for (const item of offers) {
     const key = label(item);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return offers.map((m, i) => {
-    let detail = people.get(m.senderId) + " offered a handoff";
+    let detail = t("offered", { name: people.get(m.senderId) ?? "" });
     if ((counts.get(label(m)) ?? 0) > 1) {
       const note = m.body.trim();
       const preview = note.length > 80 ? note.slice(0, 80) + "…" : note;
-      const sent = new Date(m.createdAt).toLocaleString("en", {
-        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC",
-      });
-      detail = [people.get(m.senderId), "Offer " + (i + 1), sent + " UTC", preview].filter(Boolean).join(" · ");
+      detail = [people.get(m.senderId), t("offerNumber", { number: i + 1 }), messageTime(m.createdAt, locale), preview].filter(Boolean).join(" · ");
     }
     const circleId = handoffTask(m)?.circleId;
     const circle = circleId && circleNames.get(circleId);
-    return { kind: "handoff", id: m.id, name: m.actionTitle ?? "Handoff", due: m.actionDue,
+    return { kind: "handoff", id: m.id, name: m.actionTitle ?? t("handoff"), due: m.actionDue,
       detail: circle ? circle + " · " + detail : detail };
   });
 }
@@ -216,13 +214,37 @@ export function count(n: number, unit: string) {
 }
 
 // Use the same calendar day as Today and Focus on both sides of a handoff.
-const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
-export function taskDate(value: string) {
-  return dateFormat.format(new Date(value));
+const dates = (locale: string) => ({
+  day: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }),
+  sent: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" }),
+});
+const english = dates("en");
+const spanish = dates("es");
+
+export function taskDate(value: string, locale: string) {
+  return (locale === "es" ? spanish : english).day.format(new Date(value));
 }
 
-export function handoffLabel(task: Entry) {
-  return [task.due && "Due " + taskDate(task.due), task.detail, task.name].filter(Boolean).join(" · ");
+export function messageTime(value: string, locale: string) {
+  return (locale === "es" ? spanish : english).sent.format(new Date(value)) + " UTC";
+}
+
+// Number only indistinguishable choices. The task id, never the number, binds
+// the selected revision and private note when the directory changes.
+export function handoffChoices(tasks: Entry[], locale: string, due: string,
+  distinguish: (values: { number: number; total: number; label: string }) => string) {
+  const groups = new Map<string, string[]>();
+  for (const task of tasks) {
+    const label = [task.due && due + " " + taskDate(task.due, locale), task.detail, task.name].filter(Boolean).join(" · ");
+    const group = groups.get(label);
+    if (group) group.push(task.id);
+    else groups.set(label, [task.id]);
+  }
+  const labels = new Map<string, string>();
+  for (const [label, ids] of groups) {
+    ids.forEach((id, i) => labels.set(id, ids.length === 1 ? label : distinguish({ number: i + 1, total: ids.length, label })));
+  }
+  return labels;
 }
 
 export function dueFirst(a: Entry, b: Entry) {
@@ -365,7 +387,7 @@ export type WorldIndex = ReturnType<typeof makeIndex>;
 
 // Build this only while choosing a recipient. Keep the roster's privacy-safe
 // labels and match each role with its own circle, never another assignment.
-export function handoffDirectory(index: WorldIndex, viewerId: string) {
+export function handoffDirectory(index: WorldIndex, viewerId: string, member = "Member") {
   const rows = [...index.people].filter(([id]) => id !== viewerId).map(([id, name]) => {
     const labels = (index.roles.get(id) ?? []).map(index.roleLabel);
     return { id, name, key: normalize(name), roles: labels.map(label => ({ label, key: normalize(label) })) };
@@ -377,7 +399,7 @@ export function handoffDirectory(index: WorldIndex, viewerId: string) {
       const remaining = terms.filter(term => !row.key.includes(term));
       const roles = remaining.length ? row.roles.filter(role => remaining.every(term => role.key.includes(term))) : row.roles;
       if (remaining.length && !roles.length) continue;
-      const detail = roles.slice(0, 2).map(role => role.label).join("\n") || "Member";
+      const detail = roles.slice(0, 2).map(role => role.label).join("\n") || member;
       results.push({ id: row.id, name: row.name, kind: "person",
         detail: roles.length > 2 ? detail + " +" + (roles.length - 2) : detail });
     }

@@ -1,0 +1,73 @@
+import type { WorldTask } from "@corgtex/domain";
+import { useTranslations } from "next-intl";
+import { useEffect, useState } from "react";
+import type { Data } from "./model";
+import { watchVisiblePage } from "./revalidate";
+import s from "./world.module.css";
+
+type Task = Data["actions"][number];
+type Context = {
+  api: string;
+  data: Data;
+  taskRefresh: number;
+  invalidateTask: (reason: "access" | "task") => void;
+};
+
+// A handoff uses the same live, permission-checked revision as the task panel.
+// Keep notes out of the directory and off the offer itself.
+export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, invalidateTask }: Context) {
+  const [result, setResult] = useState<{ refresh: number; revision: string; id: string; detail: WorldTask | null; stale?: boolean }>();
+  const id = task?.id;
+  const revision = task?.updatedAt;
+  const version = task?.version;
+  const memberId = data.viewer.id;
+  const workspaceId = data.workspace.id;
+  const access = data.accessRevision;
+  useEffect(() => {
+    if (!id || !revision) return;
+    const url = api + "?task=" + encodeURIComponent(id);
+    const stale = () => {
+      setResult({ id, refresh: taskRefresh, revision, detail: null, stale: true });
+      invalidateTask("task");
+    };
+    const read = async (signal: AbortSignal) => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal });
+        if (signal.aborted) return;
+        if (response.status === 401) return invalidateTask("access");
+        if ([403, 404, 409].includes(response.status)) return stale();
+        if (!response.ok) throw Error();
+        const record: WorldTask = await response.json();
+        if (signal.aborted) return;
+        if (record.memberId !== memberId || record.workspaceId !== workspaceId || record.accessRevision !== access) {
+          return invalidateTask("access");
+        }
+        if (record.id !== id || record.version !== version || record.updatedAt !== revision) return stale();
+        setResult({ id, refresh: taskRefresh, revision, detail: record });
+      } catch {
+        if (!signal.aborted) setResult({ id, refresh: taskRefresh, revision, detail: null });
+      }
+    };
+    return watchVisiblePage(read, 12000, true);
+  }, [api, memberId, workspaceId, access, id, revision, version, taskRefresh, invalidateTask]);
+  const latest = result?.id === id && result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
+  const detail = latest?.detail;
+  const current = detail?.memberId === memberId && detail.workspaceId === workspaceId && detail.accessRevision === access
+    && detail.id === id && detail.version === version ? detail : undefined;
+  return { current, stale: latest?.stale, failed: detail === null };
+}
+
+export function TaskPreview({ task, context }: { task: Task; context: Context }) {
+  const t = useTranslations("worldWork");
+  const { current, stale, failed } = useTaskDetail(task, context);
+  const notes = current?.body?.trim();
+  if (notes && notes.length > 240) return <details className={s.preview} data-task-preview={task.id}>
+    <summary>{t("taskNotes")} · {notes.slice(0, 180)}…</summary>
+    <span className={s.copy}>{notes}</span>
+  </details>;
+  return <div className={s.preview} role="status" data-task-preview={task.id}>
+    <small>{t("taskNotes")}</small>
+    {current ? <span className={s.copy}>{notes || t("noNotes")}</span>
+      : <small>{t(stale ? "staleTask" : failed ? "failedTask" : "loadingTask")}</small>}
+  </div>;
+}
