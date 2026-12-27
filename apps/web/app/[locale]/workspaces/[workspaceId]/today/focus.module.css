@@ -200,4 +200,6 @@
 .lot > span, .decision { display: grid; min-width: 0; gap: 6px; }
 .lot strong { color: var(--accent); font-size: 1rem; }
 .decision { margin-top: 20px; }
+.decision[data-service-result] { border-inline-start-color: var(--accent); background: var(--accent-soft); }
+.decision[data-service-result] small { font-size: var(--text-sm); }
 .decision > div { margin-top: 6px; font-size: var(--text-sm); }

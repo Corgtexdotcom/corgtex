@@ -370,19 +370,22 @@ async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
   return updates;
 }
 
-// A correction and the first handoff after it may both predate recent activity.
-// Keep a missing handoff note empty, even if later stages left their own notes.
-async function restoreServiceCorrections(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
-  const ids = [...visible.values()].filter(b => b.serviceResult && b.reworks > 0).map(b => b.id);
+// The response to a correction and the file handed to the last desk can differ.
+// Both can predate recent activity. Look them up only for admitted results.
+async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
+  const ids = [...visible.values()].filter(b => b.serviceResult && (b.stage > 0 || b.reworks > 0)).map(b => b.id);
   if (!ids.length) return;
   const rows = await tx.$queryRaw<{
-    id: string; command: Prisma.JsonValue; version: number; reply: Prisma.JsonValue; next: number | null;
+    id: string; command: Prisma.JsonValue; version: number | null; reply: Prisma.JsonValue; next: number | null;
+    incoming: Prisma.JsonValue; incomingVersion: number | null;
   }[]>`
-    SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next
+    SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next,
+      desk.command AS incoming, desk.version AS "incomingVersion"
     FROM "WorldBatch" b
-    JOIN LATERAL (
+    LEFT JOIN LATERAL (
       SELECT e.command, e.version FROM "WorldFlowEvent" e
-      WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+      WHERE b.state->>'reworks' <> '0'
+        AND e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
         AND e.version < b.version AND e.command->>'decision' = 'rework'
       ORDER BY e.version DESC LIMIT 1
     ) change ON true
@@ -392,13 +395,27 @@ async function restoreServiceCorrections(tx: Tx, workspaceId: string, visible: M
         AND e.version > change.version AND e.version < b.version AND e.command->>'kind' = 'advance'
       ORDER BY e.version LIMIT 1
     ) sent ON true
+    LEFT JOIN LATERAL (
+      SELECT e.command, e.version FROM "WorldFlowEvent" e
+      WHERE b.state->>'stage' <> '0'
+        AND e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+        AND e.version <= b.version AND e.command->>'kind' = 'advance'
+      -- The last advance completed the work or proposed the loss accepted at completion.
+      -- The preceding advance opened this desk, even if it carried no note.
+      ORDER BY e.version DESC LIMIT 1 OFFSET 1
+    ) desk ON true
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed`;
-  for (const { id, command, version, reply, next } of rows) {
+  for (const { id, command, version, reply, next, incoming, incomingVersion } of rows) {
     const result = visible.get(id)?.serviceResult;
-    const change = serviceUpdate(command, id, version);
-    const note = next === null ? undefined : serviceUpdate(reply, id, next);
-    if (result && change?.kind === "returned") {
+    if (!result) continue;
+    const change = version === null ? undefined : serviceUpdate(command, id, version);
+    if (change?.kind === "returned") {
+      const note = next === null ? undefined : serviceUpdate(reply, id, next);
       result.correction = { requested: change.note, handoff: note?.kind === "handoff" ? note.note : undefined };
+    }
+    if (incomingVersion !== null && (!result.correction || incomingVersion !== next)) {
+      const handoff = serviceUpdate(incoming, id, incomingVersion);
+      result.finalHandoff = handoff?.kind === "handoff" ? handoff.note : null;
     }
   }
 }
@@ -530,7 +547,7 @@ export async function readWorldOperations(
         ...(dispatch && data.delivery?.direction !== "outbound" && last?.version === version && { untrackedDispatchAt: last.at }),
         ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
     }
-    await restoreServiceCorrections(tx, workspaceId, visible);
+    await restoreServiceResults(tx, workspaceId, visible);
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selected = batchId && visible.get(batchId);
     const selectedBatch = selected ? { ...selected } : null;
