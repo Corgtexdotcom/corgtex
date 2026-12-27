@@ -29,7 +29,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   ]);
   // The assignment or access to the parent could change during the child reads.
   const current = await getAction(actor, {
-    workspaceId, actionId, includeTaskProposal: member.canReadProposals, includeTaskAgreement: true, includeTaskBatches: true,
+    workspaceId, actionId, includeTaskProposal: member.canReadProposals, includeTaskAgreement: true, includeTaskSources: true,
   });
   const latest = await requireFocusMember(actor, workspaceId);
   if (current.version !== task.version || current.updatedAt.getTime() !== task.updatedAt.getTime()
@@ -53,6 +53,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     proposal: latest.canReadProposals ? current.taskProposal ?? null : null,
     agreement: current.taskAgreement ?? null,
     batches: current.taskBatches,
+    practices: current.taskPractices,
     invitations: latest.canWrite ? invitations : null,
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite, draftScope,
     canSuggest: latest.canWrite && suggest,

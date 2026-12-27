@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { getAction, readWorldMap, readWorldTask, returnActionToDraft } from "@corgtex/domain";
+import { getAction, listPractices, readWorldMap, readWorldTask, returnActionToDraft, submitPractice } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -10,6 +10,58 @@ vi.mock("@/lib/auth", () => ({ requirePageActor: auth }));
 afterEach(() => {
   vi.unstubAllEnvs();
   auth.mockReset();
+});
+
+it("lets the decision lead publish once for an active mandate and follows the right source after a seat changes", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_PRACTICES", "1");
+  vi.stubEnv("CORGTEX_WORLD", "0");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const [team, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+  const { workspaceId, owner, admin, partner } = team;
+  const caseId = randomUUID();
+  const submit = (person: typeof owner, expectedVersion: number, step: Parameters<typeof submitPractice>[2]["step"]) =>
+    submitPractice(person.actor, workspaceId, { caseId, requestId: randomUUID(), expectedVersion, step });
+  await submit(admin, 0, { kind: "OPEN", method: "CONSENT", title: "Pickup", source: "Roster", terms: "Gate B",
+    fallback: "Gate A", leadId: owner.memberId, eligibleIds: [partner.memberId],
+    endsAt: new Date(Date.now() + 3600000).toISOString() });
+  const request = {
+    workspaceId, memberId: owner.memberId, requestId: randomUUID(), practice: { caseId, version: 3 },
+    title: "Collect crates", bodyMd: "Record the count", dueAt: "",
+  };
+  auth.mockResolvedValue(owner.actor);
+  expect(await publishOwnWork({ ...request, practice: { caseId, version: 1 } })).toEqual({ status: "conflict" });
+  await submit(partner, 1, { kind: "RESPOND", choice: "YES", evidence: "Available" });
+  await submit(owner, 2, { kind: "DECIDE", evidence: "All agreed" });
+  auth.mockResolvedValue(partner.actor);
+  expect(await publishOwnWork({ ...request, memberId: partner.memberId })).toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(other.owner.actor);
+  expect(await publishOwnWork({ ...request, workspaceId: other.workspaceId, memberId: other.owner.memberId }))
+    .toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(owner.actor);
+  expect(await publishOwnWork({ ...request, batchId: randomUUID() })).toEqual({ status: "invalid" });
+  const saved = await publishOwnWork(request);
+  expect(saved.status).toBe("saved");
+  if (saved.status !== "saved") throw new Error("Missing action");
+  expect(await publishOwnWork(request)).toEqual(saved);
+  expect(await publishOwnWork({ ...request, practice: undefined })).toEqual({ status: "conflict" });
+  const actionId = saved.actionId;
+  const action = () => getAction(owner.actor, { workspaceId, actionId, includeTaskSources: true });
+  const decision = async () => (await listPractices(owner.actor, workspaceId, { caseId })).items[0];
+  expect((await action()).taskPractices).toEqual([{ caseId, title: "Pickup", revision: 1 }]);
+  const tasks = [{ id: actionId, title: request.title, completed: false }];
+  expect((await decision()).work).toEqual({ canCreate: true, tasks });
+  expect((await listPractices(owner.actor, workspaceId)).items[0].work).toBeUndefined();
+  await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
+  expect(await decision()).toMatchObject({ state: { phase: "REVIEW" }, work: { canCreate: false, tasks } });
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "conflict" });
+  expect(await prisma.action.count({ where: { workspaceId, title: request.title } })).toBe(1);
+  vi.stubEnv("CORGTEX_PRACTICES", "0");
+  expect((await action()).taskPractices).toEqual([]);
+  vi.stubEnv("CORGTEX_PRACTICES", "1");
+  await returnActionToDraft(admin.actor, { workspaceId, actionId });
+  expect((await decision()).work).toBeUndefined();
+  expect((await action()).taskPractices).toEqual([]);
 });
 
 it("binds a shared follow-up to one visible lot through retry, paging and withdrawal", async () => {
@@ -52,7 +104,7 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   } });
   expect((await open(second.id)).selectedBatch?.followUps).toBeUndefined();
   vi.stubEnv("CORGTEX_WORLD", "0");
-  const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskBatches: true });
+  const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskSources: true });
   expect((await detail()).taskBatches).toEqual([]);
   expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
   vi.stubEnv("CORGTEX_WORLD", "1");

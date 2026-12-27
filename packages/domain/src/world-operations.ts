@@ -6,6 +6,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
+import { batchPrefix, recentFollowUps } from "./task-origins";
 import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
@@ -72,9 +73,6 @@ function parseRecord<T>(result: { success: true; data: T } | { success: false })
   return result.data;
 }
 
-// Keep the link with the Action's creation receipt, never in shared notes.
-const batchPrefix = "world-batch:";
-
 async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, ids: string[]) {
   const viewer = await requireWorldAccess(tx, actor, workspaceId);
   if (viewer.access.actions === "none") return [];
@@ -101,16 +99,8 @@ export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: s
   return batchPrefix + batchId;
 }
 
-// Called only for an admitted shared Action. Merged Actions may have more
-// than one origin. Recheck the entire route for the current reader.
-export async function taskBatchLinks(actor: AppActor, workspaceId: string, actionId: string) {
-  if (!worldEnabledForWorkspace(workspaceId)) return [];
-  const sources = await prisma.actionCreationSource.findMany({
-    where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { startsWith: batchPrefix } },
-    select: { sourceGroupId: true },
-  });
-  const ids = sources.map(row => row.sourceGroupId!.slice(batchPrefix.length));
-  if (!ids.length) return [];
+export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[]) {
+  if (!ids.length || !worldEnabledForWorkspace(workspaceId)) return [];
   try {
     return await prisma.$transaction(tx => visibleBatchLinks(tx, actor, workspaceId, ids),
       { isolationLevel: "RepeatableRead" });
@@ -118,20 +108,6 @@ export async function taskBatchLinks(actor: AppActor, workspaceId: string, actio
     if (error instanceof AppError && [403, 404].includes(error.status)) return [];
     throw error;
   }
-}
-
-async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
-  const actions = await tx.action.findMany({
-    where: {
-      workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null, status: { not: "DRAFT" },
-      creationSources: { some: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId: batchPrefix + batchId } },
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 6,
-  });
-  if (!actions.length) return [];
-  const visible = await readableArtifactIds(actor, workspaceId, "Action", actions, tx);
-  return actions.flatMap(({ id, title, status }) => visible.has(id)
-    ? [{ id, title, completed: status === "COMPLETED" }] : []);
 }
 
 // A pallet or batch can be off the current page. The route balance and station
@@ -559,7 +535,7 @@ export async function readWorldOperations(
     const selected = batchId && visible.get(batchId);
     const selectedBatch = selected ? { ...selected } : null;
     if (selectedBatch && viewer.access.actions !== "none") {
-      const followUps = await recentFollowUps(tx, actor, workspaceId, selectedBatch.id);
+      const followUps = await recentFollowUps(tx, actor, workspaceId, batchPrefix + selectedBatch.id);
       if (followUps.length) selectedBatch.followUps = followUps;
     }
     // A newer version could be someone else's shipment. Check the writer's

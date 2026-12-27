@@ -38,7 +38,10 @@ export type PracticeState = PracticeSetup & {
   reason?: string;
 };
 export type PracticeEvent = { version: number; actorId: string; at: string; step: PracticeStep | { kind: "EXPIRE" } };
-export type PracticeRecord = { caseId: string; version: number; state: PracticeState; events: PracticeEvent[]; activeIds: string[] };
+export type PracticeRecord = {
+  caseId: string; version: number; state: PracticeState; events: PracticeEvent[]; activeIds: string[];
+  work?: { canCreate: boolean; tasks: { id: string; title: string; completed: boolean }[] };
+};
 export type PracticeBoard = {
   memberId: string;
   isAdmin: boolean;

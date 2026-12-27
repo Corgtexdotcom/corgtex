@@ -14,7 +14,7 @@ export * from "./member-brief";
 export { indexRoster, taggedMemberName } from "./member-roster";
 export * from "./practice-types";
 export { searchPractices, type PracticeSearchItem, type PracticeSearchResult } from "./practice-search";
-export { submitPractice, listPractices, finalizeExpiredPractices } from "./practices";
+export { submitPractice, listPractices, finalizeExpiredPractices, requirePracticeSource } from "./practices";
 export * from "./action-duplicates";
 export * from "./agent-auth";
 export * from "./ai-workspaces";

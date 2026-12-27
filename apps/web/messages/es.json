@@ -254,6 +254,11 @@
     "leaveWarning": "¿Abrir {name}? Se perderán los cambios o borradores sin guardar en este espacio de trabajo. Cancela para guardarlos primero."
   },
   "practices": {
+    "decisionWork": "Trabajo de esta decisión",
+    "createFollowUp": "Crear tarea de seguimiento",
+    "followUpTask": "Abrir tarea",
+    "followUpResult": "Ver resultado",
+    "recentTasks": "Hasta seis tareas recientes a las que tienes acceso.",
     "starter": {
       "SHIFT": {
         "title": "Turno del taller del sábado",
@@ -578,6 +583,9 @@
   },
   "actions": {
     "viewAgreedTerms": "Ver condiciones acordadas",
+    "decisionRevision": "Revisión {number}",
+    "checkDecision": "Consultar las condiciones vigentes y la alternativa",
+    "checkDecisionTab": "Consultar las condiciones vigentes y la alternativa (pestaña nueva)",
     "openInWorld": "Abrir en Mundo",
     "openInWorldTab": "Abrir en Mundo (pestaña nueva)",
     "commitments": "Compromisos",

@@ -254,6 +254,11 @@
     "leaveWarning": "Open {name}? Any unsaved changes or drafts in this workspace will be lost. Cancel to save them first."
   },
   "practices": {
+    "decisionWork": "Work on this decision",
+    "createFollowUp": "Create follow-up",
+    "followUpTask": "Open task",
+    "followUpResult": "View outcome",
+    "recentTasks": "Up to six recent tasks you can open.",
     "starter": {
       "SHIFT": {
         "title": "Saturday repair desk",
@@ -578,6 +583,9 @@
   },
   "actions": {
     "viewAgreedTerms": "View agreed terms",
+    "decisionRevision": "Revision {number}",
+    "checkDecision": "Check current terms and fallback",
+    "checkDecisionTab": "Check current terms and fallback (new tab)",
     "openInWorld": "Open in Company World",
     "openInWorldTab": "Open in Company World (new tab)",
     "commitments": "Commitments",

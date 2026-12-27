@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { CalendarClock, CheckCheck, Download, MessagesSquare, Printer, Vote } from "lucide-react";
+import { OwnWork } from "@/components/OwnWork";
 import { WorkspaceEmptyState } from "@/lib/components/ControlPrimitives";
 import type { PracticeBoard, PracticeMethod, PracticeRecord, PracticeRule, PracticeState } from "@corgtex/domain";
 import { practiceActions, practiceOutcome, previewRule } from "@corgtex/domain/practice-preview";
@@ -208,6 +209,34 @@ function ConflictNotice({ children }: { children: ReactNode }) {
   return <p className={styles.notice} data-conflict role="status" tabIndex={-1} ref={notice}>{children}</p>;
 }
 
+function DecisionWork({ record, workspaceId, memberId }: {
+  record: PracticeRecord; workspaceId: string; memberId: string;
+}) {
+  const t = useTranslations("practices");
+  const base = `/${useLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
+  const { work, caseId, version } = record;
+  if (!work) return null;
+  return (
+    <div className={styles.controls} data-practice-work>
+      <h3>{t("decisionWork")}</h3>
+      {work.tasks.length > 0 && <>
+        <p className={styles.meta}>{t("recentTasks")}</p>
+        {work.tasks.map(task => (
+          <a key={task.id} className={styles.task}
+            href={base + "/actions/" + encodeURIComponent(task.id) + (task.completed ? "#completion" : "")}>
+            <strong dir="auto">{task.title}</strong>
+            <span>{t(task.completed ? "followUpResult" : "followUpTask")}</span>
+          </a>
+        ))}
+      </>}
+      {work.canCreate && <details>
+        <summary>{t("createFollowUp")}</summary>
+        <OwnWork base={base} workspaceId={workspaceId} memberId={memberId} practice={{ caseId, version }} />
+      </details>}
+    </div>
+  );
+}
+
 function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDenied, onConflict, updated, ...lookup }: Panel & Lookup & {
   onDenied: () => void; onConflict: () => void; updated: boolean;
   record: PracticeRecord; busy: Tool | null; onUse: (tool: Tool) => void;
@@ -323,6 +352,7 @@ function PracticeCard({ board, focused, workspaceId, record, busy, onUse, onDeni
         {method === "BALLOT" && <VotePreview state={state} memberId={memberId} />}
         <Participants state={state} active={currentMembers} person={person} qualified={volunteers?.length ?? state.eligibleIds.length} />
         {method === "CONSENT" && <ConsentReview record={record} memberId={memberId} />}
+        {focused && record.work && <DecisionWork record={record} workspaceId={workspaceId} memberId={memberId} />}
         {actions.length > 0 && (
           <PracticeControls record={record} workspaceId={workspaceId} actions={actions} onDenied={onDenied}
             onConflict={() => {
