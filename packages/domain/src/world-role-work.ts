@@ -70,7 +70,7 @@ async function roleArrivals(tx: Tx, workspaceId: string, { inbound, outbound }: 
     const { direction, destination, carrier, eta } = delivery;
     const route = (direction === "inbound" ? inbound : outbound).get(flowId);
     invariant(route && route.position === stage, 409, "SOURCE_CHANGED", "Delivery stage changed.");
-    return { id, label, direction, party: direction === "inbound" ? supplier : destination, carrier, eta, units,
+    return { id, label, supplier, direction, party: direction === "inbound" ? supplier : destination, carrier, eta, units,
       unit: route.unit, stage: route.stage, flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };
@@ -97,12 +97,12 @@ async function confirmedDeliveries(tx: Tx, workspaceId: string, { outbound }: Ro
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
   const items = rows.slice(0, pageSize).map(({ id, flowId, label, state }) => {
-    const { delivery, units, scrap, stage } = readState(state);
+    const { delivery, units, scrap, stage, supplier } = readState(state);
     const route = outbound.get(flowId);
     invariant(route && route.position === stage && delivery?.direction === "outbound" && delivery.arrivedAt,
       409, "SOURCE_CHANGED", "Confirmation changed.");
     const { destination, carrier, arrivedAt } = delivery;
-    return { id, label, units, scrap, destination, carrier, arrivedAt, unit: route.unit, flow: route.flow,
+    return { id, label, supplier, units, scrap, destination, carrier, arrivedAt, unit: route.unit, flow: route.flow,
       stage: route.stage, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };

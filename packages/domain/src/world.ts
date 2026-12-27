@@ -92,6 +92,7 @@ export async function readWorldMap(
 
 const updateQuery = query.extend({
   part: z.enum(["agents", "operations", "inbox"]),
+  locateBatch: z.literal("1").optional(),
   acceptance: z.uuid().optional(),
   flowId: z.uuid().optional(), stage: z.coerce.number().int().min(0).max(7).optional(),
 });
@@ -101,7 +102,9 @@ const updateQuery = query.extend({
 export async function readWorldUpdate(actor: AppActor, workspaceId: string, options: unknown) {
   const parsed = updateQuery.safeParse(options);
   invariant(parsed.success, 400, "INVALID_INPUT", "Invalid world update.");
-  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage, holdPage, acceptance, verifyRequest } = parsed.data;
+  const { part, before, peerId, flowPage, batchPage, batchId, flowId, stage, watch, receiptPage, holdPage, acceptance,
+    verifyRequest, locateBatch } = parsed.data;
+  invariant(!locateBatch || (part === "operations" && batchId), 400, "INVALID_INPUT", "Select a delivery.");
   const access = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(access.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   // A receipt identifies an event, never an entitlement or a client-selected
@@ -125,7 +128,9 @@ export async function readWorldUpdate(actor: AppActor, workspaceId: string, opti
     const directory = await readWorldDirectory(actor, workspaceId, "circles");
     const circles = directory.circles.map(c => c.id);
     return part === "agents" ? readWorldAgents(actor, workspaceId, circles)
-      : readWorldOperations(actor, workspaceId, circles, { flowPage, batchPage, batchId, receiptPage, holdPage, verifyRequest });
+      : readWorldOperations(actor, workspaceId, circles, {
+        flowPage, batchPage, batchId, receiptPage, holdPage, verifyRequest, locateBatch: locateBatch === "1",
+      });
   }
   const changes = await update();
   // Only a visible route can select a roster. Follow the lot if it changed stages.

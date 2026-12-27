@@ -109,13 +109,15 @@ describe("member views", () => {
   it.each(["en", "es"] as const)("links the precise role delivery and preserves its page and expiry in %s", locale => {
     const day = example("today");
     day.pages.trips = 2;
-    day.deliveries = { items: [{ id: "load", label: "Order 4", stage: "Dispatch", party: "West Pier",
+    day.deliveries = { items: [{ id: "load", label: "Order 4", stage: "Dispatch", party: "West Pier", supplier: "North Mill",
       units: 8, unit: "kits", flow: "Production", flowPage: 2, direction: "outbound", eta: now,
       carrier: "Express", expiresAt: endsAt }], more: true };
     const html = render(day, locale, true);
     expect(html).toContain("world?batchId=load&amp;flowPage=2");
     expect(html).toContain(locale === "en" ? "ETA passed" : "Hora prevista superada");
     expect(html).toContain("West Pier");
+    expect(html).toContain("Order 4");
+    expect(html).toContain(locale === "en" ? "From North Mill" : "De North Mill");
     expect(html).toContain("8 kits · Express");
     expect(html).toContain("work=1&amp;trips=3#trips");
     expect(pageQuery(day.pages)).toBe("?page=1&work=1&trips=2");
@@ -140,12 +142,14 @@ describe("member views", () => {
     const day = example("today");
     day.starter = { memberId: "me", admin: false, hasPeer: true };
     day.pages = { ...day.pages, trips: 2, confirmed: 3 };
-    day.confirmed = { items: [{ id: "closed", label: "Run 6", stage: "Dispatch", destination: "West Pier",
+    day.confirmed = { items: [{ id: "closed", label: "Run 6", stage: "Dispatch", destination: "West Pier", supplier: "South Mill",
       units: 8, scrap: 2, unit: "kits", flow: "Production", flowPage: 5, arrivedAt: now,
       carrier: "Express", expiresAt: endsAt }], more: true };
     const html = render(day, locale, true);
     expect(html).toContain("today?focus=1&amp;batchId=closed&amp;flowPage=5");
     expect(html).toContain(locale === "en" ? "Confirmed deliveries" : "Entregas confirmadas");
+    expect(html).toContain("Run 6");
+    expect(html).toContain(locale === "en" ? "From South Mill" : "De South Mill");
     expect(html).toContain("8 kits · Express");
     expect(html).toContain("· 2 kits");
     expect(html).toContain("trips=2&amp;confirmed=4#confirmed");

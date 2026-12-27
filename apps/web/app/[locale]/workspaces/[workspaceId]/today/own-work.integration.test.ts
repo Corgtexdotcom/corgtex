@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
+import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -103,6 +103,14 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
     id: first.id, followUps: [{ id: actionId, title: request.title, completed: false }],
   } });
   expect((await open(second.id)).selectedBatch?.followUps).toBeUndefined();
+  const selection = { part: "operations", batchId: first.id, flowPage: 1, receiptPage: 1 };
+  expect((await readWorldUpdate(owner.actor, workspaceId, selection)).changes.selectedBatch).toBeNull();
+  const focus = () => readWorldUpdate(owner.actor, workspaceId, { ...selection, locateBatch: "1" });
+  expect((await focus()).changes).toMatchObject({ selectedFlowPage: 2, selectedBatch: {
+    id: first.id, supplier: "North Mill", followUps: [{ id: actionId, completed: false }],
+  } });
+  await expect(readWorldUpdate(other.owner.actor, other.workspaceId, { ...selection, locateBatch: "1" }))
+    .rejects.toMatchObject({ code: "NOT_FOUND" });
   vi.stubEnv("CORGTEX_WORLD", "0");
   const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskSources: true });
   expect((await detail()).taskBatches).toEqual([]);
@@ -110,6 +118,7 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   vi.stubEnv("CORGTEX_WORLD", "1");
   await returnActionToDraft(admin.actor, { workspaceId, actionId });
   expect((await open(first.id)).selectedBatch?.followUps).toBeUndefined();
+  expect((await focus()).changes.selectedBatch?.followUps).toBeUndefined();
   expect((await detail()).taskBatches).toEqual([]);
 });
 

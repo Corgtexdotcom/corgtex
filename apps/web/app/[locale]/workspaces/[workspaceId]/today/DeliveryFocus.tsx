@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { holdQuestion } from "@/components/world/hold";
+import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import { focusCopy } from "./focus-copy";
 import { loadFocusDelivery, type DeliverySelection } from "./focus-delivery";
@@ -53,10 +54,11 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
   </section>;
 }
 
-export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, holdPage }: DeliverySelection & { base: string }) {
+export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: requestedPage, holdPage }: DeliverySelection & { base: string }) {
   const locale = useLocale();
   const { delivery: t, mine } = focusCopy(locale);
   const [delivery, setDelivery] = useState<Delivery | "error">();
+  const flowPage = delivery && delivery !== "error" ? delivery.flowPage : requestedPage;
   const worldLink = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
   const focusLink = `${base}/today?focus=1&batchId=${encodeURIComponent(batchId)}&flowPage=${flowPage}`;
   const held = delivery && delivery !== "error" && delivery.direction === "held" ? delivery : null;
@@ -68,14 +70,15 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
   const receipt = trip?.direction === "outbound" ? trip.receipt : undefined;
   const untracked = delivery && delivery !== "error" && delivery.direction === "untracked" ? delivery : null;
   const lot = receipt ?? untracked;
+  const source = trip?.direction === "outbound" ? trip : untracked;
   useEffect(() => watchVisiblePage(async signal => {
     try {
-      const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage, holdPage }, signal);
+      const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage: requestedPage, holdPage }, signal);
       if (!signal.aborted) setDelivery(current);
     } catch {
       if (!signal.aborted) setDelivery("error");
     }
-  }, 15_000, true), [workspaceId, memberId, batchId, flowPage, holdPage]);
+  }, 15_000, true), [workspaceId, memberId, batchId, requestedPage, holdPage]);
 
   return <div className={styles.root} data-delivery-focus>
     <header>
@@ -153,9 +156,9 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           {lot && <>
             <div><dt>{t.lotInput}</dt><dd>{lot.received.toLocaleString(locale)} {delivery.unit}</dd></div>
             {lot.scrap > 0 && <div><dt>{t.productionLoss}</dt><dd>{lot.scrap.toLocaleString(locale)} {delivery.unit}</dd></div>}
-            <div><dt>{t.supplier}</dt><dd>{lot.sourceBatchId
-              ? <a href={worldLink(lot.sourceBatchId)}>{lot.supplier} · {t.fromOrder}</a> : lot.supplier}</dd></div>
           </>}
+          {source && <div><dt>{t.supplier}</dt><dd>{source.sourceBatchId
+            ? <a href={worldLink(source.sourceBatchId)}><bdi>{source.supplier}</bdi> · {t.fromOrder}</a> : source.supplier}</dd></div>}
           {(trip || untracked) && <div><dt>{t.stage}</dt><dd>{delivery.stage}</dd></div>}
           {delivery.roleId && <div><dt>{t.role}</dt>
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
@@ -173,5 +176,9 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
             outbound={trip.direction === "outbound"} />}
       </>}
     </section>
+    {delivery && delivery !== "error" && !!delivery.followUps?.length &&
+      <section className={styles.reviewWork} data-batch-follow-ups>
+        <BatchWorkLinks base={base} items={delivery.followUps} heading="h2" />
+      </section>}
   </div>;
 }
