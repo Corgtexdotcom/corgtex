@@ -191,6 +191,19 @@ describe("member views", () => {
     expect(html).toContain("trips=2&amp;requests=4#requests");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));
   });
+  it.each(["en", "es"] as const)("shows what to review when a revision has no handoff note in %s", locale => {
+    const day = example("today");
+    day.requests = { items: [{ id: "north", label: "Release", stage: "Review", requester: "North Gallery",
+      units: 1, unit: "piece", flow: "Exhibition", flowPage: 1, question: null, expiresAt: endsAt,
+      requestedChange: "Restore the artist credit.", update: undefined }], more: false };
+    const html = render(day, locale, true);
+    const t = (locale === "en" ? en : es).memberDay;
+    expect(html).toContain(t.reviewChange);
+    expect(html).toContain("Restore the artist credit.");
+    expect(html).toContain(t.missingHandoff);
+    expect(html).not.toContain(t.readyForYou);
+    expect(render({ ...example("team"), requests: day.requests }, locale, true)).not.toContain("Restore the artist credit.");
+  });
   it.each(["en", "es"] as const)("links each private handoff to the current work or outcome in %s", locale => {
     const day = example("today");
     day.starter = { memberId: "member", hasPeer: true, admin: false };

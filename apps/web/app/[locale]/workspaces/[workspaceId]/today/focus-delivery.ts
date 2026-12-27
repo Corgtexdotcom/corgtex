@@ -48,7 +48,7 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   if (flow.finish === "complete") {
     if (batch.delivery || (batch.status !== "held" && batch.status !== "active")) return null;
     return { ...work, direction: "service", requester: batch.supplier, units: batch.units, question: batch.question,
-      proposedUnits: batch.proposedUnits, update: batch.serviceUpdate } as const;
+      proposedUnits: batch.proposedUnits, update: batch.serviceUpdate, requestedChange: batch.requestedChange } as const;
   }
   // A split lot has no trip. The original batch can also be held after arrival.
   if (batch.status === "held" && batch.question) {

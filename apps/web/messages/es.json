@@ -153,6 +153,8 @@
     "myConsents": "Mis respuestas a solicitudes de consentimiento",
     "decisionNeeded": "Decisión pendiente",
     "changesRequested": "Cambios solicitados",
+    "reviewChange": "Revisa el cambio solicitado",
+    "missingHandoff": "No se registró ninguna nota de traspaso.",
     "handoffNoteLabel": "Nota de traspaso",
     "readyForYou": "Listo para tu rol",
     "roleDeliveries": "Tu rol te permite confirmar llegadas o actualizar las previsiones. Consulta primero con quien recibe el envío.",

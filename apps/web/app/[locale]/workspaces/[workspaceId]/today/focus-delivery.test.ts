@@ -80,8 +80,9 @@ describe("Focus delivery", () => {
         selectedBatch: { ...batch, status: "active", delivery: undefined, ...change } },
     }));
     const update = { kind: "handoff", note: "Credit restored." };
-    select({ serviceUpdate: update });
-    expect(await read()).toMatchObject({ direction: "service", requester: "Forest", stage: "Intake", update });
+    const requestedChange = "Credit the photographer.";
+    select({ serviceUpdate: update, requestedChange });
+    expect(await read()).toMatchObject({ direction: "service", requester: "Forest", stage: "Intake", update, requestedChange });
     select({ status: "held", question: "Confirm credit?" });
     expect(await read()).toMatchObject({ direction: "service", question: "Confirm credit?" });
     for (const change of [{ canAct: false }, { status: "shipped" }, { id: "other" }]) {

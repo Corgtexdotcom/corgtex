@@ -153,6 +153,8 @@
     "myConsents": "My consent responses",
     "decisionNeeded": "Decision needed",
     "changesRequested": "Changes requested",
+    "reviewChange": "Check the requested change",
+    "missingHandoff": "No handoff note was recorded.",
     "handoffNoteLabel": "Handoff note",
     "readyForYou": "Ready for your role",
     "roleDeliveries": "Your role can confirm arrivals or update estimates. Check with the receiver first.",
