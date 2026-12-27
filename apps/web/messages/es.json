@@ -3414,9 +3414,6 @@
         "runOperationDescription": "Las acciones mutantes requieren una razón y escriben registros de auditoría centrales y del lado del cliente.",
         "action": "Acción",
         "actions": {
-    "reviewDraft": "Volver a mi revisión con el agente",
-    "reviewReceipt": "Ver mis indicaciones guardadas",
-    "reviewNewTab": "pestaña nueva",
           "membersList": "Listar miembros",
           "membersInvite": "Invitar miembro",
           "membersDeactivate": "Desactivar miembro",
