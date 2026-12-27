@@ -175,7 +175,7 @@ describe("World production operations", () => {
     expect(page?.more).toBe(true);
     expect(page?.items).toHaveLength(3);
     expect(page?.items[0]).toMatchObject({ id: batchId, stage: "Inspection", units: 100, shared: false,
-      question: expect.stringContaining("86 of 100"), supplier: "West Forge" });
+      question: expect.stringContaining("86 of 100"), proposedUnits: 86, minYield: 95, supplier: "West Forge" });
     const rest = await stock(partner, 2);
     expect(rest?.more).toBe(false);
     expect([...(page?.items.slice(1) ?? []), ...(rest?.items ?? [])].map(lot => lot.id).sort()).toEqual(ready.sort());
@@ -675,7 +675,7 @@ describe("World production operations", () => {
     expect(page.holds).toMatchObject({ page: 1, pages: 2, items: [
       { id: first.id, question: "Check fasteners", units: 10 },
       { id: second.id, question: "Check seal", units: 10 },
-      { id: seventh.id, question: expect.stringContaining("7 of 10"), stage: 2, units: 10 },
+      { id: seventh.id, question: expect.stringContaining("7 of 10"), stage: 2, units: 10, proposedUnits: 7 },
     ] });
     expect((await view(2)).holds).toMatchObject({ page: 2, items: [
       { id: batchId, question: "Quarantine final lot", units: 30 },

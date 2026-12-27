@@ -48,18 +48,20 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   if (flow.finish === "complete") {
     if (batch.delivery || (batch.status !== "held" && batch.status !== "active")) return null;
     return { ...work, direction: "service", requester: batch.supplier, units: batch.units, question: batch.question,
-      proposedUnits: batch.proposedUnits, update: batch.serviceUpdate, requestedChange: batch.requestedChange } as const;
+      proposedUnits: batch.proposedUnits, minYield: stage.minYield, update: batch.serviceUpdate, requestedChange: batch.requestedChange } as const;
   }
   // A split lot has no trip. The original batch can also be held after arrival.
   if (batch.status === "held" && batch.question) {
     return { ...work, direction: "held", supplier: batch.supplier, units: batch.units, question: batch.question,
-      proposedUnits: batch.proposedUnits, sourceBatchId: batch.sourceBatchId } as const;
+      proposedUnits: batch.proposedUnits, minYield: stage.minYield, sourceBatchId: batch.sourceBatchId } as const;
   }
   if (!batch.delivery || (arrivedAt && !confirmed) || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
   const { direction, eta, destination, carrier } = batch.delivery;
   const related = deliveryHolds(batch);
   const holds = related && {
-    ...related, items: related.items.map(lot => ({ ...lot, stage: flow.stages[lot.stage].name })),
+    ...related, items: related.items.map(lot => ({
+      ...lot, stage: flow.stages[lot.stage].name, minYield: flow.stages[lot.stage].minYield,
+    })),
   };
   const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier, holds };
   if (direction === "outbound" && batch.status === "shipped" && destination) {

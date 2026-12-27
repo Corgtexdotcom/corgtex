@@ -77,6 +77,10 @@
 .grow { flex: 1; min-width: 0; }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.decision :is(button, input, textarea) { scroll-margin-block: 96px; }
+.root .decision .row button { flex: 1 1 5.5rem; padding-inline: 5px; min-height: 44px; font-size: 13px; }
+.decision [role="status"]:empty { position: absolute; }
+.decision [role="status"] p { border-left: 3px solid var(--teal); padding-left: 10px; }
 .divider { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 18px; }
 .block, .warning { border-radius: 13px; background: var(--wash); padding: 14px; display: grid; gap: 7px; }
 .root .warning { background: #fff2df; color: var(--amber); }

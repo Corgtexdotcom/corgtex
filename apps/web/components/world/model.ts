@@ -31,14 +31,15 @@ export function ownersChanged(roles: Data["roles"], owners: WorldUpdate["owners"
 
 export type BatchCheck = { id: string; version: number; requestId: string; success: string };
 
-export function batchOutcome(check: BatchCheck, batch: Data["selectedBatch"]) {
-  if (!batch || batch.id !== check.id) return { error: true, text: "This batch is no longer available." };
+export function batchOutcome(check: BatchCheck, batch: Data["selectedBatch"],
+  t: (key: "missingBatch" | "savedChanged" | "changedBatch" | "verifyBatch") => string) {
+  if (!batch || batch.id !== check.id) return { error: true, text: t("missingBatch") };
   if (batch.confirmedVersion === check.version + 1 && batch.version >= batch.confirmedVersion) {
-    return { text: batch.version === batch.confirmedVersion ? check.success : "Your change was saved. This batch has since changed." };
+    return { text: batch.version === batch.confirmedVersion ? check.success : t("savedChanged") };
   }
   return { error: true, text: batch.version > check.version
-    ? "This batch changed. Check the latest details before acting."
-    : "Couldn’t confirm your change. Check this batch before trying again." };
+    ? t("changedBatch")
+    : t("verifyBatch") };
 }
 
 // The same batch can appear on the factory floor, on a truck and in an

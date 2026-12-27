@@ -9,6 +9,7 @@ import type { DayPages, MemberDay } from "@/lib/member-day";
 import { AgentReviewPair } from "@/components/AgentReviewPair";
 import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
 import { printVerifiedHandoff } from "@/lib/verified-print";
+import { holdQuestion } from "@/components/world/hold";
 import styles from "./day.module.css";
 
 const icons = { ADVICE: MessagesSquare, BALLOT: Vote, SHIFT: CalendarClock, CONSENT: CheckCheck };
@@ -190,7 +191,7 @@ function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
               <span>{item.requester}{item.units > 1 && " · " + item.units.toLocaleString(locale) + " " + item.unit}</span>
               {item.question && <>
                 <b className={styles.requestState}>{t("decisionNeeded")}</b>
-                <span dir="auto" className={styles.requestNote}>{item.question}</span>
+                <span dir="auto" className={styles.requestNote}>{holdQuestion(locale, item)}</span>
               </>}
               {item.requestedChange && <>
                 <b className={styles.requestState}>{t("reviewChange")}</b>
@@ -361,7 +362,7 @@ function Stock({ day, base }: Pick<SectionProps, "day" | "base">) {
               <strong dir="auto">{lot.label}</strong>
               <span>{lot.units.toLocaleString(locale)} {lot.unit} · {lot.supplier}</span>
               <b className={styles.requestState}>{t(lot.question ? "stockHeld" : "stockReady")}</b>
-              {lot.question && <span dir="auto" className={styles.requestNote}>{lot.question}</span>}
+              {lot.question && <span dir="auto" className={styles.requestNote}>{holdQuestion(locale, lot)}</span>}
               <span className={styles.category}>{t(focus ? "reviewFocus" : "reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
             </a>
           );
