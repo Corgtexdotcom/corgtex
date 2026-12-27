@@ -51,6 +51,7 @@ import { encrypt } from "@corgtex/connectors-sql";
 import { prisma, type AppActor } from "@corgtex/shared";
 
 import { requirePageActor } from "@/lib/auth";
+import { actionMembers } from "@/lib/action-members";
 import { enforceDemoGuard } from "@/lib/demo-guard";
 import { MarkdownEditor } from "@/lib/components/MarkdownEditor";
 import { MultiSelectFilter, type MultiSelectFilterOption } from "@/lib/components/MultiSelectFilter";
@@ -731,10 +732,9 @@ export default async function WorkspaceAddPage({
   const proposalRelatedActions = actionsResult.items.filter((action) => (
     (action.status === "OPEN" || action.status === "IN_PROGRESS") && !action.isPrivate && !action.proposalId
   ));
-  const memberOptions: WorkItemMemberOption[] = members.map((member) => ({
-    id: member.id,
-    label: member.user.displayName ?? member.user.email,
-  }));
+  const memberOptions: WorkItemMemberOption[] = kind === "action"
+    ? actionMembers(members).options
+    : members.map((member) => ({ id: member.id, label: member.user.displayName ?? member.user.email }));
   const actorMemberId = actor.kind === "user"
     ? members.find((member) => member.user.id === actor.user.id)?.id
     : null;
@@ -767,10 +767,6 @@ export default async function WorkspaceAddPage({
   const uploadDefaultSource = workspaceSubpath(returnUrl.pathname, workspaceId)?.startsWith("/settings")
     ? "settings-upload"
     : "brain-upload";
-  const actionMembers = members.map((member) => ({
-    id: member.id,
-    label: member.user.displayName ?? member.user.email,
-  }));
   const actionEditorLabels = {
     title: "Title",
     notes: "Notes",
@@ -1278,10 +1274,10 @@ export default async function WorkspaceAddPage({
             action={createActionAndReturn}
             workspaceId={workspaceId}
             idempotencyKey={randomUUID()}
-            members={actionMembers}
+            members={memberOptions}
             labels={actionEditorLabels}
             priority={1}
-            assigneeMemberId={actionMembers.some((member) => member.id === membership?.id) ? membership?.id : null}
+            assigneeMemberId={memberOptions.some((member) => member.id === membership?.id) ? membership?.id : null}
             cancelHref={returnTo}
             footer={<CreateWorkItemFooter draftLabel="Save draft" openLabel="Create action" returnTo={returnTo} />}
           >

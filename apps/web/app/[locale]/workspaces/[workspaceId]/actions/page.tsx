@@ -2,6 +2,7 @@ import { listActionsWithStatusCounts, listActions, listCircles, listHumanMembers
 import { prisma } from "@corgtex/shared";
 import type { ReactNode } from "react";
 import { requirePageActor } from "@/lib/auth";
+import { actionMembers } from "@/lib/action-members";
 import {
   createActionAction,
   updateActionAction,
@@ -340,14 +341,13 @@ export default async function ActionsPage({
     return t("ageDaysAgo", { count: days });
   };
 
-  const memberName = (member: { user: { displayName: string | null; email: string } }) => member.user.displayName || member.user.email;
-  const actionMembers = members.map((member) => ({ id: member.id, label: memberName(member) }));
+  const { options: assignees, labelFor } = actionMembers(members);
   const currentActorMember = currentMemberId && actor.kind === "user"
     ? { id: currentMemberId, label: actor.user.displayName || actor.user.email }
     : null;
-  const filterMembers = currentActorMember && !actionMembers.some((member) => member.id === currentActorMember.id)
-    ? [currentActorMember, ...actionMembers]
-    : actionMembers;
+  const filterMembers = currentActorMember && !assignees.some((member) => member.id === currentActorMember.id)
+    ? [currentActorMember, ...assignees]
+    : assignees;
   const priorityLabels = {
     3: tWork("priorityUrgent"),
     2: tWork("priorityImportant"),
@@ -644,7 +644,7 @@ export default async function ActionsPage({
     const detailHref = actionDetailHref(action.id);
     const statusMeta = ACTION_STATUS_META[action.status as keyof typeof ACTION_STATUS_META] ?? ACTION_STATUS_META.OPEN;
     const authorName = action.author?.displayName || action.author?.email || "Unknown";
-    const assigneeName = action.assigneeMember?.user?.displayName || action.assigneeMember?.user?.email;
+    const assigneeName = labelFor(action.assigneeMember);
     const createdAge = ageText(action.createdAt);
     const dueDate = dueDateLabel(action.dueAt);
     const evidence = evidenceByActionId.get(action.id) ?? [];
@@ -758,7 +758,7 @@ export default async function ActionsPage({
     const detailHref = actionDetailHref(action.id);
     const statusMeta = ACTION_STATUS_META[action.status as keyof typeof ACTION_STATUS_META] ?? ACTION_STATUS_META.OPEN;
     const authorName = action.author?.displayName || action.author?.email || "Unknown";
-    const assigneeName = action.assigneeMember?.user?.displayName || action.assigneeMember?.user?.email;
+    const assigneeName = labelFor(action.assigneeMember);
     const createdAge = ageText(action.createdAt);
     const dueDate = dueDateLabel(action.dueAt);
     const evidence = evidenceByActionId.get(action.id) ?? [];
@@ -861,7 +861,7 @@ export default async function ActionsPage({
           workspaceId={workspaceId}
           priority={1}
           assigneeMemberId={currentMemberId}
-          members={actionMembers}
+          members={assignees}
           labels={actionEditorLabels}
         >
           <input type="hidden" name="isPrivate" value="on" />

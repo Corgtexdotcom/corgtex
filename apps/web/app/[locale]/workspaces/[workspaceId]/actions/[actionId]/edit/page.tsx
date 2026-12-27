@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AppError, getAction, getWorkspaceArchiveRecord, listHumanMembers, requireWorkspaceMembership } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { requirePageActor } from "@/lib/auth";
+import { actionMembers } from "@/lib/action-members";
 import { ActionEditorForm } from "@/lib/components/ActionEditorForm";
 import { UnavailableItemStatus } from "@/lib/components/UnavailableItemStatus";
 import { editActionAction } from "../../../actions";
@@ -63,10 +64,7 @@ export default async function ActionEditPage({
     : !isArchived && (action.status === "OPEN" || action.status === "IN_PROGRESS") && canCollaborateOnSubmittedAction);
   const detailHref = appendActionReturnTo(`/workspaces/${workspaceId}/actions/${action.id}`, returnTo);
   const members = await listHumanMembers(workspaceId);
-  const actionMembers = members.map((member) => ({
-    id: member.id,
-    label: member.user.displayName ?? member.user.email,
-  }));
+  const { options: assignees } = actionMembers(members);
   const priorityLabels = {
     3: tWork("priorityUrgent"),
     2: tWork("priorityImportant"),
@@ -113,7 +111,7 @@ export default async function ActionEditPage({
             priority={action.priority}
             dueAt={action.dueAt}
             assigneeMemberId={action.assigneeMemberId}
-            members={actionMembers}
+            members={assignees}
             labels={labels}
             cancelHref={detailHref}
           />

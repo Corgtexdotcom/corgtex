@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AppError, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { requirePageActor } from "@/lib/auth";
+import { actionMembers } from "@/lib/action-members";
 import { ConfirmSubmitButton } from "@/lib/components/ConfirmSubmitButton";
 import { MarkdownRenderer } from "@/lib/components/MarkdownRenderer";
 import { WorkItemResolutionDialog } from "@/lib/components/WorkItemResolutionDialog";
@@ -147,7 +148,8 @@ export default async function ActionDetailPage({
   } satisfies WorkItemPriorityLabels;
   const priorityText = formatWorkItemPriority(action.priority, priorityLabels);
   const authorName = action.author?.displayName || action.author?.email || "Unknown";
-  const assigneeName = action.assigneeMember?.user?.displayName || action.assigneeMember?.user?.email || null;
+  const { options: assignees, labelFor } = actionMembers(members);
+  const assigneeName = labelFor(action.assigneeMember);
   const canManage = !isDemo && !isArchived && (actor.kind === "agent"
     || membership?.role === "ADMIN"
     || (actor.kind === "user" && action.authorUserId === actor.user.id));
@@ -174,8 +176,7 @@ export default async function ActionDetailPage({
     && (action.status === "OPEN" || action.status === "IN_PROGRESS")
     && !action.isPrivate
     && (canManage || isParentResponsible);
-  const memberName = (member: { user: { displayName: string | null; email: string } }) => member.user.displayName || member.user.email;
-  const memberRequestOptions = members.map((member) => ({ value: member.id, label: memberName(member) }));
+  const memberRequestOptions = assignees.map(({ id, label }) => ({ value: id, label }));
   const circleRequestOptions = targetOptions
     .filter((option) => option.kind === "circle")
     .map((option) => ({ value: option.value.slice("circle:".length), label: option.name }));
@@ -213,7 +214,7 @@ export default async function ActionDetailPage({
   const requestAudienceLabel = (request: (typeof inputRequests)[number]) => {
     if (request.audienceType === "WORKSPACE") return t("inputAudienceWorkspace");
     if (request.audienceType === "CIRCLE") return request.targetCircle ? t("targetCircle", { name: request.targetCircle.name }) : t("inputAudienceCircle");
-    const names = request.recipients.map((recipient) => recipient.member.user.displayName || recipient.member.user.email);
+    const names = request.recipients.map((recipient) => labelFor(recipient.member));
     return names.length > 0 ? names.join(", ") : t("inputAudienceMembers");
   };
   const copyableRequestMessage = (request: (typeof inputRequests)[number]) => [
