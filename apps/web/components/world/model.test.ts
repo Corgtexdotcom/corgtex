@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
-import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffLabel, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffLabel, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -98,6 +98,17 @@ describe("shared world navigation", () => {
     ]);
     expect(roleStages([], role, "Packing")).toEqual([]);
     expect(roleStages(data.flows, { ...role, circleId: "missing" }, "Missing")).toEqual([]);
+  });
+
+  it("addresses only the named role in the owning circle, never an inferred role on a shared stage", () => {
+    const [role] = organization().roles;
+    const named = { circleId: role.circleId, roleId: role.id };
+    expect(stageResponsibility([role], named).role).toBe(role);
+    const shared = stageResponsibility([role], { circleId: role.circleId });
+    expect(shared.role).toBeUndefined();
+    expect(shared.members).toEqual(new Set(role.memberIds));
+    expect(stageResponsibility([role], { ...named, circleId: "other" })).toEqual({ role: undefined, members: new Set() });
+    expect(stageResponsibility([role], { ...named, roleId: "former" }).members.size).toBe(0);
   });
 
   it("rechecks the directory only for a change of people responsible for the selected stage", () => {
@@ -383,6 +394,16 @@ describe("company map", () => {
     const { company } = makeIndex(data);
     expect(company.deliveries).toEqual([]);
     expect(company.partners.get("customer/hotel")?.loads[0].id).toBe(outgoing.id);
+  });
+
+  it("keeps the lot during a role lookup and recipient change, but clears it for personal chat", () => {
+    const { data, incoming } = freight();
+    const { company } = makeIndex(data);
+    const viaRole = { circleId: "packing", roleId: "inspector" };
+    const lot = selectedLoad(company, { kind: "role", id: viaRole.roleId }, incoming.id);
+    const first = selectedLoad(company, { kind: "person", id: "early", viaRole }, lot);
+    expect(selectedLoad(company, { kind: "person", id: "late", viaRole }, first)).toBe(incoming.id);
+    expect(selectedLoad(company, { kind: "person", id: "late" }, first)).toBeUndefined();
   });
 
   it("keeps the selected site and active lot available outside the history page without duplicate parcels", () => {

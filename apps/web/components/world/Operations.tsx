@@ -195,20 +195,22 @@ function Receive({ flow, busy, send, go }: RouteProps) {
   </>;
 }
 
-function Responsibility({ stage, data, go }: Pick<PanelProps, "data" | "go"> & { stage: Stage }) {
+function Responsibility({ stage, data, go, contactHolder }: Pick<PanelProps, "data" | "go" | "contactHolder"> & { stage: Stage }) {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(5);
   const circle = data.circles.find(c => c.id === stage.circleId);
-  const { roles, members } = stageResponsibility(data.roles, stage);
+  const { role, members } = stageResponsibility(data.roles, stage);
   const people = data.people.filter(p => members.has(p.id) && p.id !== data.viewer.id && p.name.toLowerCase().includes(search.toLowerCase()));
   return <div className={s.stack}>
     <h3>Responsible</h3>
-    {circle ? <button type="button" className={s.link} onClick={() => go("circle", circle.id)}>
-      {circle.name}{stage.roleId && roles[0] ? ` · ${roles[0].name}` : ""} <ChevronRight size={15} />
+    {circle ? <button type="button" className={s.link} onClick={() => role ? go("role", role.id) : go("circle", circle.id)}>
+      {circle.name}{role ? ` · ${role.name}` : ""} <ChevronRight size={15} />
     </button> : <p>{owner(data, stage)}</p>}
+    {!stage.roleId && people.length > 0 && <small className={s.muted}>Shared stage · Message a colleague directly</small>}
     {members.size > 5 && <input type="search" value={search} onChange={e => setSearch(e.target.value)}
       placeholder="Find a colleague" aria-label="Find an owner" />}
-    {people.slice(0, limit).map(person => <button key={person.id} className={s.item} onClick={() => go("person", person.id)}>
+    {people.slice(0, limit).map(person => <button key={person.id} className={s.item}
+      onClick={() => role ? contactHolder(role, person.id) : go("person", person.id)}>
       <MessageCircle size={15} /> {person.name}
     </button>)}
     {people.length > limit && <button className={s.link} onClick={() => setLimit(limit + 5)}>Show more</button>}

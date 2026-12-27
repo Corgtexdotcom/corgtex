@@ -8,7 +8,8 @@ export type WorldUpdate = Awaited<ReturnType<typeof readWorldUpdate>>;
 
 export function stageResponsibility(roles: Data["roles"], stage: { circleId?: string; roleId?: string }) {
   const responsible = roles.filter(r => r.circleId === stage.circleId && (!stage.roleId || r.id === stage.roleId));
-  return { roles: responsible, members: new Set(responsible.flatMap(r => r.memberIds)) };
+  // A shared stage does not designate a role, even when only one is visible.
+  return { role: stage.roleId ? responsible[0] : undefined, members: new Set(responsible.flatMap(r => r.memberIds)) };
 }
 
 export function roleStages(flows: Data["flows"], role: Pick<Data["roles"][number], "id" | "circleId">, circleName: string): Entry[] {
@@ -154,6 +155,7 @@ export type PanelProps = {
   data: Data;
   focus: Focus;
   go: (kind: string, id?: string, stage?: number) => void;
+  contactHolder: (role: Data["roles"][number], memberId: string) => void;
   busy: boolean;
   send: (command: Record<string, unknown>, success: string) => Promise<{flowId?: string; batchId?: string | null} | null>;
 };

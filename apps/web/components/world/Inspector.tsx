@@ -16,7 +16,6 @@ type Props = PanelProps & {
   api: string; index: WorldIndex; older: () => void; history: boolean; latest: () => void;
   offer?: string; handOver: (memberId: string) => void; taskRefresh: number;
   chooseColleague: (open: boolean) => void;
-  contactHolder: (role: Data["roles"][number], memberId: string) => void;
   retryRole: () => void;
   loadingInbox: boolean;
   returnOffer?: string;
