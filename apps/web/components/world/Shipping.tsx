@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useLocale, useFormatter, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
 import { deliveryProgress } from "./company";
@@ -22,12 +22,12 @@ const dateOptions: Intl.DateTimeFormatOptions = {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 };
 const dateTime = new Intl.DateTimeFormat("en", dateOptions);
-const dated = new Intl.DateTimeFormat("en", { ...dateOptions, year: "numeric" });
 const currentYear = new Date().getFullYear();
 
 function Time({ value }: { value: string }) {
   const date = new Date(value);
-  const formatter = date.getFullYear() === currentYear ? dateTime : dated;
+  const formatter = new Intl.DateTimeFormat(useLocale(), date.getFullYear() === currentYear
+    ? dateOptions : { ...dateOptions, year: "numeric" });
   return <time dateTime={value}>{formatter.format(date)}</time>;
 }
 
@@ -115,6 +115,8 @@ export function readDispatch(form: HTMLFormElement, t: ArrivalCopy) {
 type TripProps = PanelProps & { batch: Batch; flow: Flow };
 
 function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cancel: () => void }) {
+  const t = useTranslations("world");
+  const count = useFormatter().number;
   const [value, setValue] = useState("");
   const units = Number(value);
   const valid = Number.isInteger(units) && units > 0 && units < batch.units;
@@ -123,19 +125,20 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
     event.preventDefault();
     if (!valid || busy) return;
     void send({ kind: "arrive", batchId: batch.id, version: batch.version, units },
-      `${formatUnits(units)} received · ${formatUnits(balance)} still due`);
+      t("partSuccess", { units: count(units), balance: count(balance) }));
   }}>
-    <label>Quantity received
+    <label>{t("qty")}
       <input autoFocus type="number" inputMode="numeric" required min={1} max={batch.units - 1} step={1}
         value={value} onChange={event => setValue(event.target.value)} aria-describedby="receipt-balance" />
     </label>
     <p className={s.block} id="receipt-balance" aria-live="polite">
-      {valid ? `${formatUnits(units)} ${flow.unit} into ${flow.stages[0].name} · ${formatUnits(balance)} still due from ${batch.supplier}`
-        : `Enter a whole number from 1 to ${formatUnits(batch.units - 1)}. The rest will stay in transit.`}
+      {valid ? t("partPreview", {
+        units: count(units), unit: flow.unit, stage: flow.stages[0].name, balance: count(balance), supplier: batch.supplier,
+      }) : t("partHelp", { max: count(batch.units - 1) })}
     </p>
     <div className={s.row}>
-      <button className={s.primary} disabled={busy || !valid}>Save partial receipt</button>
-      <button type="button" className={s.link} disabled={busy} onClick={cancel}>Cancel</button>
+      <button className={s.primary} disabled={busy || !valid}>{t("savePart")}</button>
+      <button type="button" className={s.link} disabled={busy} onClick={cancel}>{t("cancel")}</button>
     </div>
   </form>;
 }
@@ -148,6 +151,7 @@ export function BatchFocusLink({ batch, base, flowPage = 1, focusEnabled }: Trip
 
 export function Shipment(props: TripProps) {
   const t = useTranslations("world");
+  const count = useFormatter().number;
   const { batch, flow, go, focus, busy, send } = props;
   const [editing, setEditing] = useState<"eta" | "partial">();
   const [now, setNow] = useState<number>();
@@ -169,56 +173,56 @@ export function Shipment(props: TripProps) {
   return <>
     <div className={s.block} id="world-shipment" tabIndex={-1}>
       <div className={css.route}>
-        {inbound ? <button type="button" className={css.endpoint} aria-label={`Open supplier ${batch.supplier}`}
+        {inbound ? <button type="button" className={css.endpoint} aria-label={t("supplierLink", { supplier: batch.supplier })}
           onClick={() => go("supplier", batch.supplier.trim().toLowerCase())}>{batch.supplier}</button>
           : <span>{flow.title}</span>}
-        <ArrowRight size={16} aria-label="to" />
+        <ArrowRight size={16} aria-label={t("to")} />
         {inbound ? <span>{flow.title}</span>
-          : <button type="button" className={css.endpoint} aria-label={`Open customer ${trip.destination}`}
+          : <button type="button" className={css.endpoint} aria-label={t("customerLink", { customer: trip.destination })}
             onClick={() => go("customer", trip.destination.trim().toLowerCase())}>{trip.destination}</button>}
       </div>
       {active && <progress className={css.progress} max={1} value={now && deliveryProgress(batch, now)}
-        aria-label="Estimated journey progress" />}
-      <small>Departed · <Time value={trip.departedAt} /></small>
+        aria-label={t("progress")} />}
+      <small>{t("dispatched")} · <Time value={trip.departedAt} /></small>
       {!inbound && batch.dispatchEta && batch.dispatchEta !== trip.eta &&
-        <small>ETA at dispatch · <Time value={batch.dispatchEta} /></small>}
-      {!inbound && trip.arrivedAt && <small>Last ETA · <Time value={trip.eta} /></small>}
-      {trip.arrivedAt ? <strong>{inbound ? "Received" : "Delivery confirmed"} · <Time value={trip.arrivedAt} /></strong>
+        <small>{t("dispatchEta")} · <Time value={batch.dispatchEta} /></small>}
+      {!inbound && trip.arrivedAt && <small>{t("lastEta")} · <Time value={trip.eta} /></small>}
+      {trip.arrivedAt ? <strong>{inbound ? t("receivedStatus") : t("confirmed")} · <Time value={trip.arrivedAt} /></strong>
         : <strong className={late ? css.late : undefined}>
-          {late ? "ETA passed" : "Expected"} · <Time value={trip.eta} />
+          {late ? t("late") : t("expected")} · <Time value={trip.eta} />
         </strong>}
       {trip.carrier && <small><Truck size={15} /> {trip.carrier}</small>}
-      {active && <small>Position is estimated from travel time. Arrival needs confirmation.</small>}
-      {active && !inbound && batch.canAct && <small>Confirm only when the full shipment has arrived · {formatUnits(batch.units)} {flow.unit}</small>}
+      {active && <small>{t("verifyArrival")}</small>}
+      {active && !inbound && batch.canAct && <small>{t("fullOnly")} · {count(batch.units)} {flow.unit}</small>}
     </div>
     {batch.canAct && active && (editing === "partial" ? <PartialReceipt {...props} cancel={() => setEditing(undefined)} />
       : editing === "eta" ?
       <form onSubmit={event => {
         event.preventDefault();
         const timing = readArrival(event.currentTarget, t, trip.eta);
-        if (timing) void send({ kind: "reschedule", ...ref, eta: timing.eta }, "Arrival time updated");
+        if (timing) void send({ kind: "reschedule", ...ref, eta: timing.eta }, t("etaSaved"));
       }}>
         <DeliveryFields currentEta={trip.eta} />
         <div className={s.row}>
-          <button className={s.primary} disabled={busy}>Save ETA</button>
-          <button type="button" className={s.link} onClick={() => setEditing(undefined)}>Cancel</button>
+          <button className={s.primary} disabled={busy}>{t("saveEta")}</button>
+          <button type="button" className={s.link} onClick={() => setEditing(undefined)}>{t("cancel")}</button>
         </div>
       </form> :
       <div className={s.row}>
         <button type="button" className={s.primary} disabled={busy}
-          onClick={() => send({ kind: "arrive", ...ref }, inbound ? "Batch received" : "Delivery confirmed")}>
-          {inbound ? "Confirm receipt" : "Confirm delivery"}
+          onClick={() => send({ kind: "arrive", ...ref }, inbound ? t("receivedLot") : t("confirmed"))}>
+          {inbound ? t("checkIn") : t("checkOut")}
         </button>
         {inbound && batch.units > 1 && <button type="button" disabled={busy}
-          onClick={() => setEditing("partial")}>Receive part</button>}
-        <button type="button" className={s.link} disabled={busy} onClick={() => setEditing("eta")}>Change ETA</button>
+          onClick={() => setEditing("partial")}>{t("receivePart")}</button>}
+        <button type="button" className={s.link} disabled={busy} onClick={() => setEditing("eta")}>{t("editEta")}</button>
       </div>
     )}
     {(active || batch.canReviewDelivery) && <BatchFocusLink {...props} />}
     {focus.kind === "delivery" ?
       <button type="button" className={inbound && !active ? s.primary : s.link} onClick={() => go("batch", batch.id)}>
-        <Factory size={16} /> Open factory
+        <Factory size={16} /> {t("openFactory")}
       </button> :
-      active && <button className={s.link} onClick={() => go("delivery", batch.id)}><MapPinned size={16} /> Show on map</button>}
+      active && <button className={s.link} onClick={() => go("delivery", batch.id)}><MapPinned size={16} /> {t("onMap")}</button>}
   </>;
 }

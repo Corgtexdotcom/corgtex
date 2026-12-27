@@ -359,7 +359,7 @@ function StockBalance(props: HoldProps) {
   const held = stock.holds.reduce((total, row) => total + row.count, 0);
   return <section className={s.balance} aria-label={t("stock")}>
     <h4>{t("stockFrom", { supplier: batch.supplier })}</h4>
-    <small>{count(batch.expectedUnits - stock.due)} {t("of")} {count(batch.expectedUnits)} {flow.unit} {t("received")}</small>
+    <small>{t("arrivedPart", { count: count(batch.expectedUnits - stock.due), expected: count(batch.expectedUnits), unit: flow.unit })}</small>
     {held > 1 && stock.holds.map(row => <strong className={s.heldTotal} key={row.stage}>
       {count(row.units)} {t("held")} · {flow.stages[row.stage].name}
     </strong>)}
@@ -446,7 +446,7 @@ function PartialReceipts(props: ReceiptLinksProps) {
       <StockBalance {...props} busy={busy || loading} turn={n => change(page.page, n)} />
       {page.items.map(item => <a key={item.id} href={link(item.id)}>
         <span className={s.grow}>{item.label}
-          <small><time dateTime={item.at}>{when.format(new Date(item.at))}</time> · {count(item.received)} {flow.unit} {t("received")}</small>
+          <small><time dateTime={item.at}>{when.format(new Date(item.at))}</time> · {t("received", { count: count(item.received), unit: flow.unit })}</small>
           <strong data-loss={!!item.scrap || undefined}>
             {statusLabel(flow, item, true)}
             {(item.status === "active" || item.status === "held") && ` · ${flow.stages[item.stage].name}`}
@@ -538,9 +538,9 @@ function BatchDetails(props: BatchProps) {
   const closed = !transit && (batch.status === "shipped" || batch.status === "rejected");
   const untracked = !service && batch.status === "shipped" && batch.delivery?.direction !== "outbound";
   if (!untracked && props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
-    <small className={s.eyebrow}>Inbound · Received</small>
+    <small className={s.eyebrow}>{t("inbound")} · {t("receivedStatus")}</small>
     <h2 tabIndex={-1}>{batch.label}</h2>
-    <p>{count(batch.received)} {flow.unit} received at {batch.delivery.destination}</p>
+    <p>{t("atStage", { count: count(batch.received), unit: flow.unit, stage: batch.delivery.destination })}</p>
     <Shipment {...props} />
     <ReceiptLinks {...props} />
   </>;
