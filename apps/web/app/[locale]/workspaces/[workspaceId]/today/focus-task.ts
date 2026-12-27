@@ -9,6 +9,7 @@ export type FocusDetail = {
   proposal?: WorldTask["proposal"];
   batches?: WorldTask["batches"];
   practices?: WorldTask["practices"];
+  reviews?: WorldTask["reviews"];
   agreement?: WorldTask["agreement"];
   invitations?: WorldTask["invitations"];
   canEdit: boolean;

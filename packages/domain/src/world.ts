@@ -239,6 +239,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     agreement: current.taskAgreement ?? null,
     batches: current.taskBatches,
     practices: current.taskPractices,
+    reviews: current.taskReviews,
     invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({

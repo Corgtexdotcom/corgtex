@@ -72,6 +72,12 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
+.reviewWork { margin-block-start: 20px; padding-inline: 4px; }
+.reviewWork > a { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.reviewWork > p { margin-top: 10px; }
+.reviewWork summary { color: var(--accent); font-weight: 600; cursor: pointer; }
+.reviewWork form { margin-block-start: 8px; }
+.reviewWork :is(input, textarea, summary, button, a) { scroll-margin-block: 96px; }
 .surface[disabled] button { opacity: .6; }
 .toolbar {
   display: grid;

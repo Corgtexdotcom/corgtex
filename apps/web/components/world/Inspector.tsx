@@ -438,7 +438,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     {current?.agreement && <TaskAgreement agreement={current.agreement}
       historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
-    {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} newTab />}
+    {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {base && current && <TaskInvitations base={base} task={current} />}
     {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}

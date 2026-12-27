@@ -66,6 +66,11 @@
     "authority": "An administrator can record a new rule. You can still find existing agreements and take part when you’re eligible."
   },
   "agentReview": {
+    "work": "Tasks from this review",
+    "workHint": "Write a task for yourself, then offer it to a teammate. The draft stays separate and the agent receives no feedback.",
+    "createTask": "Create shared task",
+    "openTask": "Open task",
+    "outcome": "View outcome",
     "title": "Questions from AI colleagues",
     "open": "Review question {number}",
     "openRevised": "Review revised draft {number}",
@@ -769,6 +774,9 @@
     }
   },
   "actions": {
+    "reviewDraft": "Return to my agent review",
+    "reviewReceipt": "View my saved guidance",
+    "reviewNewTab": "new tab",
     "viewAgreedTerms": "View agreed terms",
     "decisionRevision": "Revision {number}",
     "checkDecision": "Check current terms and fallback",

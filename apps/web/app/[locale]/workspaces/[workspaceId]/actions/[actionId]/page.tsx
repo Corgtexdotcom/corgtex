@@ -374,8 +374,8 @@ export default async function ActionDetailPage({
 
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
-        <TaskSources base={base} batches={action.taskBatches} practices={action.taskPractices} />
-        {!!action.taskPractices?.length && action.assigneeMemberId === membership?.id
+        <TaskSources base={base} batches={action.taskBatches} practices={action.taskPractices} reviews={action.taskReviews} />
+        {(!!action.taskPractices?.length || !!action.taskReviews?.length) && action.assigneeMemberId === membership?.id
           && (action.status === "OPEN" || action.status === "IN_PROGRESS") && await canOpenWorld(actor, workspaceId) && (
           <a className="nr-link" href={base + "/world?action=" + encodeURIComponent(action.id)}>{t("openInWorld")}</a>
         )}

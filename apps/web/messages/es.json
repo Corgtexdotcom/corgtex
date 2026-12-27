@@ -66,6 +66,11 @@
     "authority": "Un administrador puede registrar una nueva regla. Puedes buscar los acuerdos existentes y participar cuando te corresponda."
   },
   "agentReview": {
+    "work": "Tareas de esta revisión",
+    "workHint": "Crea una tarea para ti y luego ofrécela a un compañero. El borrador queda aparte y el agente no recibe comentarios.",
+    "createTask": "Crear tarea compartida",
+    "openTask": "Abrir tarea",
+    "outcome": "Ver resultado",
     "title": "Preguntas de agentes de IA",
     "open": "Revisar pregunta {number}",
     "openRevised": "Revisar el borrador actualizado {number}",
@@ -769,6 +774,9 @@
     }
   },
   "actions": {
+    "reviewDraft": "Volver a mi revisión con el agente",
+    "reviewReceipt": "Ver mis indicaciones guardadas",
+    "reviewNewTab": "pestaña nueva",
     "viewAgreedTerms": "Ver condiciones acordadas",
     "decisionRevision": "Revisión {number}",
     "checkDecision": "Consultar las condiciones vigentes y la alternativa",

@@ -13,6 +13,9 @@ const copy = {
     followUp: "Confirm the next handoff",
     followUpNote: "What needs checking, and who needs the result?",
     linked: "The World link appears only for people with access. Keep restricted details out of shared notes.",
+    reviewHint: "Only you can follow the link back to this review while you have access. Leave private details out of the title and notes.",
+    checkReview: "Check this review and its tasks before trying again.",
+    reopenReview: "Reopen review",
     decision: "The task links to this decision. Check the current terms before acting.",
     review: "Reopen decision",
     changed: "We couldn’t confirm the task. Check the decision and any linked work before trying again.",
@@ -35,6 +38,9 @@ const copy = {
     followUp: "Confirmar el próximo traspaso",
     followUpNote: "¿Qué hay que revisar y quién necesita el resultado?",
     linked: "Solo verán el enlace a Mundo quienes tengan acceso. Evita incluir información restringida en las notas compartidas.",
+    reviewHint: "Solo tú puedes volver a esta revisión desde la tarea mientras tengas acceso. No incluyas información privada en el título ni en las notas.",
+    checkReview: "Comprueba esta revisión y sus tareas antes de volver a intentarlo.",
+    reopenReview: "Volver a la revisión",
     decision: "La tarea enlaza a esta decisión. Consulta las condiciones vigentes antes de actuar.",
     review: "Volver a la decisión",
     changed: "No pudimos confirmar la tarea. Revisa la decisión y el trabajo vinculado antes de volver a intentarlo.",
@@ -52,10 +58,12 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId, batchId, practice }: {
+export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId }: {
   workspaceId: string; base: string; memberId: string; batchId?: string; practice?: OwnWorkInput["practice"];
+  reviewStepId?: string;
 }) {
   const t = copy[useLocale() === "es" ? "es" : "en"];
+  const followUp = batchId || practice || reviewStepId;
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Exclude<OwnWorkResult["status"], "saved">>();
@@ -76,7 +84,8 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice }: {
       if (!uncertain.current) {
         const fields = new FormData(event.currentTarget);
         uncertain.current = {
-          workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }), ...(practice && { practice }),
+          workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
+          ...(practice && { practice }), ...(reviewStepId && { reviewStepId }),
           title: String(fields.get("title")), bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
       }
@@ -96,12 +105,13 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice }: {
 
   return (
     <form method="post" onSubmit={submit} className={styles.form} data-own-work data-ready={ready} aria-busy={pending}>
+      {reviewStepId && <p>{t.reviewHint}</p>}
       <fieldset disabled={!ready || pending || stopped || error === "failed"}>
         <label>{t.title}
-          <input name="title" required maxLength={160} placeholder={batchId || practice ? t.followUp : t.example} />
+          <input name="title" required maxLength={160} placeholder={followUp ? t.followUp : t.example} />
         </label>
         <label>{t.note}
-          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={batchId || practice ? t.followUpNote : t.noteExample} />
+          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={followUp ? t.followUpNote : t.noteExample} />
         </label>
         <label>{t.due}
           <input name="dueAt" type="date" max="9999-12-31" />
@@ -109,7 +119,9 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice }: {
       </fieldset>
       <p>{t.audience}{batchId && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
       {error && <div className="form-message form-message-error" role="alert">
-        {stopped && practice ? <>{t.changed} <a className="nr-link"
+        {stopped && reviewStepId ? <>{t.checkReview} <a className="nr-link"
+          href={base + "/today?focus=1&question=" + encodeURIComponent(reviewStepId)}>{t.reopenReview}</a></>
+          : stopped && practice ? <>{t.changed} <a className="nr-link"
           href={base + "/practices?case=" + encodeURIComponent(practice.caseId)}>{t.review}</a></>
           : <>{t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}</>}
       </div>}

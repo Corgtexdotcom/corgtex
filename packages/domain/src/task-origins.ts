@@ -9,14 +9,21 @@ type Tx = Prisma.TransactionClient;
 export const batchPrefix = "world-batch:";
 export const practicePrefix = "practice:";
 
-export async function taskOrigins(workspaceId: string, actionId: string) {
+// A shared Action does not share the reviewer's bookmark. Only the publisher
+// may resolve it, and the checkpoint still needs its own current access check.
+export const reviewPrefix = (userId: string) => "agent-review:" + userId + ":";
+
+export async function taskOrigins(workspaceId: string, actionId: string, actor: AppActor) {
   const rows = await prisma.actionCreationSource.findMany({
     where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { not: null } },
     select: { sourceGroupId: true },
   });
   const ids = (prefix: string) => rows.flatMap(({ sourceGroupId }) =>
     sourceGroupId?.startsWith(prefix) ? [sourceGroupId.slice(prefix.length)] : []);
-  return { batches: ids(batchPrefix), practices: ids(practicePrefix) };
+  return {
+    batches: ids(batchPrefix), practices: ids(practicePrefix),
+    reviews: actor.kind === "user" ? ids(reviewPrefix(actor.user.id)) : [],
+  };
 }
 
 export async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, groupId: string) {
