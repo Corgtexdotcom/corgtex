@@ -543,9 +543,13 @@ function BatchDetails(props: BatchProps) {
       <BatchFocusLink {...props} />
     </div>}
     {service && !closed && <>
-      {batch.serviceUpdate && <div className={s.block} data-service-update={batch.serviceUpdate.kind}>
-        <h3>{batch.serviceUpdate.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
-        <p dir="auto">{batch.serviceUpdate.note}</p>
+      {batch.requestedChange && <div className={s.block}>
+        <h3>Check the requested change</h3>
+        <p dir="auto">{batch.requestedChange}</p>
+      </div>}
+      {(batch.serviceUpdate || batch.requestedChange) && <div className={s.block} data-service-update={batch.serviceUpdate?.kind ?? "handoff"}>
+        <h3>{batch.serviceUpdate?.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
+        <p dir="auto">{batch.serviceUpdate?.note ?? "No handoff note was recorded."}</p>
       </div>}
       {!batch.question && <BatchFocusLink {...props} />}
     </>}

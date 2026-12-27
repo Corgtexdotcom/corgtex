@@ -98,9 +98,13 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
           <strong>{(!service || review.units > 1) && `${review.units.toLocaleString(locale)} ${review.unit} · `}{review.stage}</strong>
           {service?.question && <strong>{t.held}</strong>}
           {review.question && <p dir="auto">{review.question}</p>}
-          {service?.update && <div>
-            <strong>{t[service.update.kind]}</strong>
-            <p dir="auto">{service.update.note}</p>
+          {service?.requestedChange && <div>
+            <strong>{t.reviewChange}</strong>
+            <p dir="auto">{service.requestedChange}</p>
+          </div>}
+          {(service?.update || service?.requestedChange) && <div>
+            <strong>{t[service.update?.kind ?? "handoff"]}</strong>
+            <p dir="auto">{service.update?.note ?? t.noHandoffNote}</p>
           </div>}
           {review.proposedUnits !== null && <div>
             <strong>{t.proposed}</strong>

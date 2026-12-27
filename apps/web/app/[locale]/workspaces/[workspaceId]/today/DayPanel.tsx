@@ -192,11 +192,15 @@ function ClientRequests({ day, base }: Pick<SectionProps, "day" | "base">) {
                 <b className={styles.requestState}>{t("decisionNeeded")}</b>
                 <span dir="auto" className={styles.requestNote}>{item.question}</span>
               </>}
-              {item.update && <>
-                <b className={styles.requestState}>{t(context)}</b>
-                <span dir="auto" className={styles.requestNote}>{item.update.note}</span>
+              {item.requestedChange && <>
+                <b className={styles.requestState}>{t("reviewChange")}</b>
+                <span dir="auto" className={styles.requestNote}>{item.requestedChange}</span>
               </>}
-              {!item.question && !item.update && <b className={styles.requestState}>{t("readyForYou")}</b>}
+              {(item.update || item.requestedChange) && <>
+                <b className={styles.requestState}>{t(context)}</b>
+                <span dir="auto" className={styles.requestNote}>{item.update?.note ?? t("missingHandoff")}</span>
+              </>}
+              {!item.question && !item.update && !item.requestedChange && <b className={styles.requestState}>{t("readyForYou")}</b>}
               <span className={styles.category}>{t("reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
             </a>
           );

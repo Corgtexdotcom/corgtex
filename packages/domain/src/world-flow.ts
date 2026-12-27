@@ -93,6 +93,8 @@ export type WorldBatch = WorldBatchState & {
   // The current dispatch role can follow up without reopening a closed lot.
   untrackedDispatchAt?: string;
   serviceUpdate?: ServiceUpdate;
+  // The change being checked on this resubmission, even without a handoff note.
+  requestedChange?: string;
   // Only for the current last desk. This records internal completion, not client acceptance.
   serviceResult?: { completedAt: string; correction?: { requested: string; handoff?: string } };
   // Project the original order, receipt links and dispatch estimate from the ledger.

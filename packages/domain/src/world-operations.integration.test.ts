@@ -224,11 +224,18 @@ describe("World production operations", () => {
     const resubmit = { ...advance(batchId, 4, 1), note: response.note };
     const saved = await command(owner.actor, workspaceId, resubmit);
     expect(await command(owner.actor, workspaceId, resubmit)).toEqual(saved);
-    expect(await requests(partner)).toMatchObject([{ id: batchId, stage: "Review", update: response }]);
+    expect(await requests(partner)).toMatchObject([{
+      id: batchId, stage: "Review", update: response, requestedChange: correction.note,
+    }]);
+    expect((await readWorldUpdate(partner.actor, workspaceId, { part: "operations", batchId })).changes.selectedBatch)
+      .toMatchObject({ requestedChange: correction.note, serviceUpdate: response, canAct: true });
     expect(await selection()).toMatchObject({ version: 5, canAct: false, serviceUpdate: response });
+    expect((await selection())?.requestedChange).toBeUndefined();
     await command(partner.actor, workspaceId, advance(batchId, 5, 1));
     expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Publish", update: undefined }]);
+    expect((await requests(owner))[0].requestedChange).toBeUndefined();
     expect((await selection())?.serviceUpdate).toBeUndefined();
+    expect((await selection())?.requestedChange).toBeUndefined();
     await command(owner.actor, workspaceId, advance(batchId, 6, 1));
     expect(await requests(owner)).toEqual([]);
     expect(await requests(partner)).toEqual([]);
@@ -271,8 +278,15 @@ describe("World production operations", () => {
     expect((await result(partner))?.canAct).toBe(false);
     await command(owner.actor, workspaceId, advance(batchId, 7));
     for (let i = 8; i < 16; i += 2) await decide(i, "Checked draft", "release");
+    const review = await result(partner);
+    expect(review?.requestedChange).toBe("Second correction");
+    expect(review?.serviceUpdate).toBeUndefined();
+    expect(review?.serviceResult).toBeUndefined();
+    expect((await readRoleWork(partner.actor, workspaceId, partner.memberId))?.requests?.items)
+      .toMatchObject([{ id: batchId, requestedChange: "Second correction", update: undefined }]);
     await command(partner.actor, workspaceId, advance(batchId, 16));
     const done = await result(partner);
+    expect(done?.requestedChange).toBeUndefined();
     expect(done?.events).toHaveLength(8);
     expect(done?.serviceResult?.correction).toEqual({ requested: "Second correction" });
     expect(done?.canAct).toBe(false);

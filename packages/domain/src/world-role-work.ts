@@ -4,7 +4,9 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import { batchState, serviceUpdate } from "./world-flow";
-import { arrivalOrder, inTransit, readableFlows, serviceOpening } from "./world-operations";
+import {
+  arrivalOrder, inTransit, readableFlows, serviceContext, serviceOpening, serviceReview, type ServiceHistory,
+} from "./world-operations";
 
 type Tx = Prisma.TransactionClient;
 type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
@@ -155,21 +157,21 @@ async function stockAtStage(tx: Tx, workspaceId: string, { stock }: Routes, page
 
 async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes, page: number) {
   if (!services.size) return null;
-  const rows = await tx.$queryRaw<(Load & { version: number | null; command: Prisma.JsonValue })[]>`
-    SELECT b.id, b."flowId", b.label, opening.version, b.state, opening.command
+  const rows = await tx.$queryRaw<(Load & ServiceHistory)[]>`
+    SELECT b.id, b."flowId", b.label, opening.version, b.state, opening.command,
+      prior.command AS "previousCommand", prior.version AS "previousVersion"
     FROM "WorldBatch" b ${assignedStages(services)}
-    ${serviceOpening}
+    ${serviceReview}
     WHERE b."workspaceId" = ${workspaceId} AND NOT b.closed AND b.state->>'status' IN ('held','active')
     ORDER BY CASE WHEN b.state->>'status' = 'held' THEN 0
       WHEN opening.command->>'decision' = 'rework' THEN 1 ELSE 2 END, b."updatedAt", b.id
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
-  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, command, version }) => {
+  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, ...history }) => {
     const { stage, supplier, question, units } = readState(state);
     const route = services.get(flowId + "/" + stage);
     invariant(route, 409, "SOURCE_CHANGED", "Request stage changed.");
-    const update = version === null ? undefined : serviceUpdate(command, id, version);
-    return { id, label, requester: supplier, question, update, units, unit: route.unit, stage: route.stage,
+    return { id, label, requester: supplier, question, ...serviceContext(id, history), units, unit: route.unit, stage: route.stage,
       flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };

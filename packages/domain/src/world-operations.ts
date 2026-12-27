@@ -357,17 +357,40 @@ export const serviceOpening = Prisma.sql`
     ORDER BY e.version DESC LIMIT 1
   ) opening ON true`;
 
+// Only the immediately preceding stage change can explain this submission.
+// Ignore holds and releases, but never reach past a later advance for an old request.
+export const serviceReview = Prisma.sql`
+  ${serviceOpening}
+  LEFT JOIN LATERAL (
+    SELECT e.command, e.version FROM "WorldFlowEvent" e
+    WHERE opening.command->>'kind' = 'advance' AND b.state->>'reworks' <> '0'
+      AND e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
+      AND e.version < opening.version
+      AND (e.command->>'kind' = 'advance' OR e.command->>'decision' = 'rework')
+    ORDER BY e.version DESC LIMIT 1
+  ) prior ON true`;
+
+export type ServiceHistory = {
+  command: Prisma.JsonValue; version: number | null;
+  previousCommand: Prisma.JsonValue; previousVersion: number | null;
+};
+
+export function serviceContext(id: string, history: ServiceHistory) {
+  const { command, version, previousCommand, previousVersion } = history;
+  const update = version === null ? undefined : serviceUpdate(command, id, version);
+  const previous = previousVersion === null ? undefined : serviceUpdate(previousCommand, id, previousVersion);
+  return { update, ...(previous?.kind === "returned" && { requestedChange: previous.note }) };
+}
+
 async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
-  const updates = new Map<string, WorldBatch["serviceUpdate"]>();
+  const updates = new Map<string, ReturnType<typeof serviceContext>>();
   if (!ids.length) return updates;
-  const rows = await tx.$queryRaw<Pick<Turn, "batchId" | "command" | "version">[]>`
-    SELECT b.id AS "batchId", opening.command, opening.version
-    FROM "WorldBatch" b ${serviceOpening}
+  const rows = await tx.$queryRaw<(ServiceHistory & { id: string })[]>`
+    SELECT b.id, opening.command, opening.version, prior.command AS "previousCommand", prior.version AS "previousVersion"
+    FROM "WorldBatch" b ${serviceReview}
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND NOT b.closed
       AND opening.version IS NOT NULL`;
-  for (const { batchId, command, version } of rows) {
-    if (batchId) updates.set(batchId, serviceUpdate(command, batchId, version));
-  }
+  for (const row of rows) updates.set(row.id, serviceContext(row.id, row));
   return updates;
 }
 
@@ -524,8 +547,9 @@ export async function readWorldOperations(
       const last = events.at(-1);
       const completedAt = flow.finish === "complete" && data.status === "shipped" && !data.delivery
         && data.stage === flow.stages.length - 1 && access.assigned(current) && last?.version === version && last.at;
-      const update = updates.get(id);
+      const { update, requestedChange } = updates.get(id) ?? {};
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
+        ...(canAct && requestedChange && { requestedChange }),
         ...(dispatch && data.delivery?.direction === "outbound" && data.delivery.arrivedAt && { canReviewDelivery: true }),
         ...(dispatch && data.delivery?.direction !== "outbound" && last?.version === version && { untrackedDispatchAt: last.at }),
         ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
