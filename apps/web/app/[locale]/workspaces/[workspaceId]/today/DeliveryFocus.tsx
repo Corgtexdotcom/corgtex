@@ -5,6 +5,7 @@ import { useLocale } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { holdQuestion } from "@/components/world/hold";
 import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
+import { ServiceResultNotes } from "@/components/world/ServiceResultNotes";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import { focusCopy } from "./focus-copy";
 import { loadFocusDelivery, type DeliverySelection } from "./focus-delivery";
@@ -164,11 +165,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
         {completed && <div className={styles.decision} data-service-result>
-          {completed.result.correction && <>
-            <div><strong>{t.latestChange}</strong><p dir="auto">{completed.result.correction.requested}</p></div>
-            <div><strong>{t.nextHandoff}</strong><p dir="auto">{completed.result.correction.handoff ?? t.noHandoffNote}</p></div>
-          </>}
-          <p>{t.internalOnly}</p>
+          <ServiceResultNotes result={completed.result} stage={completed.stage} />
           <a href={worldLink(batchId)}>{t.viewActivity}<ChevronRight size={16} aria-hidden /></a>
         </div>}
         {trip?.holds && trip.holds.units > 0 &&

@@ -98,7 +98,12 @@ export type WorldBatch = WorldBatchState & {
   // The change being checked on this resubmission, even without a handoff note.
   requestedChange?: string;
   // Only for the current last desk. This records internal completion, not client acceptance.
-  serviceResult?: { completedAt: string; correction?: { requested: string; handoff?: string } };
+  serviceResult?: {
+    completedAt: string;
+    correction?: { requested: string; handoff?: string };
+    // Omitted when there was no separate final handoff. Null means that move had no note.
+    finalHandoff?: string | null;
+  };
   // Project the original order, receipt links and dispatch estimate from the ledger.
   expectedUnits?: number;
   sourceBatchId?: string;

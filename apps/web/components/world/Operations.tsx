@@ -5,6 +5,7 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { holdOptions, holdQuestion } from "./hold";
 import { OwnWork } from "@/components/OwnWork";
 import { BatchWorkLinks } from "./BatchWorkLinks";
+import { ServiceResultNotes } from "./ServiceResultNotes";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
@@ -522,6 +523,7 @@ function BatchFollowUps({ batch, base, data, focusEnabled }: BatchProps) {
 function BatchDetails(props: BatchProps) {
   const statusLabel = useBatchStatus();
   const t = useTranslations("world");
+  const day = useTranslations("memberDay");
   const locale = useLocale();
   const count = useFormatter().number;
   const { batch, flow } = props;
@@ -553,25 +555,21 @@ function BatchDetails(props: BatchProps) {
       {t(service ? "incomplete" : "loss", { units: count(batch.scrap), unit: flow.unit })}
     </small>}
     {service && batch.serviceResult && <div className={s.block} data-service-result>
-      <h3>Completed internally</h3>
-      <time dateTime={batch.serviceResult.completedAt}>{when.format(new Date(batch.serviceResult.completedAt))}</time>
-      {batch.serviceResult.correction && <>
-        <strong>Last change requested</strong>
-        <p dir="auto">{batch.serviceResult.correction.requested}</p>
-        <strong>Next handoff</strong>
-        <p dir="auto">{batch.serviceResult.correction.handoff ?? "No handoff note was recorded."}</p>
-      </>}
-      <small>This records the team’s work. It doesn’t confirm client acceptance.</small>
+      <h3>{day("completedInternally")}</h3>
+      <time dateTime={batch.serviceResult.completedAt}>
+        {new Intl.DateTimeFormat(locale, dateOptions).format(new Date(batch.serviceResult.completedAt))}
+      </time>
+      <ServiceResultNotes result={batch.serviceResult} stage={stage.name} />
       <BatchFocusLink {...props} />
     </div>}
     {service && !closed && <>
       {batch.requestedChange && <div className={s.block}>
-        <h3>Check the requested change</h3>
+        <h3>{day("reviewChange")}</h3>
         <p dir="auto">{batch.requestedChange}</p>
       </div>}
       {(batch.serviceUpdate || batch.requestedChange) && <div className={s.block} data-service-update={batch.serviceUpdate?.kind ?? "handoff"}>
-        <h3>{batch.serviceUpdate?.kind === "returned" ? "Changes requested" : "Handoff note"}</h3>
-        <p dir="auto">{batch.serviceUpdate?.note ?? "No handoff note was recorded."}</p>
+        <h3>{day(batch.serviceUpdate?.kind === "returned" ? "changesRequested" : "handoffNoteLabel")}</h3>
+        <p dir="auto">{batch.serviceUpdate?.note ?? day("missingHandoff")}</p>
       </div>}
       {!batch.question && <BatchFocusLink {...props} />}
     </>}

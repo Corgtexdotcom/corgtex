@@ -231,17 +231,18 @@ describe("World production operations", () => {
       .toMatchObject({ requestedChange: correction.note, serviceUpdate: response, canAct: true });
     expect(await selection()).toMatchObject({ version: 5, canAct: false, serviceUpdate: response });
     expect((await selection())?.requestedChange).toBeUndefined();
-    await command(partner.actor, workspaceId, advance(batchId, 5, 1));
-    expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Publish", update: undefined }]);
+    const finalHandoff = "Use proof 7 for print. Client signoff is pending.";
+    await command(partner.actor, workspaceId, { ...advance(batchId, 5, 1), note: finalHandoff });
+    expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Publish", update: { note: finalHandoff } }]);
     expect((await requests(owner))[0].requestedChange).toBeUndefined();
-    expect((await selection())?.serviceUpdate).toBeUndefined();
+    expect((await selection())?.serviceUpdate).toEqual({ kind: "handoff", note: finalHandoff });
     expect((await selection())?.requestedChange).toBeUndefined();
     await command(owner.actor, workspaceId, advance(batchId, 6, 1));
     expect(await requests(owner)).toEqual([]);
     expect(await requests(partner)).toEqual([]);
     const done = await selection();
     expect(done?.serviceUpdate).toBeUndefined();
-    expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at,
+    expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at, finalHandoff,
       correction: { requested: correction.note, handoff: response.note } });
     expect((await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup?.items)
       .toMatchObject([{ id: batchId, requester: "North Gallery", completedAt: done?.events.at(-1)?.at }]);
@@ -289,6 +290,7 @@ describe("World production operations", () => {
     expect(done?.requestedChange).toBeUndefined();
     expect(done?.events).toHaveLength(8);
     expect(done?.serviceResult?.correction).toEqual({ requested: "Second correction" });
+    expect(done?.serviceResult).not.toHaveProperty("finalHandoff");
     expect(done?.canAct).toBe(false);
     expect((await result(admin))?.serviceResult).toBeUndefined();
     expect((await result(owner))?.serviceResult).toBeUndefined();
@@ -332,6 +334,33 @@ describe("World production operations", () => {
     expect(await requests(partner)).toEqual([]);
     expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Close", update: undefined }]);
     expect((await selected())?.serviceUpdate).toBeUndefined();
+  });
+
+  it("keeps the final handoff through loss approval and never fills a blank note from an earlier stage", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, {
+      ...create, finish: "complete", stages: [create.stages[0], { ...create.stages[0], name: "Edit" }, create.stages[2]],
+    });
+    for (const note of ["Print the revised guide.", undefined]) {
+      const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+      if (!batchId) throw new Error("Missing request");
+      await command(owner.actor, workspaceId, { ...advance(batchId, 1), note: "Superseded draft" });
+      await command(owner.actor, workspaceId, { ...advance(batchId, 2), ...(note && { note }) });
+      for (let i = 3; i < 11; i += 2) {
+        await command(partner.actor, workspaceId, { kind: "hold", batchId, version: i, question: "Check count", requestId: randomUUID() });
+        await command(partner.actor, workspaceId, { kind: "resolve", batchId, version: i + 1,
+          decision: "release", note: "Count checked.", requestId: randomUUID() });
+      }
+      await command(partner.actor, workspaceId, advance(batchId, 11, 90));
+      await command(partner.actor, workspaceId, { kind: "resolve", batchId, version: 12,
+        decision: "release", note: "Loss accepted.", requestId: randomUUID() });
+      const result = async (person: typeof owner) =>
+        (await read(person.actor, workspaceId, visible, { batchId })).selectedBatch;
+      const done = await result(partner);
+      expect(done?.events[0].version).toBeGreaterThan(3);
+      expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at, finalHandoff: note ?? null });
+      expect((await result(owner))?.serviceResult).toBeUndefined();
+    }
   });
 
   it("refreshes the visible stage owners with authority after a transfer without loading unrelated work", async () => {
