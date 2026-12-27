@@ -172,6 +172,16 @@
 .reviews button { scroll-margin-block: 90px; }
 .reviews .item { border: 1px solid var(--line); padding: 9px 11px; }
 .reviews .item[aria-pressed=true] { border-color: var(--teal); }
+.reviewPair { border: 1px solid var(--line); border-radius: 12px; }
+.reviewPair .item { border: 0; }
+.reviewPair:has([aria-pressed=true]) { border-color: var(--teal); }
+.reviewPair [data-revision] {
+  min-height: 44px;
+  width: 100%;
+  padding: 7px 11px;
+  border-top: 1px solid var(--line);
+  scroll-margin-block: 92px;
+}
 @container (max-width: 975px) {
   .header { padding: 12px; gap: 6px; }
   .root .brand { font-size: 16px; gap: 7px; }

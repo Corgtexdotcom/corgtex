@@ -226,6 +226,32 @@ describe("member views", () => {
     expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("Studio hours");
   });
 
+  it.each(["en", "es"] as const)("pairs saved feedback by checkpoint when same-title drafts finish out of order in %s", locale => {
+    const day = example("today");
+    day.questions = {
+      items: ["second", "first"].map(stepId => ({ name: "Mira", title: "Studio hours", stepId, askedAt: now, canReply: true })),
+      revisions: [
+        { stepId: "early", nextStepId: "first", status: "ready", name: "Mira", title: "Studio hours", submittedAt: now },
+        { stepId: "late", nextStepId: "second", status: "ready", name: "Mira", title: "Studio hours", submittedAt: now },
+        { stepId: "older", status: "ready", name: "Mira", title: "Studio hours", submittedAt: now },
+      ],
+      more: true,
+    };
+    const html = render(day, locale, true);
+    const copy = (locale === "en" ? en : es).agentReview;
+    for (const [draft, receipt, number] of [["second", "late", "1"], ["first", "early", "2"]]) {
+      const card = html.split(`data-review-pair="${draft}"`)[1].split("</div>")[0];
+      expect(card).toContain(`question=${draft}"`);
+      expect(card).toContain(`question=${receipt}"`);
+      expect(card).toContain(copy.feedbackFor.replace("{number}", number));
+      expect(html.split(`question=${receipt}"`)).toHaveLength(2);
+    }
+    const history = html.split("data-agent-revisions")[1];
+    expect(history).toContain('question=older"');
+    expect(history).not.toContain("data-review-pair");
+    expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("data-review-pair");
+  });
+
   it.each(["en", "es"] as const)("separates a decision from usable stock at the next stage in %s", locale => {
     const day = example("today");
     day.starter = { memberId: "viewer", admin: false, hasPeer: true };

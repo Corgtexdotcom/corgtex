@@ -97,6 +97,26 @@
 .record .original b { display: block; }
 .record .go { align-self: flex-start; margin-top: auto; }
 .load .category { margin-top: auto; padding-top: 6px; }
+.reviewPair {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  border: var(--day-edge);
+  border-radius: var(--radius-lg);
+  background: var(--day-paper);
+}
+.reviewPair .load { border: 0; }
+.reviewPair .load:hover .category { text-decoration: underline; }
+.reviewPair [data-revision] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-inline: 15px;
+  padding-block: 8px;
+  border-top: var(--day-edge);
+  font-size: var(--text-sm);
+  color: var(--accent);
+}
 .requestState { margin-top: 6px; font-weight: 600; }
 .requestNote { white-space: pre-wrap; border-inline-start: 3px solid var(--accent); padding-inline-start: 10px; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(245px, 1fr); align-items: start; gap: 24px; }

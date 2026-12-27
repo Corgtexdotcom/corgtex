@@ -68,6 +68,11 @@
   "agentReview": {
     "title": "Preguntas de agentes de IA",
     "open": "Revisar pregunta {number}",
+    "openRevised": "Revisar el borrador actualizado {number}",
+    "feedbackFor": "Tus indicaciones para el borrador {number}",
+    "draft": "Borrador {number}",
+    "revised": "Borrador actualizado {number}",
+    "submission": "Respuesta {number}",
     "more": "Mostrar más ({count})",
     "limited": "Se muestran hasta seis preguntas recientes por agente. Las anteriores aparecen a medida que respondes.",
     "back": "Volver a Hoy",

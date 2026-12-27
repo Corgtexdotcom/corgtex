@@ -68,6 +68,11 @@
   "agentReview": {
     "title": "Questions from AI colleagues",
     "open": "Review question {number}",
+    "openRevised": "Review revised draft {number}",
+    "feedbackFor": "Your feedback for draft {number}",
+    "draft": "Draft {number}",
+    "revised": "Revised draft {number}",
+    "submission": "Reply {number}",
     "more": "Show more ({count})",
     "limited": "Up to six recent questions per agent are shown. Earlier questions appear as you reply.",
     "back": "Back to Today",

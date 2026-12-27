@@ -1,5 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
+import { AgentReviewPair } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
@@ -504,13 +505,15 @@ function AgentEditor({ agent, review, text, busy, send, edit, submitted }: {
 
 function RevisionLinks({ agent, base }: { agent: Colleague; base: string }) {
   const t = useTranslations("agentReview");
+  const history = agent.revisions?.filter(item => !item.nextStepId);
+  if (!history?.length) return null;
   return <div className={s.reviews} data-agent-revisions role="group" aria-label={t("history")}>
     <h3>{t("history")}</h3>
-    {agent.revisions?.map(item => (
+    {history.map((item, i) => (
       <a key={item.stepId} className={s.item} data-revision={item.stepId} data-revision-status={item.status}
         href={base + "/today?focus=1&question=" + encodeURIComponent(item.stepId)}>
         <span className={s.grow}><bdi>{item.title}</bdi>
-          <small>{t(`revision.${item.status}`)} · <time dateTime={item.submittedAt}>{reviewTime.format(new Date(item.submittedAt))} UTC</time></small>
+          <small>{t("submission", { number: i + 1 })} · {t(`revision.${item.status}`)} · <time dateTime={item.submittedAt}>{reviewTime.format(new Date(item.submittedAt))} UTC</time></small>
         </span>
         <ArrowRight size={16} aria-hidden />
       </a>
@@ -519,6 +522,8 @@ function RevisionLinks({ agent, base }: { agent: Colleague; base: string }) {
 }
 
 function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent: Colleague }) {
+  const t = useTranslations("agentReview");
+  const paired = focusEnabled && base ? agent.revisions?.filter(item => item.nextStepId) : undefined;
   const [selection, select] = useState<string | null>(agent.stepId);
   const [notes, setNotes] = useState(() => new Map<string, string>());
   const { reviews, canCompose, asking, expired, displaced, chosen, editor, inspect } = agentPanel(agent, selection, notes);
@@ -541,14 +546,19 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
     <small className={s.eyebrow}>{agent.external ? "External agent" : "AI colleague"}</small>
     <h2><Bot size={23} /> {agent.name}</h2>
     <p className={s.muted}>{agent.key.replaceAll("-", " ")} · {agentStatus[agent.status]}</p>
-    {reviews.length > 0 && (reviews.length > 1 || canCompose) && <div className={s.reviews} role="group" aria-label="Choose a draft">
-      {reviews.map((item, index) => <button key={item.stepId} className={s.item} disabled={busy}
-        aria-pressed={item === chosen} onClick={() => select(item.stepId)}>
-        <span className={s.grow}>{item.review.split("\n", 1)[0].slice(0, 110)}
-          <small>Draft {index + 1} · <time dateTime={item.askedAt}>{reviewTime.format(new Date(item.askedAt))} UTC</time></small>
-        </span>
-        {item === chosen && <Check size={16} aria-hidden />}
-      </button>)}
+    {reviews.length > 0 && (reviews.length > 1 || canCompose || !!paired?.length) && <div className={s.reviews} role="group" aria-label="Choose a draft">
+      {reviews.map((item, index) => {
+        const original = paired?.find(r => r.nextStepId === item.stepId)?.stepId;
+        return <AgentReviewPair key={item.stepId} base={base} stepId={item.stepId} original={original}
+          number={index + 1} className={s.reviewPair}>
+          <button className={s.item} disabled={busy} aria-pressed={item === chosen} onClick={() => select(item.stepId)}>
+            <span className={s.grow}>{item.review.split("\n", 1)[0].slice(0, 110)}
+              <small>{t(original ? "revised" : "draft", { number: index + 1 })} · <time dateTime={item.askedAt}>{reviewTime.format(new Date(item.askedAt))} UTC</time></small>
+            </span>
+            {item === chosen && <Check size={16} aria-hidden />}
+          </button>
+        </AgentReviewPair>;
+      })}
       {agent.moreReviews && <small>Showing the latest {reviews.length} drafts. Earlier drafts appear as you finish reviews.</small>}
       {canCompose && <button className={s.link} disabled={busy} aria-pressed={asking} onClick={() => select("request")}>
         <Plus size={16} />New request
