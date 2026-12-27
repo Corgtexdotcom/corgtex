@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
 import { getAction, readWorldMap, readWorldTask, returnActionToDraft } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
-import { publishOwnWork } from "./own-work";
+import { publishOwnWork } from "@/lib/own-work";
 
 const auth = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth", () => ({ requirePageActor: auth }));
@@ -50,14 +50,14 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   expect(await open(first.id)).toMatchObject({ selectedFlowPage: 2, selectedBatch: {
     id: first.id, followUps: [{ id: actionId, title: request.title, completed: false }],
   } });
-  expect((await open(second.id)).selectedBatch?.followUps).toEqual([]);
+  expect((await open(second.id)).selectedBatch?.followUps).toBeUndefined();
   vi.stubEnv("CORGTEX_WORLD", "0");
   const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskBatches: true });
   expect((await detail()).taskBatches).toEqual([]);
   expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
   vi.stubEnv("CORGTEX_WORLD", "1");
   await returnActionToDraft(admin.actor, { workspaceId, actionId });
-  expect((await open(first.id)).selectedBatch?.followUps).toEqual([]);
+  expect((await open(first.id)).selectedBatch?.followUps).toBeUndefined();
   expect((await detail()).taskBatches).toEqual([]);
 });
 

@@ -8,7 +8,7 @@ a.batch {
   border-radius: 10px;
   background: var(--surface-strong);
   border: 1px solid var(--line);
-  color: var(--teal);
+  color: var(--accent);
   font-size: var(--text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;

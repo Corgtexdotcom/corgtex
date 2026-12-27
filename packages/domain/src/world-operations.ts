@@ -535,7 +535,8 @@ export async function readWorldOperations(
     const selected = batchId && visible.get(batchId);
     const selectedBatch = selected ? { ...selected } : null;
     if (selectedBatch && viewer.access.actions !== "none") {
-      selectedBatch.followUps = await recentFollowUps(tx, actor, workspaceId, selectedBatch.id);
+      const followUps = await recentFollowUps(tx, actor, workspaceId, selectedBatch.id);
+      if (followUps.length) selectedBatch.followUps = followUps;
     }
     // A newer version could be someone else's shipment. Check the writer's
     // receipt in this snapshot without exposing request IDs or replaying a move.

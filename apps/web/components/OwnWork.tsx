@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocale } from "next-intl";
-import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "./own-work";
+import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "@/lib/own-work";
 import styles from "./own-work.module.css";
 
 const copy = {

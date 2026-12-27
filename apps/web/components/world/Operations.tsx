@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { OwnWork } from "@/app/[locale]/workspaces/[workspaceId]/today/OwnWork";
+import { OwnWork } from "@/components/OwnWork";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
