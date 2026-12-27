@@ -3,7 +3,7 @@
 import { z } from "zod";
 import {
   AppError, actionRequestSource, createAction, humanMemberIdentityWhere, isGlobalOperator,
-  requireBatchSource, requirePracticeSource, requireWorkspaceMembership, resolveSingleModuleAccess,
+  requireBatchSource, requirePracticeSource, requireReviewSource, requireWorkspaceMembership, resolveSingleModuleAccess,
 } from "@corgtex/domain";
 import { getModuleByKey } from "@corgtex/domain/modules";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma } from "@corgtex/shared";
@@ -14,11 +14,12 @@ const id = z.string().trim().min(1).max(191);
 const input = z.strictObject({
   workspaceId: id, memberId: id, requestId: z.uuid(),
   batchId: z.uuid().optional(),
+  reviewStepId: z.uuid().optional(),
   practice: z.strictObject({ caseId: z.uuid(), version: z.int().positive().max(2147483647) }).optional(),
   title: z.string().trim().min(1).max(160),
   bodyMd: z.string().trim().min(1).max(2000),
   dueAt: z.union([z.literal(""), z.iso.date().refine(date => !date.startsWith("0000"))]),
-}).refine(value => !value.batchId || !value.practice);
+}).refine(({ batchId, practice, reviewStepId }) => [batchId, practice, reviewStepId].filter(Boolean).length <= 1);
 
 export type OwnWorkInput = z.infer<typeof input>;
 export type OwnWorkResult =
@@ -29,7 +30,7 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
   if (process.env.CORGTEX_MEMBER_HOME !== "1") return { status: "unavailable" };
   const parsed = input.safeParse(value);
   if (!parsed.success) return { status: "invalid" };
-  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice } = parsed.data;
+  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice, reviewStepId } = parsed.data;
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount || isGlobalOperator(actor) || getMcpOrigin()) {
     return { status: "unavailable" };
@@ -58,14 +59,17 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
         workspaceId, memberId: member.id, role: member.role, module: actions, db: tx,
       }) === "none") return null;
       const source = actionRequestSource("WEB_REQUEST", actor.user.id, "own-work:" + requestId);
-      const groupId = practice ? await requirePracticeSource(tx, actor, workspaceId, practice)
-        : batchId && await requireBatchSource(tx, actor, workspaceId, batchId);
+      const origin = reviewStepId
+        ? { groupId: await requireReviewSource(tx, actor, workspaceId, reviewStepId), payload: { reviewStepId } }
+        : practice ? { groupId: await requirePracticeSource(tx, actor, workspaceId, practice), payload: { practice } }
+        : batchId ? { groupId: await requireBatchSource(tx, actor, workspaceId, batchId), payload: { batchId } }
+        : null;
       const action = await createAction(actor, {
         workspaceId, title, bodyMd, assigneeMemberId: member.id, isPrivate: false,
         dueAt: dueAt ? new Date(dueAt) : null,
-        source: groupId ? { ...source, groupId } : source,
+        source: origin ? { ...source, groupId: origin.groupId } : source,
         // Reusing a request for another source must conflict, even with identical notes.
-        ...(groupId && { sourcePayload: practice ? { practice } : { batchId } }),
+        ...(origin && { sourcePayload: origin.payload }),
         _tx: tx,
       });
       return action.id;

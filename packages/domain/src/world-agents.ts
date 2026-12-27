@@ -8,6 +8,8 @@ import { submitAgentFeedback, triggerAgentRun } from "./agent-runs";
 import { checkBudget } from "./cost-budget";
 import { DigestReadRelease } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
+import { readableArtifactIds } from "./source-lineage";
+import { recentFollowUps, reviewPrefix } from "./task-origins";
 import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 
 const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000]+$/);
@@ -283,7 +285,7 @@ export async function readAgentQuestions(actor: AppActor, workspaceId: string, m
 // Pin the step, independent of the latest six questions shown on the map.
 // A feedback input and its continuation job are committed together. On a
 // lost acknowledgement confirm only the current author's own submission.
-export async function readWorldQuestion(actor: AppActor, workspaceId: string, stepId: string) {
+async function questionDetail(actor: AppActor, workspaceId: string, stepId: string, includeWork: boolean) {
   invariant(id.safeParse(stepId).success, 400, "INVALID_INPUT", "Invalid question.");
   const viewer = await requireWorldAccess(prisma, actor, workspaceId);
   invariant(viewer.canReviewAgents && viewer.access.actions !== "none", 403, "FORBIDDEN", "Review unavailable.");
@@ -292,19 +294,72 @@ export async function readWorldQuestion(actor: AppActor, workspaceId: string, st
     where: { id: stepId, name: "approval-checkpoint", agentRun: { workspaceId } },
     select: { agentRunId: true, status: true },
   });
+  // Keep the source release check last. A hidden question or receipt returns
+  // no work, even if the same reviewer can still open the shared task.
+  const followUps = step && includeWork && process.env.CORGTEX_MEMBER_HOME === "1"
+    ? await recentFollowUps(prisma, actor, workspaceId, reviewPrefix(viewer.userId) + stepId) : [];
   if (step?.status === "PENDING") {
     const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: [step.agentRunId] });
     const item = rows.flatMap(({ agent }) => questions(agent)).find(q => q.stepId === stepId);
-    if (item) return { workspaceId, memberId, item, sent: false };
+    if (item) return { workspaceId, memberId, item: { ...item, followUps }, sent: false };
   }
   if (step?.status === "COMPLETED") {
     const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: [], revisions: stepId });
     const revision = rows.find(row => row.detail)?.detail;
-    if (revision) return { workspaceId, memberId, item: null, sent: true, revision };
+    if (revision) return { workspaceId, memberId, item: null, sent: true, revision: { ...revision, followUps } };
   }
   const now = await access(actor, workspaceId);
   invariant(now.review && now.actions && now.memberId === memberId, 403, "FORBIDDEN", "Review unavailable.");
   return { workspaceId, memberId, item: null, sent: false };
+}
+
+export function readWorldQuestion(actor: AppActor, workspaceId: string, stepId: string) {
+  return questionDetail(actor, workspaceId, stepId, true);
+}
+
+export async function taskReviewLinks(actor: AppActor, workspaceId: string, ids: string[]) {
+  if (!ids.length || process.env.CORGTEX_MEMBER_HOME !== "1" || !worldEnabledForWorkspace(workspaceId)) return [];
+  const links: { stepId: string; name: string; answered: boolean }[] = [];
+  for (const stepId of new Set(ids)) {
+    try {
+      const { item, revision } = await questionDetail(actor, workspaceId, stepId, false);
+      const source = item ?? revision;
+      if (source?.stepId === stepId) links.push({ stepId, name: source.name, answered: !!revision });
+    } catch (error) {
+      if (!(error instanceof AppError && [403, 404, 409].includes(error.status))) throw error;
+    }
+  }
+  return links;
+}
+
+// Publication and source admission share a serializable transaction. Never
+// resolve a stale form against the agent's newest question or another run.
+export async function requireReviewSource(tx: Prisma.TransactionClient, actor: AppActor, workspaceId: string, stepId: string) {
+  const viewer = await requireWorldAccess(tx, actor, workspaceId);
+  invariant(viewer.canReviewAgents && viewer.access.actions !== "none", 403, "FORBIDDEN", "Review unavailable.");
+  const run = await tx.agentRun.findFirst({
+    where: { workspaceId, steps: { some: { id: stepId } }, status: "WAITING_APPROVAL", approvalRequired: true },
+    include: { steps: {
+      where: { name: "approval-checkpoint", status: "PENDING", humanFeedback: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
+    } },
+  });
+  const step = run?.steps[0];
+  const review = run && step && step.id === stepId && worldAgentReview(run, step);
+  invariant(run && step && review, 404, "NOT_FOUND", "Review unavailable.");
+  const identities = await tx.agentIdentity.findMany({
+    where: { workspaceId, agentKey: run.agentKey, isActive: true, archivedAt: null, memberType: "INTERNAL" },
+  });
+  invariant((await readableArtifactIds(actor, workspaceId, "AgentIdentity", identities, tx)).size
+    && (await readableArtifactIds(actor, workspaceId, "AgentRun", [run], tx)).has(run.id)
+    && (await readableArtifactIds(actor, workspaceId, "AgentStep", [step], tx)).has(stepId),
+  404, "NOT_FOUND", "Review unavailable.");
+  if (review.proposalId) {
+    const proposals = await tx.proposal.findMany({ where: { workspaceId, id: review.proposalId, archivedAt: null } });
+    invariant((await readableArtifactIds(actor, workspaceId, "Proposal", proposals, tx)).has(review.proposalId),
+      404, "NOT_FOUND", "Review unavailable.");
+  }
+  return reviewPrefix(viewer.userId) + stepId;
 }
 
 // Check volatile limits before consuming a review. The worker independently

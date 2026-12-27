@@ -22,6 +22,7 @@ import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
 import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
+import { taskReviewLinks } from "./world-agents";
 import { taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
@@ -594,10 +595,11 @@ async function readAction(actor: AppActor, params: {
   const origins = params.includeTaskSources && !visible.isPrivate && !visible.archivedAt
     && !visible.duplicateOfActionId && visible.status !== "DRAFT"
     && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
-    ? await taskOrigins(params.workspaceId, visible.id) : null;
-  const [taskBatches, taskPractices] = await Promise.all([
+    ? await taskOrigins(params.workspaceId, visible.id, actor) : null;
+  const [taskBatches, taskPractices, taskReviews] = await Promise.all([
     taskBatchLinks(actor, params.workspaceId, origins?.batches ?? []),
     taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? []),
+    taskReviewLinks(actor, params.workspaceId, origins?.reviews ?? []),
   ]);
   return release.finish({
     ...visible,
@@ -605,7 +607,7 @@ async function readAction(actor: AppActor, params: {
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskSources && { taskBatches, taskPractices }),
+    ...(params.includeTaskSources && { taskBatches, taskPractices, taskReviews }),
   });
 }
 

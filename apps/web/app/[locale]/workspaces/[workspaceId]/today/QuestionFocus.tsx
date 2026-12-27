@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, Send } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ListPlus, Send } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import type { readWorldQuestion } from "@corgtex/domain";
+import { OwnWork } from "@/components/OwnWork";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import styles from "./focus.module.css";
 
@@ -42,6 +43,8 @@ export function QuestionFocus(props: Props) {
   const [error, setError] = useState<"retrySend" | "busy">();
   const [retry, setRetry] = useState(0);
   const closed = view === "gone";
+  const answered = typeof view === "object" && "revision" in view;
+  const work = typeof view === "object" && ("revision" in view ? view.revision.followUps : view.followUps);
 
   useEffect(() => {
     if (closed || sending) return;
@@ -131,5 +134,25 @@ export function QuestionFocus(props: Props) {
         </form> : <p role="status">{t("paused")}</p>}
       </>}
     </section>
+    {work && (!answered || work.length > 0) && (
+      <section className={styles.reviewWork} data-review-work aria-labelledby="review-work">
+        <h2 id="review-work">{t("work")}</h2>
+        {work.map(task => (
+          <a key={task.id} href={task.completed
+            ? base + "/actions/" + encodeURIComponent(task.id) + "#completion"
+            : base + "/world?action=" + encodeURIComponent(task.id)}>
+            <span>{t(task.completed ? "outcome" : "openTask")} · <bdi>{task.title}</bdi></span>
+            <ArrowUpRight size={16} aria-hidden />
+          </a>
+        ))}
+        {!answered && <>
+          <p className={styles.meta}>{t("workHint")}</p>
+          <details>
+            <summary><ListPlus size={18} aria-hidden />{t("createTask")}</summary>
+            <OwnWork base={base} workspaceId={workspaceId} memberId={memberId} reviewStepId={stepId} />
+          </details>
+        </>}
+      </section>
+    )}
   </div>;
 }

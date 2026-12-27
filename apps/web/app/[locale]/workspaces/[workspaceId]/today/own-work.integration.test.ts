@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { getAction, listPractices, readWorldMap, readWorldTask, returnActionToDraft, submitPractice } from "@corgtex/domain";
+import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, returnActionToDraft, submitPractice } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -154,4 +154,47 @@ it("lets a lone founder publish once, then refuses stale forms after an account 
   expect(await prisma.action.findMany({
     where: { workspaceId }, select: { id: true, assigneeMemberId: true, bodyMd: true, isPrivate: true },
   })).toEqual([{ id: saved.actionId, assigneeMemberId: founder.memberId, bodyMd: request.bodyMd, isPrivate: false }]);
+});
+
+it("links the publisher to the precise agent review without sharing it or answering it", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const { seedWorldAgents } = await import("../../../../../../../scripts/world-agents");
+  const [{ workspaceId, admin, partner }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+  await prisma.workspace.update({ where: { id: workspaceId }, data: { plan: "PAYG_AI" } });
+  const circle = await prisma.circle.findFirstOrThrow({ where: { workspaceId } });
+  const { stepId, agentId, question } = await seedWorldAgents(admin.actor, workspaceId, [circle.id]);
+  const request = {
+    workspaceId, memberId: admin.memberId, reviewStepId: stepId, requestId: randomUUID(),
+    title: "Check the roster", bodyMd: "Record who will cover the next shift", dueAt: "",
+  };
+  auth.mockResolvedValue(other.admin.actor);
+  expect(await publishOwnWork({ ...request, workspaceId: other.workspaceId, memberId: other.admin.memberId }))
+    .toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(partner.actor);
+  expect(await publishOwnWork({ ...request, memberId: partner.memberId })).toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(admin.actor);
+  expect(await publishOwnWork({ ...request, batchId: randomUUID() })).toEqual({ status: "invalid" });
+  const saved = await publishOwnWork(request);
+  if (saved.status !== "saved") throw new Error("Expected shared task, got " + saved.status);
+  expect(await publishOwnWork(request)).toEqual(saved);
+  expect(await publishOwnWork({ ...request, reviewStepId: undefined })).toEqual({ status: "conflict" });
+
+  const linked = { stepId, name: "Mira", answered: false };
+  const detail = { workspaceId, actionId: saved.actionId, includeTaskSources: true };
+  expect((await getAction(admin.actor, detail)).taskReviews).toEqual([linked]);
+  const peer = await readWorldTask(partner.actor, workspaceId, saved.actionId);
+  expect(peer).toMatchObject({ body: request.bodyMd, reviews: [] });
+  expect(JSON.stringify(peer)).not.toContain(stepId);
+  const source = () => readWorldQuestion(admin.actor, workspaceId, stepId);
+  expect((await source()).item).toMatchObject({
+    stepId, question, followUps: [{ id: saved.actionId, title: request.title, completed: false }],
+  });
+  expect(await prisma.agentStep.findUnique({ where: { id: stepId } })).toMatchObject({ humanFeedback: null, status: "PENDING" });
+  await prisma.agentIdentity.update({ where: { id: agentId }, data: { isActive: false } });
+  expect((await source()).item).toBeNull();
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "unavailable" });
+  expect(await getAction(admin.actor, detail)).toMatchObject({ bodyMd: request.bodyMd, taskReviews: [] });
+  expect(await prisma.action.count({ where: { workspaceId, title: request.title } })).toBe(1);
 });
