@@ -211,7 +211,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
   invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
   async function active(detail = false) {
     const record = await getAction(actor, {
-      workspaceId, actionId, includeTaskProposal: detail && viewer.canReadProposals, includeTaskAgreement: detail, includeTaskBatches: detail,
+      workspaceId, actionId, includeTaskProposal: detail && viewer.canReadProposals, includeTaskAgreement: detail, includeTaskSources: detail,
     });
     invariant(!record.isPrivate && !record.archivedAt && !record.duplicateOfActionId &&
       (record.status === "OPEN" || record.status === "IN_PROGRESS"), 404, "NOT_FOUND", "Task unavailable.");
@@ -238,6 +238,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     proposal: current.taskProposal ?? null,
     agreement: current.taskAgreement ?? null,
     batches: current.taskBatches,
+    practices: current.taskPractices,
     invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({

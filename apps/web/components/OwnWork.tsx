@@ -13,6 +13,9 @@ const copy = {
     followUp: "Confirm the next handoff",
     followUpNote: "What needs checking, and who needs the result?",
     linked: "The World link appears only for people with access. Keep restricted details out of shared notes.",
+    decision: "The task links to this decision. Check the current terms before acting.",
+    review: "Reopen decision",
+    changed: "We couldn’t confirm the task. Check the decision and any linked work before trying again.",
     note: "What should someone else know?",
     noteExample: "Check the rota by Friday and share the escalation contact with the client.",
     due: "Due date (optional, UTC)",
@@ -32,6 +35,9 @@ const copy = {
     followUp: "Confirmar el próximo traspaso",
     followUpNote: "¿Qué hay que revisar y quién necesita el resultado?",
     linked: "Solo verán el enlace a Mundo quienes tengan acceso. Evita incluir información restringida en las notas compartidas.",
+    decision: "La tarea enlaza a esta decisión. Consulta las condiciones vigentes antes de actuar.",
+    review: "Volver a la decisión",
+    changed: "No pudimos confirmar la tarea. Revisa la decisión y el trabajo vinculado antes de volver a intentarlo.",
     note: "¿Qué debe saber el resto del equipo?",
     noteExample: "Revisar los turnos antes del viernes e indicar al cliente a quién contactar en caso de incidencia.",
     due: "Fecha límite (opcional, UTC)",
@@ -46,8 +52,8 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId, batchId }: {
-  workspaceId: string; base: string; memberId: string; batchId?: string;
+export function OwnWork({ workspaceId, base, memberId, batchId, practice }: {
+  workspaceId: string; base: string; memberId: string; batchId?: string; practice?: OwnWorkInput["practice"];
 }) {
   const t = copy[useLocale() === "es" ? "es" : "en"];
   const [ready, setReady] = useState(false);
@@ -70,7 +76,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId }: {
       if (!uncertain.current) {
         const fields = new FormData(event.currentTarget);
         uncertain.current = {
-          workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
+          workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }), ...(practice && { practice }),
           title: String(fields.get("title")), bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
       }
@@ -92,18 +98,20 @@ export function OwnWork({ workspaceId, base, memberId, batchId }: {
     <form method="post" onSubmit={submit} className={styles.form} data-own-work data-ready={ready} aria-busy={pending}>
       <fieldset disabled={!ready || pending || stopped || error === "failed"}>
         <label>{t.title}
-          <input name="title" required maxLength={160} placeholder={batchId ? t.followUp : t.example} />
+          <input name="title" required maxLength={160} placeholder={batchId || practice ? t.followUp : t.example} />
         </label>
         <label>{t.note}
-          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={batchId ? t.followUpNote : t.noteExample} />
+          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={batchId || practice ? t.followUpNote : t.noteExample} />
         </label>
         <label>{t.due}
           <input name="dueAt" type="date" max="9999-12-31" />
         </label>
       </fieldset>
-      <p>{t.audience}{batchId && ` ${t.linked}`}</p>
+      <p>{t.audience}{batchId && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
       {error && <div className="form-message form-message-error" role="alert">
-        {t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}
+        {stopped && practice ? <>{t.changed} <a className="nr-link"
+          href={base + "/practices?case=" + encodeURIComponent(practice.caseId)}>{t.review}</a></>
+          : <>{t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}</>}
       </div>}
       <button type="submit" disabled={!ready || pending || stopped}>
         {pending ? t.saving : error === "failed" ? t.retry : t.publish}

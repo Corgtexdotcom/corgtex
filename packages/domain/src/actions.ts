@@ -19,6 +19,9 @@ import { humanMemberIdentityWhere } from "./member-identity";
 import { requireDraftManager, requireCreationInputRoots } from "./draft-permissions";
 import { requireCollaborativeWorkItemEditor } from "./collaborative-permissions";
 import { resolveWorkspaceProposalLink } from "./proposal-links";
+import { taskOrigins } from "./task-origins";
+import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
+import { worldEnabledForWorkspace } from "./world-directory";
 import { taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
@@ -519,7 +522,7 @@ async function readAction(actor: AppActor, params: {
   includeArchived?: boolean;
   includeTaskProposal?: boolean;
   includeTaskAgreement?: boolean;
-  includeTaskBatches?: boolean;
+  includeTaskSources?: boolean;
 }) {
   const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId });
   const action = await prisma.action.findFirst({
@@ -588,16 +591,21 @@ async function readAction(actor: AppActor, params: {
     assigneeChanged: publication.ownerMemberId !== visible.assigneeMemberId,
     vacant: !visible.assigneeMemberId && (visible.status === "OPEN" || visible.status === "IN_PROGRESS"),
   };
-  const taskBatches = params.includeTaskBatches && !visible.isPrivate && !visible.archivedAt
+  const origins = params.includeTaskSources && !visible.isPrivate && !visible.archivedAt
     && !visible.duplicateOfActionId && visible.status !== "DRAFT"
-    ? await taskBatchLinks(actor, params.workspaceId, visible.id) : [];
+    && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
+    ? await taskOrigins(params.workspaceId, visible.id) : null;
+  const [taskBatches, taskPractices] = await Promise.all([
+    taskBatchLinks(actor, params.workspaceId, origins?.batches ?? []),
+    taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? []),
+  ]);
   return release.finish({
     ...visible,
     proposalId: proposal?.id ?? null,
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskBatches && { taskBatches }),
+    ...(params.includeTaskSources && { taskBatches, taskPractices }),
   });
 }
 

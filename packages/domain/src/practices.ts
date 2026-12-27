@@ -2,14 +2,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PracticeTurn, Prisma } from "@prisma/client";
-import { env, getMcpOrigin, prisma, type AppActor } from "@corgtex/shared";
+import { env, getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
-import { requireWorkspaceMembership } from "./auth";
-import { invariant } from "./errors";
+import { isGlobalOperator, requireWorkspaceMembership } from "./auth";
+import { AppError, invariant } from "./errors";
 import { humanMemberIdentityWhere } from "./member-identity";
 import { indexRoster } from "./member-roster";
+import { resolveSingleModuleAccess } from "./module-access";
+import { getModuleByKey } from "./modules";
 import { effectivePractice, nextPractice } from "./practice-rules";
 import type { PracticeBoard, PracticeCommand, PracticeEvent, PracticeState } from "./practice-types";
+import { practicePrefix, recentFollowUps } from "./task-origins";
 
 const id = z.string().trim().min(1).max(191);
 const text = z.string().trim().min(1).max(2000);
@@ -107,6 +110,77 @@ function displayNames(people: People) {
   return Array.from(indexRoster(people).values(), ({ id, name }) => ({ id, name }));
 }
 
+export function decisionWorkEnabled(actor: AppActor) {
+  return process.env.CORGTEX_MEMBER_HOME === "1" && process.env.CORGTEX_PRACTICES === "1"
+    && actor.kind === "user" && !isGlobalOperator(actor) && !getSupportAuthorizationContext()?.origin;
+}
+
+function decision(state: PracticeState) {
+  return state.method === "CONSENT" || state.method === "BALLOT";
+}
+
+async function canSeeWork(tx: Tx, workspaceId: string, member: People[number]) {
+  const actions = getModuleByKey("actions");
+  return actions && await resolveSingleModuleAccess({
+    workspaceId, memberId: member.id, role: member.role, module: actions, db: tx,
+  }) !== "none";
+}
+
+async function lockSeats(tx: Tx, workspaceId: string, ids: string[]) {
+  await tx.$queryRaw`SELECT m.id FROM "Member" m JOIN "User" u ON u.id = m."userId"
+    WHERE m."workspaceId" = ${workspaceId} AND m.id = ANY(${ids}::text[])
+    ORDER BY m.id FOR SHARE OF m, u`;
+  return participants(tx, workspaceId, ids);
+}
+
+// In the publication transaction, check the same decision and seats the lead
+// saw. Neither a stopped decision nor an expired mandate can start new work.
+export async function requirePracticeSource(
+  tx: Tx, actor: AppActor, workspaceId: string, { caseId, version }: { caseId: string; version: number },
+) {
+  invariant(decisionWorkEnabled(actor), 404, "NOT_FOUND", "Decision unavailable.");
+  const identity = await requireParticipant(tx, actor, workspaceId);
+  const [head] = await tx.$queryRaw<Pick<Head, "state" | "epochs">[]>`
+    SELECT state, epochs FROM "PracticeTurn"
+    WHERE "workspaceId" = ${workspaceId} AND "caseId" = ${caseId} AND version = ${version} AND "isCurrent"
+    FOR SHARE`;
+  invariant(head, 404, "NOT_FOUND", "Decision unavailable.");
+  const state = head.state as PracticeState;
+  invariant(decision(state) && state.leadId === identity.memberId, 403, "FORBIDDEN", "Decision lead required.");
+  const people = await lockSeats(tx, workspaceId, [state.leadId, ...state.eligibleIds]);
+  const person = viewer(people, identity);
+  const effective = effectivePractice(state, {
+    ...person, now: await now(tx), activeIds: activeIds(people, head.epochs as Record<string, number>),
+  });
+  invariant(effective.phase === "ACTIVE", 409, "INVALID_STATE", "Review the current decision.");
+  return practicePrefix + caseId;
+}
+
+// The Action may outlast the mandate. Leave the live terms and fallback on
+// the decision page so a task snapshot never grants continuing authority.
+export async function taskPracticeLinks(actor: AppActor, workspaceId: string, ids: string[]) {
+  if (!ids.length || !decisionWorkEnabled(actor)) return [];
+  try {
+    return await prisma.$transaction(async tx => {
+      const identity = await requireParticipant(tx, actor, workspaceId);
+      const people = await participants(tx, workspaceId, [identity.memberId]);
+      viewer(people, identity);
+      if (!await canSeeWork(tx, workspaceId, people[0])) return [];
+      const records = await tx.practiceTurn.findMany({
+        where: { workspaceId, caseId: { in: ids }, isCurrent: true },
+        select: { caseId: true, state: true }, orderBy: { caseId: "asc" },
+      });
+      return records.flatMap(row => {
+        const state = row.state as PracticeState;
+        return decision(state) ? [{ caseId: row.caseId, title: state.title, revision: state.revision }] : [];
+      });
+    }, { isolationLevel: "RepeatableRead" });
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return [];
+    throw error;
+  }
+}
+
 export async function listPractices(
   actor: AppActor, workspaceId: string, opts: { page?: number; caseId?: string; through?: string } = {},
 ): Promise<PracticeBoard> {
@@ -152,11 +226,18 @@ export async function listPractices(
       events.set(h.caseId, turns);
     }
     const instant = await now(tx);
-    const items = heads.map(head => {
+    const items: PracticeBoard["items"] = heads.map(head => {
       const ids = activeIds(people, head.epochs as Record<string, number>);
       const state = effectivePractice(head.state as PracticeState, { ...person, now: instant, activeIds: ids });
       return { caseId: head.caseId, version: head.version, activeIds: ids, state, events: events.get(head.caseId) ?? [] };
     });
+    const record = opts.caseId && items[0];
+    if (record && decision(record.state) && decisionWorkEnabled(actor)
+      && await canSeeWork(tx, workspaceId, people.find(p => p.id === person.memberId)!)) {
+      const canCreate = record.state.phase === "ACTIVE" && record.state.leadId === person.memberId;
+      const tasks = await recentFollowUps(tx, actor, workspaceId, practicePrefix + record.caseId);
+      if (canCreate || tasks.length) record.work = { canCreate, tasks };
+    }
     return { ...person, items, members: displayNames(people), now: instant, page, through, hasMore: rows.length > 20 };
   }, { isolationLevel: "RepeatableRead" });
 }
@@ -193,10 +274,7 @@ export async function submitPractice(actor: AppActor, workspaceId: string, input
     const setup = old ?? (step.kind === "OPEN" ? step : null);
     invariant(setup, 404, "NOT_FOUND", "Practice not found.");
     const ids = [...new Set([actorMemberId, setup.leadId, ...setup.eligibleIds])];
-    await tx.$queryRaw`SELECT m.id FROM "Member" m JOIN "User" u ON u.id = m."userId"
-      WHERE m."workspaceId" = ${workspaceId} AND m.id = ANY(${ids}::text[])
-      ORDER BY m.id FOR SHARE OF m, u`;
-    const people = await participants(tx, workspaceId, ids);
+    const people = await lockSeats(tx, workspaceId, ids);
     const person = viewer(people, identity);
     const prior = await tx.practiceTurn.findUnique({
       where: { workspaceId_actorMemberId_requestId: { workspaceId, actorMemberId, requestId } },
