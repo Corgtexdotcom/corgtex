@@ -50,6 +50,7 @@ describe.runIf(process.env.ACTIONS_EMPTY_BROWSER_QA === "1")("Actions empty-view
         export async function listCircles() { return []; }
         export async function listHumanMembers() { return [member]; }
         export function indexRoster() { return new Map([[member.id, { id: member.id, name: user.displayName }]]); }
+        export function taggedMemberName() { throw new Error("Unexpected historical member"); }
         export async function requireWorkspaceMembership() { return sessionStorage.getItem("emptyRecovery") ? { ...member, role: "MEMBER" } : member; }
       `,
       "@corgtex/shared": `export const prisma = {

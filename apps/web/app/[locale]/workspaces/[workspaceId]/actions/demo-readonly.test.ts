@@ -24,7 +24,7 @@ vi.mock("@corgtex/shared", () => ({
   },
 }));
 vi.mock("@corgtex/domain", async () => ({
-  indexRoster: (await import("../../../../../../../packages/domain/src/member-roster")).indexRoster,
+  ...await import("../../../../../../../packages/domain/src/member-roster"),
   AppError: class AppError extends Error { code = "UNKNOWN"; },
   requireWorkspaceMembership: mocks.membership,
   getAction: mocks.action,
@@ -196,6 +196,16 @@ describe("Action ownership", () => {
     expect(html).toContain('value="second-member">synthetic member #4ceec90693</option>');
     expect(html).toContain('value="blank-name">#6c2478a54d</option>');
     expect(html).not.toContain("private@example.test");
+  });
+
+  it("distinguishes a readable former owner from the one active namesake", async () => {
+    mocks.members.mockResolvedValue([action.assigneeMember]);
+    mocks.action.mockResolvedValueOnce({
+      ...action,
+      assigneeMemberId: "second-member",
+      assigneeMember: { ...action.assigneeMember, id: "second-member" },
+    });
+    expect(await renderDetail()).toContain("Assignee: Synthetic Member #4ceec90693");
   });
 
   it("does not infer a missing assignee join from the directory", async () => {

@@ -1,4 +1,4 @@
-import { indexRoster } from "@corgtex/domain";
+import { indexRoster, taggedMemberName } from "@corgtex/domain";
 
 type Member = Parameters<typeof indexRoster>[0][number];
 
@@ -11,7 +11,7 @@ export function actionMembers(members: readonly Member[]) {
       // Never reconstruct a redacted join. Archived Actions and former members
       // can still have a readable assignee without a current directory entry.
       if (!member) return null;
-      return roster.get(member.id)?.name ?? indexRoster([member]).get(member.id)?.name;
+      return roster.get(member.id)?.name ?? taggedMemberName(member.id, member.user.displayName);
     },
   };
 }

@@ -51,6 +51,7 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
         export async function listCircles() { return []; }
         export async function listHumanMembers() { return [member]; }
         export function indexRoster() { return new Map([[member.id, { id: member.id, name: user.displayName }]]); }
+        export function taggedMemberName() { throw new Error("Unexpected historical member"); }
         export async function requireWorkspaceMembership() { return member; }
         export async function getGoal() { return syntheticGoal; }
         export class DigestReadRelease { async finish() {} }
