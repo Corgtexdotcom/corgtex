@@ -8,7 +8,7 @@ export type DeliverySelection = {
 export async function loadFocusDelivery(selection: DeliverySelection, signal: AbortSignal) {
   const { workspaceId, memberId, batchId, flowPage } = selection;
   // Read the balance and the bounded hold list in the same snapshot as the order.
-  const query = new URLSearchParams({ part: "operations", batchId, flowPage: String(flowPage), receiptPage: "1" });
+  const query = new URLSearchParams({ part: "operations", batchId, flowPage: String(flowPage), locateBatch: "1", receiptPage: "1" });
   if (selection.holdPage) query.set("holdPage", String(selection.holdPage));
   const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/world?${query}`, {
     cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
@@ -31,7 +31,8 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   const { owners } = update;
   const roleName = owners && stage.roleId && owners.roleId === stage.roleId && owners.circleId === stage.circleId
     ? owners.roleName : undefined;
-  const work = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, roleName };
+  const work = { label: batch.label, flow: flow.title, unit: flow.unit, stage: stage.name, roleId: stage.roleId, roleName,
+    flowPage: update.changes.selectedFlowPage ?? flowPage, followUps: batch.followUps };
   if (flow.finish === "complete" && !batch.delivery && batch.status === "shipped" && batch.canAct === false
     && batch.stage === flow.stages.length - 1 && batch.serviceResult && Number.isFinite(Date.parse(batch.serviceResult.completedAt))) {
     return { ...work, direction: "completed", requester: batch.supplier, units: batch.units, received: batch.received,
@@ -65,9 +66,9 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
   };
   const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier, holds };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
-    const receipt = confirmed ? { arrivedAt, received: batch.received, scrap: batch.scrap,
-      supplier: batch.supplier, sourceBatchId: batch.sourceBatchId } : undefined;
-    return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta, receipt } as const;
+    const receipt = confirmed ? { arrivedAt, received: batch.received, scrap: batch.scrap } : undefined;
+    return { ...route, direction, destination, shipped: batch.units, dispatchEta: batch.dispatchEta, receipt,
+      supplier: batch.supplier, sourceBatchId: batch.sourceBatchId } as const;
   }
   if (direction !== "inbound" || batch.status !== "incoming") return null;
   const expected = batch.expectedUnits;

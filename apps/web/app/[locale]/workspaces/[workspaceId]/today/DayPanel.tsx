@@ -392,9 +392,10 @@ function Deliveries({ day, base, checked }: SectionProps) {
               <time className={late ? styles.late : styles.sub} dateTime={trip.eta}>
                 {t(late ? "etaPassed" : "eta", { date: eta.format(new Date(trip.eta)) })} UTC
               </time>
-              <strong>{t(trip.direction, { party: trip.party })}</strong>
+              <strong dir="auto">{t(trip.direction, { party: trip.party })}</strong>
               <span>{trip.units.toLocaleString(locale)} {trip.unit}{trip.carrier && " · " + trip.carrier}</span>
-              <span>{trip.label}</span>
+              <span dir="auto">{trip.label}</span>
+              {trip.direction === "outbound" && <span dir="auto">{t("inbound", { party: trip.supplier })}</span>}
               <span className={styles.sub}>{trip.flow} · {trip.stage}</span>
               <span className={styles.category}>{t("reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
             </a>
@@ -431,7 +432,8 @@ function DispatchHistory({ day, base, section }: Pick<SectionProps, "day" | "bas
             <strong dir="auto">{"destination" in item ? t("outbound", { party: item.destination }) : item.label}</strong>
             <span>{item.units.toLocaleString(locale)} {item.unit}{"carrier" in item && item.carrier && " · " + item.carrier}</span>
             {item.scrap > 0 && <span>{t("productionLoss", { amount: item.scrap.toLocaleString(locale) + " " + item.unit })}</span>}
-            <span dir="auto">{"supplier" in item ? t("inbound", { party: item.supplier }) : item.label}</span>
+            {"destination" in item && <span dir="auto">{item.label}</span>}
+            <span dir="auto">{t("inbound", { party: item.supplier })}</span>
             <span className={styles.sub}>{item.flow} · {item.stage}</span>
             <span className={styles.category}>{t(untracked ? "viewDispatch" : "viewConfirmation")} <ArrowRight size={16} aria-hidden="true" /></span>
           </a>;

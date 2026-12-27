@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { holdOptions, holdQuestion } from "./hold";
 import { OwnWork } from "@/components/OwnWork";
+import { BatchWorkLinks } from "./BatchWorkLinks";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
@@ -510,15 +511,7 @@ function BatchFollowUps({ batch, base, data, focusEnabled }: BatchProps) {
   const t = useTranslations("world");
   if (!base || (!batch.followUps?.length && !focusEnabled)) return null;
   return <div className={s.divider} data-batch-follow-ups>
-    {!!batch.followUps?.length && <>
-      <h3>{t("recent")}</h3>
-      {batch.followUps.map(action => <a key={action.id}
-        href={action.completed ? base + "/actions/" + encodeURIComponent(action.id) + "#completion"
-          : base + "/world?action=" + encodeURIComponent(action.id)}>
-        <span>{t(action.completed ? "outcome" : "openTask")} · {action.title}</span>
-        <ArrowRight size={15} aria-hidden />
-      </a>)}
-    </>}
+    {!!batch.followUps?.length && <BatchWorkLinks base={base} items={batch.followUps} heading="h3" />}
     {focusEnabled && <details>
       <summary>{t("followUp")}</summary>
       <OwnWork base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id} />
@@ -552,7 +545,7 @@ function BatchDetails(props: BatchProps) {
       : batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
       ? <p>{t("arrivedPart", { count: count(batch.expectedUnits - batch.units), expected: count(batch.expectedUnits), unit: flow.unit })} · <strong>{t("duePart", { count: count(batch.units) })}</strong></p>
       : batch.status === "incoming" ? <p>{t("dueAt", { count: count(batch.units), unit: flow.unit, stage: stage.name })}</p>
-      : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} · {flow.output}</p>
+      : batch.delivery?.direction === "outbound" ? <p>{count(batch.units)} {flow.unit} {t("from")} <bdi>{batch.supplier}</bdi> · {flow.output}</p>
       : batch.expectedUnits && batch.expectedUnits > batch.received
         ? <p>{count(batch.units)} {flow.unit} {t("lastPart")}</p>
         : <p>{count(batch.units)} {t("of")} {count(batch.received)} {flow.unit} {t("from")} {batch.supplier}</p>}

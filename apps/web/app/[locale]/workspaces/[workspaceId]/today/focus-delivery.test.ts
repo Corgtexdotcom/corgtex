@@ -24,10 +24,10 @@ describe("Focus delivery", () => {
     vi.stubGlobal("fetch", fetch);
     expect(await read()).toEqual({
       label: "Oak A", direction: "inbound", supplier: "Forest", flow: "Mill", stage: "Intake", roleId: "receiver",
-      remaining: 12, received: 20, unit: "logs", eta: delivery.eta, etaPassed: false,
+      remaining: 12, received: 20, unit: "logs", eta: delivery.eta, etaPassed: false, flowPage: 2,
     });
     expect(fetch).toHaveBeenCalledWith(
-      `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2&receiptPage=1`,
+      `/api/workspaces/work%20one/world?part=operations&batchId=${selection.batchId}&flowPage=2&locateBatch=1&receiptPage=1`,
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
     expect(await read()).toMatchObject({ direction: "inbound", received: undefined });
@@ -130,7 +130,7 @@ describe("Focus delivery", () => {
     expect(await read()).toEqual({
       label: "Oak A", direction: "outbound", flow: "Mill", stage: "Intake", roleId: "receiver",
       shipped: 12, unit: "logs", destination: trip.destination, carrier: "Oak Express", eta: trip.eta,
-      etaPassed: false, dispatchEta: selected.dispatchEta,
+      etaPassed: false, dispatchEta: selected.dispatchEta, supplier: "Forest", flowPage: 2,
     });
     for (const change of [{ canAct: false }, { delivery: { ...trip, arrivedAt: trip.eta } }, { delivery }]) {
       fetch.mockResolvedValueOnce(Response.json({ ...result, changes: { flows, selectedBatch: { ...selected, ...change } } }));
@@ -164,15 +164,16 @@ describe("Focus delivery", () => {
   it("shows a closed dispatch as a receipt only with current role proof and an outbound arrival", async () => {
     const trip = { ...delivery, direction: "outbound", destination: "Lakeside", arrivedAt: delivery.eta };
     const selected = { ...batch, status: "shipped", delivery: trip, canAct: false, canReviewDelivery: true,
-      received: 20, scrap: 8, sourceBatchId: "original" };
+      received: 20, scrap: 8, sourceBatchId: "original", followUps: [{ id: "check", title: "Inspect grain", completed: true }] };
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
-      ...result, changes: { flows, selectedBatch: { ...selected, ...change } },
+      ...result, changes: { flows, selectedFlowPage: 3, selectedBatch: { ...selected, ...change } },
     }));
     select({});
     expect(await read()).toMatchObject({ direction: "outbound", shipped: 12, destination: "Lakeside",
-      receipt: { arrivedAt: delivery.eta, received: 20, scrap: 8, supplier: "Forest", sourceBatchId: "original" } });
+      flowPage: 3, supplier: "Forest", sourceBatchId: "original", followUps: selected.followUps,
+      receipt: { arrivedAt: delivery.eta, received: 20, scrap: 8 } });
     for (const change of [{ id: "other" }, { canReviewDelivery: undefined }, { canAct: true },
       { delivery: { ...trip, direction: "inbound" } }, { delivery: { ...trip, arrivedAt: undefined } }]) {
       select(change);
