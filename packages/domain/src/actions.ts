@@ -22,7 +22,6 @@ import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
 import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
-import { taskReviewLinks } from "./world-agents";
 import { taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
@@ -599,7 +598,10 @@ async function readAction(actor: AppActor, params: {
   const [taskBatches, taskPractices, taskReviews] = await Promise.all([
     taskBatchLinks(actor, params.workspaceId, origins?.batches ?? []),
     taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? []),
-    taskReviewLinks(actor, params.workspaceId, origins?.reviews ?? []),
+    // Ordinary Action reads should not load the agent runtime or model gateway.
+    origins?.reviews.length
+      ? import("./world-agents").then(({ taskReviewLinks }) => taskReviewLinks(actor, params.workspaceId, origins.reviews))
+      : [],
   ]);
   return release.finish({
     ...visible,
