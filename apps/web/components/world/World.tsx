@@ -402,7 +402,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   function go(kind: string, id = "", stage?: number) {
     if (kind === "handoff") {
       const item = data.inbox.items.find(m => m.id === id && m.recipientId === me && m.status === "pending");
-      if (item) navigate([...path, { kind: "person", id: item.senderId, handoffId: item.id }]);
+      if (!item || sending.current) return;
+      if (focus.kind === "person" && focus.id === item.senderId) {
+        // Switching offers in this conversation keeps the draft, contact role and back target.
+        setPath([...path.slice(0, -1), { ...focus, handoffId: item.id }]);
+      } else {
+        navigate([...path, { kind: "person", id: item.senderId, handoffId: item.id }]);
+      }
       return;
     }
     const next = { kind, id, stage };

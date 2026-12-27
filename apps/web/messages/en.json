@@ -346,6 +346,7 @@
     "send": "Send",
     "sent": "Message sent",
     "pending": "Pending handoff",
+    "reviewOffer": "Review this offer",
     "stale": "Handoff no longer available",
     "accepted": "Accepted",
     "declined": "Declined",
