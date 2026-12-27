@@ -576,6 +576,8 @@
   },
   "actions": {
     "viewAgreedTerms": "View agreed terms",
+    "openInWorld": "Open in Company World",
+    "openInWorldTab": "Open in Company World (new tab)",
     "commitments": "Commitments",
     "createdLabel": "Created {date}",
     "commitmentOrigin": "This task matches the accepted offer.",

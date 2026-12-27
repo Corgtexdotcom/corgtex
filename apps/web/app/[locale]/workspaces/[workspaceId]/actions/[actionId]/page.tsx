@@ -1,5 +1,6 @@
 import { adviceRequestUrl } from "@/lib/workspace-entity-url";
 import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
+import { TaskBatches } from "@/components/TaskBatches";
 import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
 import { AppError, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
@@ -60,7 +61,7 @@ export default async function ActionDetailPage({
   const isDemo = (await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } }))?.slug === "jnj-demo";
   let action: Awaited<ReturnType<typeof getAction>>;
   try {
-    action = await getAction(actor, { workspaceId, actionId, includeArchived: true, includeTaskAgreement: true });
+    action = await getAction(actor, { workspaceId, actionId, includeArchived: true, includeTaskAgreement: true, includeTaskBatches: true });
   } catch (error) {
     if (error instanceof AppError && error.code === "NOT_FOUND") {
       const archiveRecord = await getWorkspaceArchiveRecord(actor, {
@@ -373,6 +374,7 @@ export default async function ActionDetailPage({
 
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
+        <TaskBatches base={base} batches={action.taskBatches} />
         {agreement && (
           <TaskAgreement agreement={agreement} historyHref={versionHistory.versions.length ? taskHistoryHref(base, action.id) : undefined}>
             {agreementLink}

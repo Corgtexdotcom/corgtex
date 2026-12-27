@@ -3,10 +3,10 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
-import { invariant } from "./errors";
+import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { requireWorldAccess } from "./world-directory";
+import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
   type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
@@ -70,6 +70,68 @@ async function permissions(
 function parseRecord<T>(result: { success: true; data: T } | { success: false }) {
   invariant(result.success, 409, "INVALID_STATE", "The stored production record needs review.");
   return result.data;
+}
+
+// Keep the link with the Action's creation receipt, never in shared notes.
+const batchPrefix = "world-batch:";
+
+async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, ids: string[]) {
+  const viewer = await requireWorldAccess(tx, actor, workspaceId);
+  if (viewer.access.actions === "none") return [];
+  const rows = await tx.worldBatch.findMany({
+    where: { workspaceId, id: { in: ids } },
+    select: { id: true, label: true, state: true, flow: { select: { definition: true } } },
+  });
+  const batches = rows.flatMap(row => {
+    const flow = flowDefinition.safeParse(row.flow.definition);
+    const state = batchState.safeParse(row.state);
+    return flow.success && state.success
+      ? [{ id: row.id, label: row.label, supplier: state.data.supplier, stages: flow.data.stages }]
+      : [];
+  });
+  const access = await permissions(tx, actor, workspaceId, viewer, batches.flatMap(b => b.stages));
+  return batches.flatMap(({ id, label, supplier, stages }) =>
+    stages.every(access.readable) ? [{ id, label, supplier }] : []);
+}
+
+export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
+  invariant(worldBatchId.safeParse(batchId).success, 400, "INVALID_INPUT", "Invalid batch.");
+  const visible = await visibleBatchLinks(tx, actor, workspaceId, [batchId]);
+  invariant(visible.length, 404, "NOT_FOUND", "Batch unavailable.");
+  return batchPrefix + batchId;
+}
+
+// Called only for an admitted shared Action. Merged Actions may have more
+// than one origin. Recheck the entire route for the current reader.
+export async function taskBatchLinks(actor: AppActor, workspaceId: string, actionId: string) {
+  if (!worldEnabledForWorkspace(workspaceId)) return [];
+  const sources = await prisma.actionCreationSource.findMany({
+    where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { startsWith: batchPrefix } },
+    select: { sourceGroupId: true },
+  });
+  const ids = sources.map(row => row.sourceGroupId!.slice(batchPrefix.length));
+  if (!ids.length) return [];
+  try {
+    return await prisma.$transaction(tx => visibleBatchLinks(tx, actor, workspaceId, ids),
+      { isolationLevel: "RepeatableRead" });
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return [];
+    throw error;
+  }
+}
+
+async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
+  const actions = await tx.action.findMany({
+    where: {
+      workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null, status: { not: "DRAFT" },
+      creationSources: { some: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId: batchPrefix + batchId } },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 6,
+  });
+  if (!actions.length) return [];
+  const visible = await readableArtifactIds(actor, workspaceId, "Action", actions, tx);
+  return actions.flatMap(({ id, title, status }) => visible.has(id)
+    ? [{ id, title, completed: status === "COMPLETED" }] : []);
 }
 
 // A pallet or batch can be off the current page. The route balance and station
@@ -342,10 +404,10 @@ async function restoreServiceCorrections(tx: Tx, workspaceId: string, visible: M
   }
 }
 
-type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string };
+type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string; locateBatch?: boolean };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],
-  { flowPage = 1, batchPage = 1, batchId, receiptPage, holdPage, verifyRequest }: Page = {},
+  { flowPage = 1, batchPage = 1, batchId, receiptPage, holdPage, verifyRequest, locateBatch }: Page = {},
 ): Promise<WorldOperations> {
   invariant([flowPage, batchPage, receiptPage ?? 1, holdPage ?? 1].every(i => Number.isSafeInteger(i) && i >= 1 && i <= 100_000)
     && (holdPage === undefined || receiptPage !== undefined)
@@ -358,8 +420,22 @@ export async function readWorldOperations(
     const staged = new Set(visibleCircleIds);
     const flows: WorldFlow[] = [];
     const rights = new Map<string, Awaited<ReturnType<typeof permissions>>>();
+    // A bookmark's page belongs to the original viewer at the time of sharing.
+    // Retain one page of admitted flows at a time until the exact lot is found.
+    const target = locateBatch && batchId ? await tx.worldBatch.findFirst({
+      where: { workspaceId, id: batchId }, select: { flowId: true },
+    }) : null;
+    invariant(!locateBatch || target, 404, "NOT_FOUND", "Delivery unavailable.");
+    let found = !target;
     for await (const { def, access, flowPage: currentPage } of readableFlows(tx, actor, workspaceId, viewer, staged)) {
-      if (currentPage < flowPage) continue;
+      if (!found) {
+        if (currentPage !== flowPage) {
+          flows.length = 0;
+          rights.clear();
+          flowPage = currentPage;
+        }
+        found = def.id === target?.flowId;
+      } else if (currentPage < flowPage) continue;
       const totals = {
         received: 0, inProgress: 0, shipped: 0, scrap: 0,
         stages: def.stages.map(() => ({ active: 0, held: 0, units: 0 })),
@@ -368,6 +444,7 @@ export async function readWorldOperations(
       rights.set(def.id, access);
       if (flows.length > flowLimit) break;
     }
+    invariant(found, 404, "NOT_FOUND", "Delivery unavailable.");
     const moreFlows = flows.length > flowLimit;
     if (moreFlows) flows.pop();
     const byId = new Map(flows.map(f => [f.id, f]));
@@ -457,6 +534,9 @@ export async function readWorldOperations(
     await restoreReceiptLinks(tx, workspaceId, visible);
     const selected = batchId && visible.get(batchId);
     const selectedBatch = selected ? { ...selected } : null;
+    if (selectedBatch && viewer.access.actions !== "none") {
+      selectedBatch.followUps = await recentFollowUps(tx, actor, workspaceId, selectedBatch.id);
+    }
     // A newer version could be someone else's shipment. Check the writer's
     // receipt in this snapshot without exposing request IDs or replaying a move.
     if (selectedBatch && verifyRequest) {
@@ -481,6 +561,7 @@ export async function readWorldOperations(
       flows, batches: page.map(row => visible.get(row.id)!),
       deliveries: trips.map(row => visible.get(row.id)!), hasMoreDeliveries: transit.length > batchLimit,
       selectedBatch,
+      ...(locateBatch && { selectedFlowPage: flowPage }),
       canCreate: viewer.admin, hasMore: moreFlows || moreBatches,
       hasMoreFlows: moreFlows, hasMoreBatches: moreBatches,
     };

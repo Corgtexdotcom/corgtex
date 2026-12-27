@@ -576,6 +576,8 @@
   },
   "actions": {
     "viewAgreedTerms": "Ver condiciones acordadas",
+    "openInWorld": "Abrir en Mundo",
+    "openInWorldTab": "Abrir en Mundo (pestaña nueva)",
     "commitments": "Compromisos",
     "createdLabel": "Creada el {date}",
     "commitmentOrigin": "Esta tarea coincide con la oferta aceptada.",
