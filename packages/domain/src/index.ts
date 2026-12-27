@@ -10,6 +10,7 @@ export { readAgentQuestions, readWorldQuestion } from "./world-agents";
 export { isFocusSuggestionAvailable, suggestFocusStep } from "./focus-suggestion";
 export * from "./commitments";
 export * from "./member-brief";
+export { indexRoster, taggedMemberName } from "./member-roster";
 export * from "./practice-types";
 export { searchPractices, type PracticeSearchItem, type PracticeSearchResult } from "./practice-search";
 export { submitPractice, listPractices, finalizeExpiredPractices } from "./practices";

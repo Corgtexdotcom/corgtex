@@ -7,6 +7,7 @@ import messages from "@/messages/en.json";
 const mocks = vi.hoisted(() => ({
   workspace: vi.fn(),
   membership: vi.fn(),
+  members: vi.fn(),
   action: vi.fn(),
   actions: vi.fn(),
   actionCounts: vi.fn(),
@@ -22,7 +23,8 @@ vi.mock("@corgtex/shared", () => ({
     workItemEvidence: { findMany: async () => [] },
   },
 }));
-vi.mock("@corgtex/domain", () => ({
+vi.mock("@corgtex/domain", async () => ({
+  ...await import("../../../../../../../packages/domain/src/member-roster"),
   AppError: class AppError extends Error { code = "UNKNOWN"; },
   requireWorkspaceMembership: mocks.membership,
   getAction: mocks.action,
@@ -30,7 +32,7 @@ vi.mock("@corgtex/domain", () => ({
   countActionsByStatus: mocks.actionCounts,
   listActionsWithStatusCounts: mocks.actionsWithCounts,
   listCircles: async () => [],
-  listHumanMembers: async () => [{ id: "synthetic-member", user: { displayName: "Synthetic Member", email: "synthetic@example.test" } }],
+  listHumanMembers: mocks.members,
   listAdviceRequestWindow: async () => ({ items: [], complete: true, nextCursor: null }),
   listActionChecklistItems: async () => [{ id: "synthetic-check", title: "Review synthetic checklist", completedAt: null }],
   listWorkItemVersions: async () => ({ entityType: "Action", entityId: "synthetic-action", currentVersion: 1, versions: [] }),
@@ -83,7 +85,7 @@ const action = {
   authorUserId: "synthetic-user",
   author: { displayName: "Synthetic Member", email: "synthetic@example.test" },
   assigneeMemberId: "synthetic-member",
-  assigneeMember: { user: { displayName: "Synthetic Member", email: "synthetic@example.test" } },
+  assigneeMember: { id: "synthetic-member", practiceEpoch: 1, user: { displayName: "Synthetic Member", email: "synthetic@example.test" } },
   circleId: null,
   circle: null,
   proposal: null,
@@ -113,6 +115,7 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   mocks.workspace.mockResolvedValue({ slug: "jnj-demo" });
   mocks.membership.mockResolvedValue({ id: "synthetic-member", role: "ADMIN", isActive: true });
+  mocks.members.mockResolvedValue([action.assigneeMember]);
   mocks.action.mockResolvedValue(action);
   mocks.actions.mockResolvedValue({ items: [action], total: 1 });
   mocks.actionCounts.mockResolvedValue({ DRAFT: 0, OPEN: 1, IN_PROGRESS: 0, COMPLETED: 0, ALL: 1 });
@@ -167,6 +170,49 @@ describe("Action pages in the read-only demo", () => {
   });
 });
 
+
+describe("Action ownership", () => {
+  beforeEach(() => {
+    mocks.workspace.mockResolvedValue({ slug: "ordinary-workspace" });
+    mocks.members.mockResolvedValue([
+      { id: "second-member", practiceEpoch: 1, user: { displayName: " synthetic member ", email: "other@example.test" } },
+      action.assigneeMember,
+      { id: "blank-name", practiceEpoch: 1, user: { displayName: null, email: "private@example.test" } },
+    ]);
+  });
+
+  it.each(["list", "table", "kanban"])("distinguishes an owner even when the namesake has no card in %s", async (view) => {
+    const html = await renderList(view);
+    expect(html).toContain(view === "kanban"
+      ? 'class="nr-card-chip">Synthetic Member #49268fb262<'
+      : "Assignee: Synthetic Member #49268fb262");
+    expect(html).not.toContain("private@example.test");
+  });
+
+  it("keeps the same owner tag and selected ID from detail to edit", async () => {
+    expect(await renderDetail()).toContain("Assignee: Synthetic Member #49268fb262");
+    const html = await renderEdit();
+    expect(html).toContain('value="synthetic-member" selected="">Synthetic Member #49268fb262</option>');
+    expect(html).toContain('value="second-member">synthetic member #4ceec90693</option>');
+    expect(html).toContain('value="blank-name">#6c2478a54d</option>');
+    expect(html).not.toContain("private@example.test");
+  });
+
+  it("distinguishes a readable former owner from the one active namesake", async () => {
+    mocks.members.mockResolvedValue([action.assigneeMember]);
+    mocks.action.mockResolvedValueOnce({
+      ...action,
+      assigneeMemberId: "second-member",
+      assigneeMember: { ...action.assigneeMember, id: "second-member" },
+    });
+    expect(await renderDetail()).toContain("Assignee: Synthetic Member #4ceec90693");
+  });
+
+  it("does not infer a missing assignee join from the directory", async () => {
+    mocks.action.mockResolvedValueOnce({ ...action, assigneeMember: null });
+    expect(await renderDetail()).not.toContain("Assignee: Synthetic Member");
+  });
+});
 
 describe("Actions sorting integration", () => {
   it.each([
