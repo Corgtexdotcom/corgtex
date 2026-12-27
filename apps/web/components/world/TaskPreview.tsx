@@ -1,12 +1,14 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
+import { TaskSources } from "../TaskSources";
 import type { Data } from "./model";
 import { watchVisiblePage } from "./revalidate";
 import s from "./world.module.css";
 
 type Task = Data["actions"][number];
 type Context = {
+  base?: string;
   api: string;
   data: Data;
   taskRefresh: number;
@@ -61,13 +63,17 @@ export function TaskPreview({ task, context }: { task: Task; context: Context })
   const t = useTranslations("worldWork");
   const { current, stale, failed } = useTaskDetail(task, context);
   const notes = current?.body?.trim();
-  if (notes && notes.length > 240) return <details className={s.preview} data-task-preview={task.id}>
+  const summary = notes && notes.length > 240 ? <details className={s.preview} data-task-preview={task.id}>
     <summary>{t("taskNotes")} · {notes.slice(0, 180)}…</summary>
     <span className={s.copy}>{notes}</span>
-  </details>;
-  return <div className={s.preview} role="status" data-task-preview={task.id}>
+  </details> : <div className={s.preview} role="status" data-task-preview={task.id}>
     <small>{t("taskNotes")}</small>
     {current ? <span className={s.copy}>{notes || t("noNotes")}</span>
       : <small>{t(stale ? "staleTask" : failed ? "failedTask" : "loadingTask")}</small>}
   </div>;
+  return <>
+    {summary}
+    {context.base && current && <TaskSources base={context.base} practices={current.practices}
+      batches={current.batches} reviews={current.reviews} newTab />}
+  </>;
 }

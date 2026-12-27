@@ -161,6 +161,9 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
       {due && item.actionDue && <strong>{dateLabel} <time dateTime={item.actionDue}>{due}</time></strong>}
     </small>}
     {selected && task && item.status === "pending" && <TaskPreview task={task} context={props} />}
+    {!selected && !sent && !props.history && task && item.status === "pending" &&
+      <button className={s.link} disabled={busy || props.loadingInbox}
+        onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
     {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.status === "pending" && (sent ?
