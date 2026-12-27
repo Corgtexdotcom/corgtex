@@ -4,7 +4,10 @@ import { createCompanyMap } from "./company/map";
 import { createTranslator } from "next-intl";
 import en from "../../messages/en.json";
 import es from "../../messages/es.json";
-import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffLabel, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffChoices, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
+
+const work = createTranslator({ locale: "en", messages: en.worldWork });
+const trabajo = createTranslator({ locale: "es", messages: es.worldWork });
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));
@@ -489,7 +492,7 @@ describe("handoff revalidation", () => {
     const second = { ...first, id: "bike", actionId: "delivery", actionTitle: "Cargo bike" };
     const outgoing = { ...first, id: "out", senderId: "0", recipientId: "2" };
     data.inbox.items = [first, second, outgoing];
-    const entries = incomingHandoffs(data, makeIndex(data));
+    const entries = incomingHandoffs(data, makeIndex(data), "en", work);
     expect(entries.map(entryKey)).toEqual(["handoff/offer/", "handoff/bike/"]);
     expect(conversationItems(data, "1", first.id)).toEqual({ selected: first, pending: [second], regular: [] });
     expect(conversationItems(data, "2", first.id).selected).toBeUndefined();
@@ -504,16 +507,26 @@ describe("handoff revalidation", () => {
     const data = organization();
     const pickup = { kind: "task", id: "task", name: "Pickup", detail: "Routes" };
     const due = ["2026-12-31T23:45:00.000Z", "2027-01-01T00:00:00.000Z"];
-    expect(due.map(date => handoffLabel({ ...pickup, due: date }))).toEqual([
+    const choices = handoffChoices([...due.map((date, i) => ({ ...pickup, id: String(i), due: date })),
+      pickup, { ...pickup, id: "other", detail: "" }], "en", work("taskDue"), v => work("choice", v));
+    expect([...choices.values()]).toEqual([
       "Due Dec 31, 2026 · Routes · Pickup", "Due Jan 1, 2027 · Routes · Pickup",
+      "Routes · Pickup", "Pickup",
     ]);
-    expect(handoffLabel(pickup)).toBe("Routes · Pickup");
-    expect(handoffLabel({ ...pickup, detail: "" })).toBe("Pickup");
     data.inbox.items = due.map((actionDue, i) => ({
       ...open, id: "offer" + i, actionId: "missing" + i, actionDue, kind: "OFFER", actionTitle: pickup.name,
       senderId: "1", recipientId: "0", body: "", status: "pending", offerId: null, createdAt: "2026-12-23T21:15:00Z",
     }));
-    expect(incomingHandoffs(data, makeIndex(data)).map(row => row.due)).toEqual(due);
+    expect(incomingHandoffs(data, makeIndex(data), "en", work).map(row => row.due)).toEqual(due);
+  });
+
+  it("distinguishes matching task choices in Spanish without disclosing ids or shifting a UTC deadline", () => {
+    const task = { kind: "task", name: "Recogida", detail: "Ruta", due: "2027-01-01T00:00:00Z" };
+    const tasks = [{ ...task, id: "south" }, { ...task, id: "north" }, { ...task, id: "third", detail: "Otra" }];
+    const choices = handoffChoices(tasks, "es", trabajo("taskDue"), v => trabajo("choice", v));
+    expect(choices.get("south")).toMatch(/^1 de 2 · Vence 1 ene 2027 · Ruta · Recogida$/);
+    expect(choices.get("north")).toBe("2 de 2 · Vence 1 ene 2027 · Ruta · Recogida");
+    expect(choices.get("third")).toBe("Vence 1 ene 2027 · Otra · Recogida");
   });
 
   it("distinguishes identical titles, including two empty notes sent in the same minute", () => {
@@ -523,10 +536,14 @@ describe("handoff revalidation", () => {
     data.inbox.items = ["East gate", "West gate", "", ""].map((body, i) => ({
       ...pickup, body, id: "offer" + i, actionId: "task" + i,
     }));
-    const details = incomingHandoffs(data, makeIndex(data)).map(e => e.detail);
+    const details = incomingHandoffs(data, makeIndex(data), "en", work).map(e => e.detail);
     expect(details[0]).toContain("East gate");
     expect(details[1]).toContain("West gate");
     expect(new Set(details).size).toBe(4);
+    const entries = incomingHandoffs(data, makeIndex(data), "es", trabajo);
+    expect(entries[0].detail).toContain("Oferta 1");
+    expect(entries[0].detail).toContain("21:15 UTC · East gate");
+    expect(entries.map(e => e.id)).toEqual(data.inbox.items.map(item => item.id));
   });
 
   it("rechecks a vanished pin only on the same latest inbox page", () => {

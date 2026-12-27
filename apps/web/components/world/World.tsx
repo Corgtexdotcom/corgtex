@@ -32,6 +32,7 @@ function focusRecovery(target: HTMLElement | null, from?: HTMLElement | null) {
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
   const t = useTranslations("world");
+  const work = useTranslations("worldWork");
   const locale = useLocale();
   const [snapshot, setData] = useState(initial);
   const [loadingInbox, setLoadingInbox] = useState(false);
@@ -308,7 +309,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           // including its draft and history cursor, before fetching fresh data.
           leaveConversation(focus.id);
           setOpening(true);
-          setNotice({ text: "This conversation is no longer available." });
+          setNotice({ text: work("chatGone") });
           await refresh(first);
           return;
         }
@@ -339,7 +340,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
       } catch { /* A temporary outage leaves the current selection intact. */ }
     }, focus.kind === "person" || watchAgent ? 4000 : 12000, !!watchedRole);
-  }, [api, me, initial.accessRevision, initial.workspace.id, opening, denied, focus.kind, focus.id, viewingBatch, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing, loadingInbox]);
+  }, [api, me, initial.accessRevision, initial.workspace.id, opening, denied, focus.kind, focus.id, viewingBatch, pages, refresh, leaveConversation, place.kind, watchAgent, watchedEvent, watchedRole, watchHandoffs, choosing, loadingInbox, work]);
 
   const invalidateTask = useCallback((reason: "access" | "task") => {
     if (reason === "access") setDenied(true);
@@ -501,7 +502,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           // A peer can leave or rejoin while the viewer still has access.
           // Forget that thread and recheck the workspace without its peer filter.
           leaveConversation(focus.id);
-          const text = "This handoff is no longer available.";
+          const text = work("handoffGone");
           if (await refresh(first)) setNotice({ text });
           else recoverHandoff(offerId, text);
           return null;
@@ -517,7 +518,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
         if (completionId && needsRefresh && !refreshed) forgetTask(completionId);
-        const errorMessage = kind === "resolve" && locale === "es"
+        const workCommand = offerId || kind === "CHAT" || kind === "OFFER" || kind === "COMPLETE" || kind === "STEP";
+        const errorMessage = workCommand && locale === "es"
+          ? work(code === "OFFER_CLOSED" ? "closed" : code === "OFFER_PENDING" ? "duplicate"
+            : code === "HANDOFF_TASK_UNAVAILABLE" ? "handoffGone" : code === "VERSION_CONFLICT" ? "staleTask"
+            : needsRefresh ? "access" : "failedSave")
+          : kind === "resolve" && locale === "es"
           ? t(response.status === 403 ? "ownerOnly" : response.status === 404 ? "missingBatch"
             : response.status === 409 ? "changedBatch" : "verifyDecision")
           : result.error?.message;
@@ -526,7 +532,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           return null;
         }
         if (offerId && !refreshed && ["OFFER_CLOSED", "VERSION_CONFLICT", "HANDOFF_TASK_UNAVAILABLE"].includes(code)) {
-          recoverHandoff(offerId, "This offer is no longer available. Your response wasn’t saved.",
+          recoverHandoff(offerId, work("notSaved"),
             code === "HANDOFF_TASK_UNAVAILABLE" ? "task" : "assignment");
           return null;
         }
@@ -556,7 +562,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (completionId) {
         if (!refreshed) {
           forgetTask(completionId);
-          setNotice({ text: "Result saved. Refresh to see the latest tasks.", stale: true });
+          setNotice({ text: work("resultSaved"), stale: true });
         }
         return result;
       }
@@ -568,7 +574,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         recoverHandoff(offerId, success + ".", kind === "ACCEPT" ? "assignment" : "offer");
         return result;
       }
-      setNotice(refreshed ? { text: success } : { text: success + ". Refresh to see the latest records.", error: true, stale: true });
+      setNotice(refreshed ? { text: success } : { text: success + (success.endsWith(".") ? " " : ". ") + work("reload"), error: true, stale: true });
       return result;
     } catch {
       // A lost reply may follow a committed write. Recheck before enabling another submission.
@@ -578,7 +584,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const latest = { ...pages, before: undefined };
         if (!await refresh(latest)) {
           setPages(latest);
-          recoverHandoff(offerId, "Couldn’t confirm your response.", command.kind === "ACCEPT" ? "assignment" : "offer");
+          recoverHandoff(offerId, work("response"), command.kind === "ACCEPT" ? "assignment" : "offer");
         }
         return null;
       }
@@ -590,7 +596,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         return null;
       }
       if (command.kind === "COMPLETE") setTaskRefresh(previous => previous + 1);
-      setNotice({ error: true, stale: true, text: "Couldn’t verify the change. Refresh before trying again." });
+      setNotice({ error: true, stale: true, text: work("verify") });
       return null;
     } finally {
       sending.current = false;
@@ -656,12 +662,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       <aside className={s.panel} ref={panel} tabIndex={-1} aria-label={t("details")} aria-busy={busy || reading}>
         {focus.kind !== "home" && <button ref={backButton} className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />{t("back")}</button>}
         {loadingInbox && ["home", "inbox", "person"].includes(focus.kind) && (reading
-          ? <small role="status">Checking messages and handoffs…</small>
-          : <button disabled={busy} onClick={() => refresh(pages, "inbox")}><RefreshCw size={16} />Retry messages and handoffs</button>)}
+          ? <small role="status">{work("checkingInbox")}</small>
+          : <button disabled={busy} onClick={() => refresh(pages, "inbox")}><RefreshCw size={16} />{work("retryInbox")}</button>)}
         {notice?.handoff && <div className={s.warning}>
-          <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
+          <span role="alert">{notice.text} {work("failedRead")}</span>
           <button ref={retryButton} aria-disabled={reading || busy} onClick={refreshHandoff}>
-            <RefreshCw size={16} />{reading ? t("refreshing") : "Refresh handoff"}
+            <RefreshCw size={16} />{reading ? t("refreshing") : work("refresh")}
           </button>
         </div>}
         {pendingBatch ? <div className={s.warning}>

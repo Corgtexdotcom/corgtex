@@ -1,4 +1,4 @@
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
   Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, Truck, Warehouse, MapPin, UserRound, Users } from "lucide-react";
@@ -14,11 +14,14 @@ function Glyph({ kind }: { kind: string }) {
 }
 
 export function Badge({ entry }: { entry: Entry }) {
-  return entry.question ? <span className={s.question} aria-label="Needs review">?</span>
-    : entry.handoff ? <span className={s.handoff} aria-label="Handoff"><ArrowRightLeft size={13} /></span> : null;
+  const t = useTranslations("worldWork");
+  return entry.question ? <span className={s.question} aria-label={t("review")}>?</span>
+    : entry.handoff ? <span className={s.handoff} aria-label={t("handoff")}><ArrowRightLeft size={13} /></span> : null;
 }
 
 export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]; active?: boolean }) {
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
   const due = entry.due;
   const overdue = due && due.slice(0, 10) < new Date().toISOString().slice(0, 10);
   return <button className={s.item} data-kind={entry.kind} data-offer={entry.kind === "handoff" ? entry.id : undefined}
@@ -26,7 +29,7 @@ export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}
       {due && <small className={overdue ? s.overdue : undefined}>
-        {overdue ? "Overdue" : "Due"} · <time dateTime={due}>{taskDate(due)}</time>
+        {t(overdue ? "late" : "taskDue")} · <time dateTime={due}>{taskDate(due, locale)}</time>
       </small>}
     </span>
     <Badge entry={entry} /><ChevronRight size={15} aria-hidden />
@@ -36,6 +39,7 @@ export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]
 export function Rows({ entries, go, focus, empty, size = 12, revealOffer }: {
   entries: Entry[]; go: PanelProps["go"]; focus?: Focus; empty?: ReactNode; size?: number; revealOffer?: string;
 }) {
+  const t = useTranslations("world");
   const [limit, setLimit] = useState(size);
   if (!entries.length) return empty ?? null;
   // Reveal the page containing the returning selection before restoring focus.
@@ -44,7 +48,7 @@ export function Rows({ entries, go, focus, empty, size = 12, revealOffer }: {
   return <div className={s.rows}>
     {entries.slice(0, visible).map(e => <Line key={entryKey(e)} entry={e} go={go}
       active={focus && matches(focus, e)} />)}
-    {entries.length > visible && <button className={s.link} onClick={() => setLimit(visible + size)}>Show more</button>}
+    {entries.length > visible && <button className={s.link} onClick={() => setLimit(visible + size)}>{t("more")}</button>}
   </div>;
 }
 

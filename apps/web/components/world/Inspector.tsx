@@ -1,5 +1,5 @@
 import type { WorldTask } from "@corgtex/domain";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
 import { TaskSources } from "../TaskSources";
@@ -7,10 +7,10 @@ import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentPanel, agentStatus, conversationItems, count, dueFirst, entryKey, handoffDirectory, handoffLabel, incomingHandoffs, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentPanel, agentStatus, conversationItems, dueFirst, entryKey, handoffDirectory, handoffChoices, incomingHandoffs, messageTime, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
-import { watchVisiblePage } from "./revalidate";
+import { TaskPreview, useTaskDetail } from "./TaskPreview";
 import { Line, Rows } from "./View";
 import s from "./world.module.css";
 
@@ -36,17 +36,18 @@ function actionRevision(a: Data["actions"][number]) {
 function RoleHolders({ role, index, data, contactHolder, onReview }: Props & {
   role: Data["roles"][number]; onReview?: () => void;
 }) {
+  const t = useTranslations("worldWork");
   const [text, setText] = useState("");
   const members = new Set(role.memberIds);
   const entries = index.directory.filter(e => e.kind === "person" && members.has(e.id) && (!onReview || e.id !== data.viewer.id));
-  if (onReview && !entries.length) return <small>No other visible holders for {index.roleLabel(role)}.</small>;
+  if (onReview && !entries.length) return <small>{t("noOther", { role: index.roleLabel(role) })}</small>;
   const query = text.trim().toLocaleLowerCase();
   const matches = entries.filter(entry => entry.name.toLocaleLowerCase().includes(query));
   return <>
-    {onReview && <small>Choose a holder of {index.roleLabel(role)} to review your draft. Your message history stays private.</small>}
-    <h3>Current role holders</h3>
-    {entries.length > 4 && <label>Find a role holder
-      <input type="search" value={text} placeholder="Search by name"
+    {onReview && <small>{t("pickHolder", { role: index.roleLabel(role) })}</small>}
+    <h3>{t("holders")}</h3>
+    {entries.length > 4 && <label>{t("findHolder")}
+      <input type="search" value={text} placeholder={t("byName")}
         onChange={event => setText(event.target.value)}
         onKeyDown={event => {
           if (event.key === "Escape" && text) {
@@ -57,63 +58,70 @@ function RoleHolders({ role, index, data, contactHolder, onReview }: Props & {
         }} />
     </label>}
     {entries.length > 4 && <small role="status">{query
-      ? `Showing ${matches.length} of ${entries.length} visible role holders`
-      : count(entries.length, "visible role holder")}</small>}
+      ? t("showing", { matches: matches.length, total: entries.length })
+      : t("visible", { count: entries.length })}</small>}
     <Rows key={query} entries={matches} size={4} go={(_, id) => {
       if (!id) return;
       onReview?.();
       contactHolder(role, id);
     }}
-      empty={<small>{query ? "No role holders match your search. Try another name or clear the search." : "No visible role holders."}</small>} />
+      empty={<small>{t(query ? "noHolder" : "noHolders")}</small>} />
   </>;
 }
 
 function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
   const questions = index.directory.filter(e => e.question);
   const holds = index.batches.filter(e => e.question);
   const attention = [
-    ...incomingHandoffs(data, index),
+    ...incomingHandoffs(data, index, locale, t),
     ...questions.map(e => ({ ...e, name: e.name + " has a question" })),
     ...holds.map(e => ({ ...e, detail: "On hold · " + e.detail.split(" · ")[0] })),
   ];
   const recent = data.inbox.items.at(-1);
   return <>
     <div className={s.stack}>
-      <small className={s.eyebrow}>Your workspace</small>
-      <h2>{attention.length ? "Needs your attention" : "Your work"}</h2>
+      <small className={s.eyebrow}>{t("home")}</small>
+      <h2>{t(attention.length ? "attention" : "myWork")}</h2>
       {attention.length > 0 && <Rows entries={attention} go={go} size={4} revealOffer={returnOffer} />}
     </div>
     <InTransit index={index} go={go} />
     <div className={s.divider}>
-      <div className={s.row}><h3 className={s.grow}>My tasks · {index.mine.length}</h3>
+      <div className={s.row}><h3 className={s.grow}>{t("myTasks")} · {index.mine.length}</h3>
         {focusEnabled && <RecordLink base={base} path="/today?focus=1" name="Focus" />}</div>
       <Rows go={go} entries={index.mine} size={3}
-        empty={<p className={s.muted}>No open shared tasks assigned to you.</p>} />
+        empty={<p className={s.muted}>{t("emptyTasks")}</p>} />
     </div>
     {recent && <div className={s.divider}>
       <button className={s.item} onClick={() => go("person", personId(recent, data))}>
         <MessageCircle size={18} />
         <span className={s.grow}>{index.people.get(personId(recent, data))}
-          <small className={s.truncate} style={{ display: "block" }}>{recent.body || recent.actionTitle || "View conversation"}</small>
+          <small className={s.truncate} style={{ display: "block" }}>{recent.body || recent.actionTitle || t("conversation")}</small>
         </span>
         <ChevronRight size={15} />
       </button>
     </div>}
     <div className={s.divider}>
-      <small>{count(data.people.length, "member")} · {count(data.agents.length, "agent")} · {count(data.actions.length, "task")}</small>
+      <small>{t("people", { count: data.people.length })} · {t("agents", { count: data.agents.length })} · {t("tasks", { count: data.actions.length })}</small>
       <div className={s.row}>
         {data.canCreate && <button className={s.link} onClick={() => go("create")}><Plus size={15} />New flow</button>}
         {data.canManageAgents && <RecordLink base={base} path="/agents?tab=access" name="Connect agent" />}
       </div>
-      <details><summary><CircleHelp size={14} /> Exploring the map</summary>
-        <p className={s.muted}>Open a building, then select a colleague, agent or task. A question marks a decision. Desks show role assignments. Follow a truck to see its estimated route. Vehicle locations use departure time and ETA. Office seats do not show attendance.</p>
-        <p className={s.muted}>Drag to turn, scroll or pinch to zoom. Shift-drag to pan. List opens the same records with a keyboard.</p>
+      <details><summary><CircleHelp size={14} /> {t("explore")}</summary>
+        <p className={s.muted}>{t("help")}</p>
+        <p className={s.muted}>{t("controls")}</p>
       </details>
     </div>
   </>;
 }
 
-function Message({ item, data, index, send, busy, go, base, selected }: Props & { item: Item; selected?: boolean }) {
+function Message(props: Props & { item: Item; selected?: boolean }) {
+  const { item, data, index, send, busy, go, base, selected } = props;
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
+  const day = useTranslations("memberDay");
+  const world = useTranslations("world");
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (selected && document.activeElement === document.body) {
@@ -125,50 +133,57 @@ function Message({ item, data, index, send, busy, go, base, selected }: Props & 
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
   const task = index.handoffTask(item);
   const circle = task?.circleId && index.circleNames.get(task.circleId);
-  const due = item.actionDue && taskDate(item.actionDue);
-  const dateLabel = item.status === "pending" ? "Due" : "Current due date";
+  const due = item.actionDue && taskDate(item.actionDue, locale);
+  const dateLabel = t(item.status === "pending" ? "taskDue" : "currentDue");
   const owner = task && task.assigneeId && index.people.get(task.assigneeId);
-  const result = { ACCEPT: "Accepted", DECLINE: "Declined", WITHDRAW: "Withdrawn", CHAT: "", OFFER: "Handoff" }[item.kind];
-  const answer = (kind: string) => send({ kind, offerId: item.id },
-    kind === "ACCEPT" ? "Handoff accepted" : kind === "DECLINE" ? "Handoff declined" : "Offer withdrawn");
+  const result = item.status ?? ({ ACCEPT: "accepted", DECLINE: "declined", WITHDRAW: "withdrawn",
+    CHAT: null, OFFER: "handoff" } as const)[item.kind];
+  const answer = (kind: "ACCEPT" | "DECLINE" | "WITHDRAW") => send({ kind, offerId: item.id },
+    t(kind === "ACCEPT" ? "acceptedNotice" : kind === "DECLINE" ? "declinedNotice" : "withdrawnNotice"));
   return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}
     ref={card} tabIndex={selected ? -1 : undefined} data-selected={selected || undefined}
     role={item.actionTitle ? "group" : undefined}
     aria-label={item.actionTitle && due ? `${item.actionTitle} · ${dateLabel} ${due}` : item.actionTitle ?? undefined}>
-    <small>{sent ? "You" : data.people.find(p => p.id === item.senderId)?.name} · <time dateTime={item.createdAt}>
-      {new Date(item.createdAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" })} UTC</time></small>
-    {result && <strong>{result}{item.status && " · " + item.status}</strong>}
+    <small>{sent ? t("you") : index.people.get(item.senderId)} · <time dateTime={item.createdAt}>
+      {messageTime(item.createdAt, locale)}</time></small>
+    {result && <strong>{t(result)}</strong>}
     {accepted && item.actionId && item.actionStatus === "COMPLETED" ? <>
       <span>{item.actionTitle}</span>
-      <strong className={s.finished}><Check size={15} aria-hidden /> Task completed</strong>
+      <strong className={s.finished}><Check size={15} aria-hidden /> {day("taskCompleted")}</strong>
       {base && <a href={base + "/actions/" + encodeURIComponent(item.actionId) + "#completion"}
-        aria-label={`View outcome for ${item.actionTitle}`}>View outcome <ArrowUpRight size={14} aria-hidden /></a>}
+        aria-label={t("outcomeFor", { title: item.actionTitle ?? "" })}>{world("outcome")} <ArrowUpRight size={14} aria-hidden /></a>}
     </> : task
       ? <button className={s.link} onClick={() => go("task", task.id)}>{item.actionTitle}<ChevronRight size={14} /></button>
       : item.actionTitle && <span>{item.actionTitle}</span>}
-    {owner && item.status !== "pending" && <small>{task.assigneeId === data.viewer.id ? "Assigned to you" : "Assigned to " + owner}</small>}
+    {owner && item.status !== "pending" && <small>{task.assigneeId === data.viewer.id ? day("assignedToYou") : day("assignedTo", { owner })}</small>}
     {(circle || due) && <small>
       {circle}{circle && due && " · "}
       {due && item.actionDue && <strong>{dateLabel} <time dateTime={item.actionDue}>{due}</time></strong>}
     </small>}
+    {selected && task && item.status === "pending" && <TaskPreview task={task} context={props} />}
+    {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.status === "pending" && (sent ?
-      <button disabled={busy} onClick={() => answer("WITHDRAW")}>Withdraw offer</button> :
+      <button disabled={busy} onClick={() => answer("WITHDRAW")}>{t("withdraw")}</button> :
       <div className={s.row}>
-        <button className={s.primary} disabled={busy} onClick={() => answer("ACCEPT")}>Accept task</button>
-        <button disabled={busy} onClick={() => answer("DECLINE")}>Decline</button>
+        <button className={s.primary} disabled={busy} onClick={() => answer("ACCEPT")}>{t("accept")}</button>
+        <button disabled={busy} onClick={() => answer("DECLINE")}>{t("decline")}</button>
       </div>)}
   </div>;
 }
 
 function History({ data, older, history, latest }: Props) {
+  const t = useTranslations("worldWork");
   return <div className={s.row}>
-    {history && <button className={s.link} onClick={latest}>Latest messages</button>}
-    {data.inbox.nextBefore && <button className={s.link} onClick={older}>Earlier messages</button>}
+    {history && <button className={s.link} onClick={latest}>{t("latest")}</button>}
+    {data.inbox.nextBefore && <button className={s.link} onClick={older}>{t("earlier")}</button>}
   </div>;
 }
 
 function Conversation(props: Props) {
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
+  const world = useTranslations("world");
   const { data, index, focus, send, busy, offer } = props;
   const peer = focus.id;
   const via = focus.viaRole;
@@ -190,7 +205,8 @@ function Conversation(props: Props) {
   const [more, setMore] = useState(false);
   const action = selection && data.actions.find(a => a.id === selection.id && a.canComplete
     && a.version === selection.version && a.updatedAt === selection.updatedAt);
-  const selectedTask = action && index.mine.find(t => t.id === action.id);
+  const labels = useMemo(() => selection && handoffChoices(index.mine, locale, t("taskDue"), values => t("choice", values)),
+    [index.mine, locale, selection, t]);
   const handoffId = props.history ? undefined : focus.handoffId;
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
@@ -198,46 +214,49 @@ function Conversation(props: Props) {
     if (changed || props.loadingInbox || (selection && !action)) return;
     const text = { recipientId: peer, viaRole: via, body: draft.trim() };
     const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
-      action ? "Handoff offered. You own it until accepted." : "Message sent");
+      t(action ? "offerSent" : "sent"));
     if (result) { setDraft(""); setSelection(null); }
   }
   return <>
     {selected ? <Message key={selected.id} {...props} item={selected} selected /> :
-      handoffId && !props.loadingInbox && <p role="status">The selected handoff is no longer in this view.</p>}
-    {handoffId && pending.length > 0 && <h3>Other handoffs</h3>}
+      handoffId && !props.loadingInbox && <p role="status">{t("gone")}</p>}
+    {handoffId && pending.length > 0 && <h3>{t("other")}</h3>}
     {pending.map(m => <Message key={m.id} {...props} item={m} />)}
     {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
     <form onSubmit={submit}>
-      {role && !changed && <small>Private to <strong>{index.people.get(peer)}</strong> via {index.roleLabel(role)}</small>}
+      {role && !changed && <small>{t("privateTo", { name: index.people.get(peer) ?? "", role: index.roleLabel(role) })}</small>}
       {selection && <>
-        <label>Offer one of your tasks
+        <label>{t("offerOne")}
           <select value={action?.id ?? ""} onChange={e => setSelection(selectTask(e.target.value))} required disabled={changed}>
-            <option value="">Select a task</option>
-            {index.mine.map(t => <option key={t.id} value={t.id}>{handoffLabel(t)}</option>)}
+            <option value="">{t("pickTask")}</option>
+            {index.mine.map(task => <option key={task.id} value={task.id}>{labels?.get(task.id)}</option>)}
           </select>
         </label>
-        {selection.id && !action && <p role="alert">The task changed or is unavailable. Choose a task again before sending.</p>}
-        {selectedTask && <p role="status"><strong>{handoffLabel(selectedTask)}</strong></p>}
-        <small>You stay responsible until they accept.</small>
+        {selection.id && !action && <p role="alert">{t("taskChanged")}</p>}
+        {action && <>
+          <strong>{labels?.get(action.id)}</strong>
+          <TaskPreview key={action.id} task={action} context={props} />
+        </>}
+        <small>{t("until")}</small>
       </>}
-      <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label="Private message" maxLength={2000} readOnly={changed}
-        placeholder={selection ? "Add a handoff note…" : "Write a private message…"} required={!selection} />
+      <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label={t("privateMessage")} maxLength={2000} readOnly={changed}
+        placeholder={t(selection ? "addNote" : "write")} required={!selection} />
       {!changed && <div className={s.row}>
         <button className={s.primary} disabled={busy || props.loadingInbox || (selection ? !action : !draft.trim())}>
-          <Send size={15} />{selection ? "Offer task" : "Send"}
+          <Send size={15} />{t(selection ? "offer" : "send")}
         </button>
-        {selection ? <button type="button" onClick={() => setSelection(null)}>Cancel</button> :
-          !!index.mine.length && <button type="button" onClick={() => setSelection(selectTask(""))}><ArrowRightLeft size={15} />Hand over</button>}
+        {selection ? <button type="button" onClick={() => setSelection(null)}>{world("cancel")}</button> :
+          !!index.mine.length && <button type="button" onClick={() => setSelection(selectTask(""))}><ArrowRightLeft size={15} />{t("handOver")}</button>}
       </div>}
     </form>
     {changed && <div className={s.stack} data-role-changed>
-      <p role="alert" ref={warning} tabIndex={-1} className={s.warning}>The role changed. Sending to this person is paused.</p>
+      <p role="alert" ref={warning} tabIndex={-1} className={s.warning}>{t("roleChanged")}</p>
       {role ? <RoleHolders key={role.revision} role={role} {...props} onReview={() => setMore(false)} /> :
-        props.directoryStatus === "checking" ? <small role="status">Checking current holders…</small> :
-        <button disabled={busy} onClick={props.retryRole}>Check role again</button>}
+        props.directoryStatus === "checking" ? <small role="status">{t("checkingRole")}</small> :
+        <button disabled={busy} onClick={props.retryRole}>{t("checkRole")}</button>}
     </div>}
     {!props.loadingInbox && (regular.length > 1 || data.inbox.nextBefore || props.history) && <>
-      {regular.length > 1 && <button className={s.link} onClick={() => setMore(!more)}>{more ? "Hide history" : "Conversation history"}</button>}
+      {regular.length > 1 && <button className={s.link} onClick={() => setMore(!more)}>{t(more ? "hideHistory" : "history")}</button>}
       {more && regular.slice(1).map(m => <Message key={m.id} {...props} item={m} />)}
       <History {...props} />
     </>}
@@ -245,21 +264,22 @@ function Conversation(props: Props) {
 }
 
 function Person(props: Props) {
+  const t = useTranslations("worldWork");
   const { data, index, focus, go, base } = props;
   const me = focus.id === data.viewer.id;
   const name = index.people.get(focus.id);
   const roles = index.roles.get(focus.id) ?? [];
   const work = data.actions.filter(a => a.assigneeId === focus.id).map(a => index.byKey.get("task/" + a.id + "/")!).sort(dueFirst);
-  if (!name) return <p>Member unavailable.</p>;
+  if (!name) return <p>{t("memberGone")}</p>;
   return <>
     <div className={s.stack}>
-      <small className={s.eyebrow}>{me ? "You" : "Colleague"}</small><h2 tabIndex={-1}>{name}</h2>
+      <small className={s.eyebrow}>{t(me ? "you" : "colleague")}</small><h2 tabIndex={-1}>{name}</h2>
       <div className={s.row}>{roles.map(r => <button className={s.link} key={r.id} onClick={() => go("role", r.id)}>{index.roleLabel(r)}</button>)}</div>
     </div>
     {!me && <Conversation {...props} />}
-    <div className={s.divider}><h3>Open tasks</h3>
-      <Rows entries={work} go={go} empty={<small>No shared tasks assigned.</small>} />
-      <RecordLink base={base} path={"/members/" + encodeURIComponent(focus.id)} name="Member profile" />
+    <div className={s.divider}><h3>{t("openTasks")}</h3>
+      <Rows entries={work} go={go} empty={<small>{t("noShared")}</small>} />
+      <RecordLink base={base} path={"/members/" + encodeURIComponent(focus.id)} name={t("profile")} />
     </div>
   </>;
 }
@@ -268,17 +288,19 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
   index: WorldIndex; viewerId: string; status: Props["directoryStatus"];
   choose: (id: string) => void; retry: () => void; cancel: () => void;
 }) {
+  const t = useTranslations("worldWork");
+  const world = useTranslations("world");
   const [text, setText] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const find = useMemo(() => handoffDirectory(index, viewerId), [index, viewerId]);
+  const find = useMemo(() => handoffDirectory(index, viewerId, t("member")), [index, viewerId, t]);
   const matches = find(text);
   useEffect(() => {
     input.current?.focus({ preventScroll: true });
     input.current?.scrollIntoView({ block: "center" });
   }, []);
-  return <div className={s.recipients} role="group" aria-label="Choose a colleague">
-    <label>Find a colleague
-      <input ref={input} type="search" placeholder="Name, role or circle" value={text}
+  return <div className={s.recipients} role="group" aria-label={t("choose")}>
+    <label>{world("find")}
+      <input ref={input} type="search" placeholder={t("byRole")} value={text}
         onChange={event => setText(event.target.value)}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -294,13 +316,13 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
           }
         }} />
     </label>
-    {status === "checking" ? <small role="status">Checking colleagues…</small> :
+    {status === "checking" ? <small role="status">{t("checking")}</small> :
       status === "failed" ? <>
-        <small role="status">Couldn’t check current roles.</small>
-        <button onClick={() => { input.current?.focus(); retry(); }}>Refresh colleagues</button>
+        <small role="status">{t("failed")}</small>
+        <button onClick={() => { input.current?.focus(); retry(); }}>{t("refreshPeople")}</button>
       </> : <>
-        <small role="status">{matches.length ? count(matches.length, "colleague") :
-          text.trim() ? "No matches. Try another name, role or circle." : "No other colleagues are visible."}</small>
+        <small role="status">{matches.length ? t("matches", { count: matches.length }) :
+          t(text.trim() ? "noMatches" : "nobody")}</small>
         <Rows key={text} entries={matches} size={5} go={(_, id) => { if (id) choose(id); }} />
       </>}
   </div>;
@@ -309,6 +331,8 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
 function TaskCompletion({ current, busy, finish, children }: {
   current?: WorldTask; busy: boolean; finish: (outcome: string, discussionRevision: string) => Promise<void>; children: ReactNode;
 }) {
+  const t = useTranslations("worldWork");
+  const world = useTranslations("world");
   const [draft, setDraft] = useState<{ text: string; revision: string }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -316,9 +340,9 @@ function TaskCompletion({ current, busy, finish, children }: {
   const latest = current?.discussion?.at(-1);
   const review = !!draft && !!revision && draft.revision !== revision;
   const discussion = current && latest && <details key={revision} className={s.block} open={review}>
-    <summary>Recent discussion{!review && latest.body && " · " + (latest.body.length > 120 ? latest.body.slice(0, 120) + "…" : latest.body)}</summary>
+    <summary>{t("discussion")}{!review && latest.body && " · " + (latest.body.length > 120 ? latest.body.slice(0, 120) + "…" : latest.body)}</summary>
     {current.discussion.map(entry => <p key={entry.id} className={s.copy}>
-      <strong>{entry.mine ? "You" : "Team member"}{entry.resolved && " · Resolved"}</strong> · {entry.body}
+      <strong>{t(entry.mine ? "you" : "teamMember")}{entry.resolved && " · " + t("resolved")}</strong> · {entry.body}
     </p>)}
   </details>;
   function edit(text: string) {
@@ -337,7 +361,7 @@ function TaskCompletion({ current, busy, finish, children }: {
   if (draft === undefined) return <>
     {discussion}
     <button ref={trigger} className={current?.next ? undefined : s.primary} disabled={busy || !revision}
-      onClick={() => edit("")}><Check size={17} />Mark complete</button>
+      onClick={() => edit("")}><Check size={17} />{t("mark")}</button>
     {children}
   </>;
   const outcome = draft.text.trim();
@@ -352,27 +376,31 @@ function TaskCompletion({ current, busy, finish, children }: {
     }
   }}>
     {discussion}
-    <label>What did you finish?
+    <label>{t("question")}
       <textarea ref={field} required rows={3} maxLength={2000} value={draft.text} readOnly={busy || review || !revision}
         aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value })} />
     </label>
     <div id="world-result-info" className={s.stack}>
-      {review && <small className={s.warning} role="status">The discussion changed. Check your result before completing the task.</small>}
-      {current?.next && <small className={s.warning}>Some steps are still open. Check them before closing this task.</small>}
-      <small>Anyone who can open this task can read the result.</small>
+      {review && <small className={s.warning} role="status">{t("changed")}</small>}
+      {current?.next && <small className={s.warning}>{t("unfinished")}</small>}
+      <small>{t("visibleResult")}</small>
     </div>
     <div className={s.row}>
       {review ? <button key="review" type="button" className={s.primary} data-review-result disabled={busy}
-        onClick={() => edit(draft.text)}>Review my result</button> :
+        onClick={() => edit(draft.text)}>{t("reviewResult")}</button> :
         <button key="save" type="submit" className={s.primary} disabled={disabled}
-          onClick={event => { if (event.detail > 1) event.preventDefault(); }}><Check size={16} />Save and complete</button>}
-      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+          onClick={event => { if (event.detail > 1) event.preventDefault(); }}><Check size={16} />{t("save")}</button>}
+      <button type="button" disabled={busy} onClick={cancel}>{world("cancel")}</button>
     </div>
   </form>;
 }
 
 function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, taskRefresh, invalidateTask,
   handOver, offer, chooseColleague, directoryStatus }: Props) {
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
+  const day = useTranslations("memberDay");
+  const world = useTranslations("world");
   const choosing = offer === focus.id;
   const toggle = useRef<HTMLButtonElement>(null);
   const task = data.actions.find(a => a.id === focus.id);
@@ -384,56 +412,21 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       receipt.current?.scrollIntoView({ block: "center" });
     }
   }, [completion]);
-  const [result, setResult] = useState<{ refresh: number; revision: string; detail: WorldTask | null; stale?: boolean }>();
-  const revision = task?.updatedAt;
-  const version = task?.version;
-  const memberId = data.viewer.id;
-  const workspaceId = data.workspace.id;
-  const access = data.accessRevision;
-  useEffect(() => {
-    if (!revision) return;
-    const url = api + "?task=" + encodeURIComponent(focus.id);
-    const stale = () => {
-      setResult({ refresh: taskRefresh, revision, detail: null, stale: true });
-      invalidateTask("task");
-    };
-    const read = async (signal: AbortSignal) => {
-      try {
-        const response = await fetch(url, { cache: "no-store", signal });
-        if (signal.aborted) return;
-        if (response.status === 401) return invalidateTask("access");
-        if ([403, 404, 409].includes(response.status)) return stale();
-        if (!response.ok) throw Error();
-        const record: WorldTask = await response.json();
-        if (signal.aborted) return;
-        if (record.memberId !== memberId || record.workspaceId !== workspaceId || record.accessRevision !== access) {
-          return invalidateTask("access");
-        }
-        if (record.id !== focus.id || record.version !== version || record.updatedAt !== revision) return stale();
-        setResult({ refresh: taskRefresh, revision, detail: record });
-      } catch {
-        if (!signal.aborted) setResult({ refresh: taskRefresh, revision, detail: null });
-      }
-    };
-    return watchVisiblePage(read, 12000, true);
-  }, [api, memberId, workspaceId, access, focus.id, revision, version, taskRefresh, invalidateTask]);
-  const latest = result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
-  const detail = latest?.detail;
-  const current = detail?.memberId === memberId && detail?.id === focus.id && detail.version === version ? detail : undefined;
+  const { current, stale, failed } = useTaskDetail(task, { api, data, taskRefresh, invalidateTask });
   if (!task && completion === "saved") return <>
-    <h2 ref={receipt} tabIndex={-1}>Task completed</h2>
-    <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id) + "#completion"} name="View outcome" />
-    <button onClick={() => go("home")}>My tasks</button>
+    <h2 ref={receipt} tabIndex={-1}>{day("taskCompleted")}</h2>
+    <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id) + "#completion"} name={world("outcome")} />
+    <button onClick={() => go("home")}>{t("myTasks")}</button>
   </>;
   if (!task) return <>
-    <p>This task is no longer open or visible.</p>
-    {completion && <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id)} name="Check full task" />}
+    <p>{t("missing")}</p>
+    {completion && <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id)} name={t("checkTask")} />}
   </>;
-  if (latest?.stale) return <p role="status">This task changed. Refresh to see its current details.</p>;
+  if (stale) return <p role="status">{t("staleTask")}</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
   return <>
-    <small className={s.eyebrow}>{task.status === "OPEN" ? "Open task" : "In progress"}</small>
+    <small className={s.eyebrow}>{t(task.status === "OPEN" ? "open" : "progress")}</small>
     <h2>{task.title}</h2>
     {current?.agreement && <TaskAgreement agreement={current.agreement}
       historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
@@ -441,34 +434,34 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {base && current && <TaskInvitations base={base} task={current} />}
-    {!current && <small>{detail === null ? "Details unavailable. Refresh to try again." : "Loading details…"}</small>}
+    {!current && <small>{t(failed ? "failedTask" : "loadingTask")}</small>}
     {!!current?.total && <div className={s.block}>
-      <small>{current.done} of {current.total} steps complete</small>
+      <small>{t("steps", { done: current.done, total: current.total })}</small>
       {current.next && <h3>{current.next.title}</h3>}
       {task.canComplete && current.next && current.stepsEnabled &&
         <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
-          checklistItemId: current.next!.id }, "Step completed")}><Check size={16} />Finish step</button>}
+          checklistItemId: current.next!.id }, t("stepDone"))}><Check size={16} />{t("step")}</button>}
     </div>}
-    {task.due && <p>Due <time dateTime={task.due}>{taskDate(task.due)}</time></p>}
+    {task.due && <p>{t("taskDue")} <time dateTime={task.due}>{taskDate(task.due, locale)}</time></p>}
     <div className={s.row}>
-      {owner && <button onClick={() => go("person", task.assigneeId!)}>Assigned to {owner}</button>}
+      {owner && <button onClick={() => go("person", task.assigneeId!)}>{day("assignedTo", { owner })}</button>}
       {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
     </div>
     {task.canComplete && <>
       <TaskCompletion key={task.version + "/" + task.updatedAt} current={current} busy={busy} finish={async (completedVia, expectedDiscussionRevision) => {
         setCompletion("attempted");
-        if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia, expectedDiscussionRevision }, "Task completed")) setCompletion("saved");
+        if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia, expectedDiscussionRevision }, day("taskCompleted"))) setCompletion("saved");
       }}>
         <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
-          <ArrowRightLeft size={15} />{choosing ? "Cancel" : "Hand over"}
+          <ArrowRightLeft size={15} />{choosing ? world("cancel") : t("handOver")}
         </button>
         {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
           choose={handOver} retry={() => chooseColleague(true)}
           cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
-        {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name="Work through in Focus" />}
+        {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name={t("focus")} />}
       </TaskCompletion>
     </>}
-    <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name="Open full task" />
+    <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name={t("full")} />
   </>;
 }
 
@@ -586,6 +579,9 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
 }
 
 export function Inspector(props: Props) {
+  const t = useTranslations("worldWork");
+  const locale = useLocale();
+  const world = useTranslations("world");
   const { data, index, focus, go, base } = props;
   switch (focus.kind) {
     case "supplier": case "customer": case "network": case "district": return <CompanyPanel {...props} />;
@@ -598,19 +594,19 @@ export function Inspector(props: Props) {
       return <Agent key={agent.id} agent={agent} {...props} />;
     }
     case "inbox": {
-      const offers = incomingHandoffs(data, index);
+      const offers = incomingHandoffs(data, index, locale, t);
       const latest = new Map<string, Entry>();
       for (const m of data.inbox.items.slice().reverse()) {
         const id = personId(m, data);
         const entry = index.byKey.get(entryKey({ kind: "person", id }));
-        if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || "Handoff").slice(0, 85) });
+        if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || t("handoff")).slice(0, 85) });
       }
-      return <><h2>Messages</h2>
-        {offers.length > 0 && <><h3>Handoffs for you</h3>
-          <Rows entries={offers} go={go} size={4} revealOffer={props.returnOffer} /><h3>Conversations</h3></>}
-        {!props.loadingInbox && <><Rows entries={[...latest.values()]} go={go} empty={<p>No conversations yet.</p>} />
+      return <><h2>{world("messages")}</h2>
+        {offers.length > 0 && <><h3>{t("forYou")}</h3>
+          <Rows entries={offers} go={go} size={4} revealOffer={props.returnOffer} /><h3>{t("chats")}</h3></>}
+        {!props.loadingInbox && <><Rows entries={[...latest.values()]} go={go} empty={<p>{t("noChats")}</p>} />
           <History {...props} /></>}
-        <div className={s.divider}><h3>New conversation</h3>
+        <div className={s.divider}><h3>{t("newChat")}</h3>
           <Rows entries={index.directory.filter(e => e.kind === "person" && e.id !== data.viewer.id)} go={go} size={6} />
         </div></>;
     }
@@ -631,7 +627,7 @@ export function Inspector(props: Props) {
         <h2>{place.name}</h2>
         {circle?.purpose && <p>{circle.purpose}</p>}
         {parent && <button className={s.link} onClick={() => go("circle", parent.id)}>Part of {parent.name}</button>}
-        {!!tasks.length && <div className={s.divider}><h3>Open tasks · {tasks.length}</h3>
+        {!!tasks.length && <div className={s.divider}><h3>{t("openTasks")} · {tasks.length}</h3>
           <Rows entries={tasks} go={go} size={3} /></div>}
         {!!roles.length && <div className={s.divider}><h3>Roles · {roles.length}</h3>
           <Rows entries={roles} go={go} size={4} /></div>}
