@@ -59,8 +59,18 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
         workspaceId, memberId: member.id, role: member.role, module: actions, db: tx,
       }) === "none") return null;
       const source = actionRequestSource("WEB_REQUEST", actor.user.id, "own-work:" + requestId);
+      // A second device may have answered since a successful publication.
+      // Only a new task needs a pending review. For a retry createAction still
+      // checks the exact payload and current access to the saved Action.
+      const receipt = reviewStepId && await tx.actionCreationSource.findUnique({
+        where: { workspaceId_sourceType_sourceId: { workspaceId, sourceType: source.type, sourceId: source.id } },
+        select: { sourceGroupId: true },
+      });
       const origin = reviewStepId
-        ? { groupId: await requireReviewSource(tx, actor, workspaceId, reviewStepId), payload: { reviewStepId } }
+        ? {
+          groupId: receipt ? receipt.sourceGroupId : await requireReviewSource(tx, actor, workspaceId, reviewStepId),
+          payload: { reviewStepId },
+        }
         : practice ? { groupId: await requirePracticeSource(tx, actor, workspaceId, practice), payload: { practice } }
         : batchId ? { groupId: await requireBatchSource(tx, actor, workspaceId, batchId), payload: { batchId } }
         : null;
