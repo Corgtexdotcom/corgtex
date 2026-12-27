@@ -1,3 +1,4 @@
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
   Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, Truck, Warehouse, MapPin, UserRound, Users } from "lucide-react";
@@ -48,18 +49,20 @@ export function Rows({ entries, go, focus, empty, size = 12, revealOffer }: {
 }
 
 export function Pager({ page, more, change, label }: { page: number; more: boolean; change: (n: number) => void; label: string }) {
+  const t = useTranslations("world");
   if (!more && page <= 1) return null;
   return <div className={s.row}>
-    <button disabled={page <= 1} aria-label={"Previous " + label} onClick={() => change(page - 1)}><ArrowLeft size={15} /></button>
+    <button disabled={page <= 1} aria-label={t("previous", { label })} onClick={() => change(page - 1)}><ArrowLeft size={15} /></button>
     <small>{label} · {page}</small>
-    <button disabled={!more} aria-label={"Next " + label} onClick={() => change(page + 1)}><ArrowRight size={15} /></button>
+    <button disabled={!more} aria-label={t("next", { label })} onClick={() => change(page + 1)}><ArrowRight size={15} /></button>
   </div>;
 }
 
 export function Switch({ flat, setFlat }: { flat: boolean; setFlat: (value: boolean) => void }) {
-  return <div className={s.switch} aria-label="View">
-    <button aria-label="3D view" aria-pressed={!flat} onClick={() => setFlat(false)}><Box size={16} />3D</button>
-    <button aria-label="List view" aria-pressed={flat} onClick={() => setFlat(true)}><List size={17} />List</button>
+  const t = useTranslations("world");
+  return <div className={s.switch} aria-label={t("view")}>
+    <button aria-label={t("space")} aria-pressed={!flat} onClick={() => setFlat(false)}><Box size={16} />3D</button>
+    <button aria-label={t("list")} aria-pressed={flat} onClick={() => setFlat(true)}><List size={17} />{t("listLabel")}</button>
   </div>;
 }
 
@@ -67,6 +70,7 @@ export function View({ scene, entries, lots, focus, go, fallback, page, pages, s
   scene: Scene; entries: Entry[]; lots: FactoryLot[]; focus: Focus; go: PanelProps["go"]; fallback: () => void;
   page: number; pages: number; setPage: (n: number) => void;
 }) {
+  const t = useTranslations("world");
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<HTMLDivElement>(null);
   const viewport = useRef<Viewport | null>(null);
@@ -113,7 +117,7 @@ export function View({ scene, entries, lots, focus, go, fallback, page, pages, s
       </button>)}
     </div>
     <div className={s.tools}>
-      {pages > 1 && <Pager label={scene.type === "room" ? "Seats" : "Places"} page={page + 1}
+      {pages > 1 && <Pager label={scene.type === "room" ? t("seats") : t("places")} page={page + 1}
         more={page + 1 < pages} change={n => setPage(n - 1)} />}
       <div className={s.camera}>
         {([

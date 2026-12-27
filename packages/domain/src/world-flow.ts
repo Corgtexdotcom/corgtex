@@ -81,7 +81,9 @@ type DeliveryBalance = {
   active: { stage: number; units: number }[];
   holds: { stage: number; units: number; count: number; batchId: string }[];
 };
-type HeldLot = Pick<WorldBatchState, "stage" | "units"> & { id: string; label: string; question: string };
+type HeldLot = Pick<WorldBatchState, "stage" | "units"> & {
+  id: string; label: string; question: string; proposedUnits?: number;
+};
 type ReceiptPage = {
   page: number; more: boolean; items: PartialReceipt[]; balance: DeliveryBalance;
   holds: { page: number; pages: number; items: HeldLot[] };

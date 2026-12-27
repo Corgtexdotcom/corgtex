@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
+import { holdQuestion } from "@/components/world/hold";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import { focusCopy } from "./focus-copy";
 import { loadFocusDelivery, type DeliverySelection } from "./focus-delivery";
@@ -40,7 +41,7 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
       <span>
         <strong dir="auto">{lot.label}</strong>
         <span>{lot.units.toLocaleString(locale)} {unit} · {lot.stage}</span>
-        <span dir="auto">{lot.question}</span>
+        <span dir="auto">{holdQuestion(locale, { ...lot, unit })}</span>
       </span>
       <ChevronRight size={18} aria-hidden />
     </a>)}
@@ -97,7 +98,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage, 
         {review && <div className={styles.decision}>
           <strong>{(!service || review.units > 1) && `${review.units.toLocaleString(locale)} ${review.unit} · `}{review.stage}</strong>
           {service?.question && <strong>{t.held}</strong>}
-          {review.question && <p dir="auto">{review.question}</p>}
+          {review.question && <p dir="auto">{holdQuestion(locale, review)}</p>}
           {service?.requestedChange && <div>
             <strong>{t.reviewChange}</strong>
             <p dir="auto">{service.requestedChange}</p>

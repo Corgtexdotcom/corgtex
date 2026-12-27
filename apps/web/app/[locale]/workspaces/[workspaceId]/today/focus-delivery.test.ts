@@ -9,7 +9,7 @@ const batch = {
   id: selection.batchId, flowId: "mill", supplier: "Forest", label: "Oak A", stage: 0,
   units: 12, received: 0, expectedUnits: 32, status: "incoming", delivery, canAct: true,
 };
-const flows = [{ id: "mill", title: "Mill", unit: "logs", stages: [{ name: "Intake", circleId: "dock", roleId: "receiver" }] }];
+const flows = [{ id: "mill", title: "Mill", unit: "logs", stages: [{ name: "Intake", minYield: 98.75, circleId: "dock", roleId: "receiver" }] }];
 const result = { memberId: "viewer", workspaceId: "work one", changes: { flows, selectedBatch: batch } };
 const read = () => loadFocusDelivery(selection, new AbortController().signal);
 
@@ -62,7 +62,7 @@ describe("Focus delivery", () => {
       ...result, changes: { flows, selectedBatch: { ...held, ...change } },
     }));
     select({});
-    expect(await read()).toMatchObject({ direction: "held", units: 12, proposedUnits: 9,
+    expect(await read()).toMatchObject({ direction: "held", units: 12, proposedUnits: 9, minYield: 98.75,
       question: held.question, sourceBatchId: "source", supplier: "Forest" });
     select({ delivery: { ...delivery, arrivedAt: delivery.eta }, sourceBatchId: undefined, proposedUnits: null });
     expect(await read()).toMatchObject({ direction: "held", proposedUnits: null });

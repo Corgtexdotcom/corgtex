@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
 import { deliveryProgress } from "./company";
@@ -35,47 +36,49 @@ const utc = new Intl.DateTimeFormat("en-GB", {
 });
 
 export function DeliveryFields({ currentEta }: { currentEta?: string }) {
+  const t = useTranslations("world");
   const input = useRef<HTMLInputElement>(null);
   const initial = currentEta ? localMinute(new Date(currentEta)) : "";
   const [value, setValue] = useState(initial);
   const choices = arrivalChoices(value);
   return <>
-    <label>Estimated arrival
-      <input type="datetime-local" name="eta" required max="9999-12-31T23:59" aria-label="Estimated arrival"
+    <label>{t("eta")}
+      <input type="datetime-local" name="eta" required max="9999-12-31T23:59" aria-label={t("eta")}
         ref={input} defaultValue={initial}
         onInput={e => {
           e.currentTarget.setCustomValidity("");
           setValue(e.currentTarget.value);
         }} />
-      <small>Local time · {dateTime.resolvedOptions().timeZone.replaceAll("_", " ")}</small>
+      <small>{t("localTime")} · {dateTime.resolvedOptions().timeZone.replaceAll("_", " ")}</small>
     </label>
     {choices.length > 1 && <fieldset key={value} className={css.occurrences}>
-      <legend>This time occurs twice. Which arrival?</legend>
+      <legend>{t("ambiguous")}</legend>
       {choices.map((date, i) => <label key={date.toISOString()}>
         <input type="radio" name="arrivalOffset" value={date.toISOString()} required
           defaultChecked={sameMinute(date, currentEta)}
           onChange={() => input.current?.setCustomValidity("")} />
-        <span>{i === 0 ? "First" : "Second"} · {arrivalOffset(date)}
+        <span>{i === 0 ? t("earlier") : t("later")} · {arrivalOffset(date)}
           <small>{utc.format(date)} UTC</small>
         </span>
       </label>)}
     </fieldset>}
-    {!currentEta && <label>Carrier (optional)<input name="carrier" maxLength={120} placeholder="Delivery company" /></label>}
+    {!currentEta && <label>{t("carrier")}<input name="carrier" maxLength={120} placeholder={t("company")} /></label>}
   </>;
 }
 
-export function readArrival(form: HTMLFormElement, currentEta?: string) {
+type ArrivalCopy = (key: "firstOrSecond" | "future" | "newTime") => string;
+export function readArrival(form: HTMLFormElement, t: ArrivalCopy, currentEta?: string) {
   const input = form.elements.namedItem("eta");
   if (!(input instanceof HTMLInputElement)) return null;
   const data = new FormData(form);
   const choices = arrivalChoices(input.value);
   const at = choices.length > 1 ? choices.find(date => date.toISOString() === data.get("arrivalOffset")) : choices[0];
   if (!at && choices.length > 1) {
-    input.setCustomValidity("Choose the first or second arrival.");
+    input.setCustomValidity(t("firstOrSecond"));
   } else if (!at || at.getTime() <= Date.now()) {
-    input.setCustomValidity("Choose a valid local arrival time in the future.");
+    input.setCustomValidity(t("future"));
   } else if (sameMinute(at, currentEta)) {
-    input.setCustomValidity("Choose a different arrival time.");
+    input.setCustomValidity(t("newTime"));
   }
   if (!at || !input.validity.valid) {
     input.reportValidity();
@@ -86,25 +89,26 @@ export function readArrival(form: HTMLFormElement, currentEta?: string) {
 }
 
 export function TrackingOption({ paused = false }: { paused?: boolean }) {
+  const t = useTranslations("world");
   const [tracking, setTracking] = useState(false);
   // Keep the draft while the operator edits quantity through a low yield.
   // Disabled fields never validate or submit as part of a hold.
-  return <fieldset className={css.tracking} hidden={paused} disabled={paused} aria-label="Outbound delivery">
+  return <fieldset className={css.tracking} hidden={paused} disabled={paused} aria-label={t("shipment")}>
     <button type="button" className={s.link} aria-expanded={tracking} onClick={() => setTracking(!tracking)}>
-      <Truck size={16} /> Track delivery <ChevronDown size={15} className={tracking ? css.open : undefined} />
+      <Truck size={16} /> {t("track")} <ChevronDown size={15} className={tracking ? css.open : undefined} />
     </button>
     {tracking && <>
-      <label>Destination<input name="destination" required maxLength={120} placeholder="Customer or site" /></label>
+      <label>{t("destination")}<input name="destination" required maxLength={120} placeholder={t("customer")} /></label>
       <DeliveryFields />
     </>}
-    {!tracking && <small>Shipping without tracking closes this batch. Turn on tracking now to confirm delivery later.</small>}
+    {!tracking && <small>{t("noTracking")}</small>}
   </fieldset>;
 }
 
-export function readDispatch(form: HTMLFormElement) {
+export function readDispatch(form: HTMLFormElement, t: ArrivalCopy) {
   const destination = new FormData(form).get("destination");
   if (destination === null) return {};
-  const timing = readArrival(form);
+  const timing = readArrival(form, t);
   return timing && { delivery: { destination, ...timing } };
 }
 
@@ -137,11 +141,13 @@ function PartialReceipt({ batch, flow, busy, send, cancel }: TripProps & { cance
 }
 
 export function BatchFocusLink({ batch, base, flowPage = 1, focusEnabled }: TripProps) {
+  const t = useTranslations("world");
   if ((!batch.canAct && !batch.canReviewDelivery && !batch.untrackedDispatchAt && !batch.serviceResult) || !base || !focusEnabled) return null;
-  return <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>Open in Focus</a>;
+  return <a href={`${base}/today?focus=1&batchId=${encodeURIComponent(batch.id)}&flowPage=${flowPage}`}>{t("focus")}</a>;
 }
 
 export function Shipment(props: TripProps) {
+  const t = useTranslations("world");
   const { batch, flow, go, focus, busy, send } = props;
   const [editing, setEditing] = useState<"eta" | "partial">();
   const [now, setNow] = useState<number>();
@@ -189,7 +195,7 @@ export function Shipment(props: TripProps) {
       : editing === "eta" ?
       <form onSubmit={event => {
         event.preventDefault();
-        const timing = readArrival(event.currentTarget, trip.eta);
+        const timing = readArrival(event.currentTarget, t, trip.eta);
         if (timing) void send({ kind: "reschedule", ...ref, eta: timing.eta }, "Arrival time updated");
       }}>
         <DeliveryFields currentEta={trip.eta} />

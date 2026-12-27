@@ -10,7 +10,7 @@ import {
 
 type Tx = Prisma.TransactionClient;
 type Viewer = Awaited<ReturnType<typeof requireWorldAccess>>;
-type Route = { flowId: string; flowPage: number; flow: string; unit: string; stage: string; position: number; expiresAt: string | null };
+type Route = { flowId: string; flowPage: number; flow: string; unit: string; stage: string; minYield?: number; position: number; expiresAt: string | null };
 type Load = { id: string; flowId: string; label: string; state: Prisma.JsonValue };
 type Pages = { trips?: number; requests?: number; stock?: number; confirmed?: number; untracked?: number; followup?: number };
 const pageSize = 3;
@@ -27,7 +27,7 @@ async function routesForMember(tx: Tx, actor: AppActor, workspaceId: string, vie
     def.stages.forEach((stage, position) => {
       const seat = access.assigned(stage);
       if (!seat) return;
-      const route = { flowId: def.id, flowPage, flow: def.title, unit: def.unit, stage: stage.name, position,
+      const route = { flowId: def.id, flowPage, flow: def.title, unit: def.unit, stage: stage.name, minYield: stage.minYield, position,
         expiresAt: seat.expiresAt?.toISOString() ?? null };
       if (def.finish === "complete") {
         services.set(def.id + "/" + position, route);
@@ -146,10 +146,11 @@ async function stockAtStage(tx: Tx, workspaceId: string, { stock }: Routes, page
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
   const items = rows.slice(0, pageSize).map(({ id, flowId, label, state }) => {
-    const { stage, supplier, question, units } = readState(state);
+    const { stage, supplier, question, units, proposedUnits } = readState(state);
     const route = stock.get(flowId + "/" + stage);
     invariant(route, 409, "SOURCE_CHANGED", "Batch stage changed.");
     return { id, label, supplier, question, units, unit: route.unit, stage: route.stage, shared: route.shared,
+      ...(proposedUnits !== null && { proposedUnits, minYield: route.minYield }),
       flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };
@@ -168,10 +169,11 @@ async function serviceRequests(tx: Tx, workspaceId: string, { services }: Routes
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
   const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, ...history }) => {
-    const { stage, supplier, question, units } = readState(state);
+    const { stage, supplier, question, units, proposedUnits } = readState(state);
     const route = services.get(flowId + "/" + stage);
     invariant(route, 409, "SOURCE_CHANGED", "Request stage changed.");
     return { id, label, requester: supplier, question, ...serviceContext(id, history), units, unit: route.unit, stage: route.stage,
+      ...(proposedUnits !== null && { proposedUnits, minYield: route.minYield }),
       flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };

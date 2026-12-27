@@ -1,5 +1,6 @@
 "use client";
 
+import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
 import { WorkspaceAccessChanged } from "../WorkspaceRecovery";
@@ -30,6 +31,8 @@ function focusRecovery(target: HTMLElement | null, from?: HTMLElement | null) {
 }
 
 export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1, mapOnly = false }: Props) {
+  const t = useTranslations("world");
+  const locale = useLocale();
   const [snapshot, setData] = useState(initial);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const data = useMemo(() => loadingInbox
@@ -187,7 +190,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (verifying) {
         unconfirmed.current = null;
         if (selectedBatch.current === check.id) {
-          setNotice({ ...batchOutcome(check, patch.selectedBatch), batchId: check.id });
+          setNotice({ ...batchOutcome(check, patch.selectedBatch, t), batchId: check.id });
         }
       } else {
         setNotice(previous => previous?.stale && (!partial || previous.failedPart === part) ? undefined : previous);
@@ -225,12 +228,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       commitPages();
       return true;
     } catch {
-      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, failedPart: part, text: "Couldn’t refresh. Your view may be out of date." });
+      if (!control.signal.aborted && fullRead.current) setNotice({ error: true, stale: true, failedPart: part, text: t("stale") });
       return false;
     } finally {
       if (request.current === control) { request.current = null; setReading(false); }
     }
-  }, [api, me, initial, leaveConversation]);
+  }, [api, me, initial, leaveConversation, t]);
 
   useEffect(() => {
     if (mapOnly) void refresh(start);
@@ -514,8 +517,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
         if (completionId && needsRefresh && !refreshed) forgetTask(completionId);
+        const errorMessage = kind === "resolve" && locale === "es"
+          ? t(response.status === 403 ? "ownerOnly" : response.status === 404 ? "missingBatch"
+            : response.status === 409 ? "changedBatch" : "verifyDecision")
+          : result.error?.message;
         if (batchId && needsRefresh && !refreshed) {
-          recoverBatch(batchId, result.error?.message || "The batch or your access changed.");
+          recoverBatch(batchId, errorMessage || "The batch or your access changed.");
           return null;
         }
         if (offerId && !refreshed && ["OFFER_CLOSED", "VERSION_CONFLICT", "HANDOFF_TASK_UNAVAILABLE"].includes(code)) {
@@ -530,7 +537,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         }
         setNotice({ error: true, batchId: needsRefresh ? batchId : undefined, text: changed
           ? "This review changed or closed. Check the latest draft before replying."
-          : result.error?.message || "Couldn’t save. Refresh and check the current record." });
+          : errorMessage || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
       if (completionId && (result?.id !== completionId || result.status !== "COMPLETED")) throw Error();
@@ -578,7 +585,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       if (batchId && typeof command.version === "number" && retry.current) {
         unconfirmed.current = { id: batchId, version: command.version, requestId: retry.current.requestId, success };
         if (!await refresh(pages, "operations")) {
-          recoverBatch(batchId, "Couldn’t confirm your change.", index.company.records.get(batchId)?.label);
+          recoverBatch(batchId, t("unconfirmed"), index.company.records.get(batchId)?.label);
         }
         return null;
       }
@@ -605,21 +612,21 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
       <label className={s.search}>
         <Search size={17} />
-        <input aria-label="Search organization" placeholder="Find people, work or responsibilities…" ref={search}
+        <input aria-label={t("search")} placeholder={t("hint")} ref={search}
           value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
             if (e.key !== "Enter" || e.nativeEvent.isComposing || opening) return;
             const match = keyboardMatch(results, q);
             if (match) go(match.kind, match.id);
           }} />
-        {term && <button aria-label="Clear search" onClick={() => setTerm("")}><X size={16} /></button>}
+        {term && <button aria-label={t("clear")} onClick={() => setTerm("")}><X size={16} /></button>}
       </label>
-      <button className={s.icon} title="Refresh" disabled={busy || reading} aria-label="Refresh" onClick={async () => {
+      <button className={s.icon} title={t("refresh")} disabled={busy || reading} aria-label={t("refresh")} onClick={async () => {
         if (await refresh(pages)) setTaskRefresh(previous => previous + 1);
       }}><RefreshCw size={16} /></button>
-      <button className={s.icon} title="Messages" aria-label="Messages" onClick={() => go("inbox")}>
+      <button className={s.icon} title={t("messages")} aria-label={t("messages")} onClick={() => go("inbox")}>
         <Inbox size={19} />{openOffer && <span className={s.dot} />}</button>
-      <button className={s.icon} title="My work" aria-label="My work" onClick={() => go("home")}>
-        <SquareCheckBig size={18} /><span className={s.brief}>My work</span></button>
+      <button className={s.icon} title={t("mine")} aria-label={t("mine")} onClick={() => go("home")}>
+        <SquareCheckBig size={18} /><span className={s.brief}>{t("mine")}</span></button>
       {!opening && <span className={s.avatar} title={data.viewer.name}>{data.viewer.name.split(" ").slice(0, 2).map(part => part[0]).join("")}</span>}
     </header>
     <div className={s.content}>
@@ -627,10 +634,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         <div className={s.topbar}>
           <div className={s.crumb}>
             {place.kind !== "campus" || place.id || q || focus.kind !== "home" ? <>
-              <button aria-label="Organization" onClick={() => go("home")}><House size={16} /></button>
+              <button aria-label={t("organization")} onClick={() => go("home")}><House size={16} /></button>
               <ChevronRight size={14} />
-              <span className={s.truncate}>{q ? "Search" : company ? "Company map" : place.name}</span>
-            </> : <span>Company map</span>}
+              <span className={s.truncate}>{q ? t("results") : company ? t("map") : place.name}</span>
+            </> : <span>{t("map")}</span>}
           </div>
           <Switch flat={isList} setFlat={value => { setFlat(value); setTerm(""); }} />
         </div>
@@ -646,31 +653,31 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
             page={current} pages={total} setPage={setPage}
             fallback={() => { setFlat(true); setNotice({ text: "3D is unavailable here. You can keep working in List." }); }} />}
       </div>
-      <aside className={s.panel} ref={panel} tabIndex={-1} aria-label="Work details" aria-busy={busy || reading}>
-        {focus.kind !== "home" && <button ref={backButton} className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />Back</button>}
+      <aside className={s.panel} ref={panel} tabIndex={-1} aria-label={t("details")} aria-busy={busy || reading}>
+        {focus.kind !== "home" && <button ref={backButton} className={s.link} disabled={busy} onClick={back}><ArrowLeft size={15} />{t("back")}</button>}
         {loadingInbox && ["home", "inbox", "person"].includes(focus.kind) && (reading
           ? <small role="status">Checking messages and handoffs…</small>
           : <button disabled={busy} onClick={() => refresh(pages, "inbox")}><RefreshCw size={16} />Retry messages and handoffs</button>)}
         {notice?.handoff && <div className={s.warning}>
           <span role="alert">{notice.text} Couldn’t load the latest handoff.</span>
           <button ref={retryButton} aria-disabled={reading || busy} onClick={refreshHandoff}>
-            <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh handoff"}
+            <RefreshCw size={16} />{reading ? t("refreshing") : "Refresh handoff"}
           </button>
         </div>}
         {pendingBatch ? <div className={s.warning}>
           {pendingBatch.label && <h2>{pendingBatch.label}</h2>}
-          <span role="alert">{pendingBatch.text} {notice?.error ? "Still unable to load this batch." : "Couldn’t load the latest batch."}</span>
+          <span role="alert">{pendingBatch.text} {notice?.error ? t("again") : t("batchFailed")}</span>
           <button ref={retryButton} aria-disabled={reading || busy}
             onClick={() => { if (!reading && !busy) void refresh(pages, "operations"); }}>
-            <RefreshCw size={16} />{reading ? "Refreshing…" : "Refresh batch"}
+            <RefreshCw size={16} />{reading ? t("refreshing") : t("reload")}
           </button>
         </div> : opening ? <div className={s.stack}>
           <h2>{place.name}</h2>
-          {reading ? <p role="status">Loading colleagues, agents and tasks…</p> : <>
-            <p role="alert">The directory couldn’t load.</p>
-            <button className={s.primary} onClick={() => refresh(pages)}>Try again</button>
+          {reading ? <p role="status">{t("loading")}</p> : <>
+            <p role="alert">{t("loadFailed")}</p>
+            <button className={s.primary} onClick={() => refresh(pages)}>{t("retry")}</button>
           </>}
-          {base && <a href={base + "/actions"}>Open Actions</a>}
+          {base && <a href={base + "/actions"}>{t("actions")}</a>}
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask}
             key={focus.viaRole ? "contact/" + focus.viaRole.roleId : entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
@@ -688,11 +695,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
             }}
             loadingInbox={loadingInbox} history={!!pages.before} latest={() => openInboxPage({ ...pages, before: undefined })}
             older={() => { if (data.inbox.nextBefore) openInboxPage({ ...pages, before: data.inbox.nextBefore }); }} />
-          <Pager label="Flows" page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
+          <Pager label={t("flows")} page={pages.flowPage} more={data.hasMoreFlows} change={flowPage => {
             if (focus.kind === "role" || focus.kind === "circle") void pageWork({ ...first, flowPage });
             else { go("home"); void refresh({ ...first, flowPage }); }
           }} />
-          <Pager label={place.kind === "studio" ? "Requests" : "Batches"} page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
+          <Pager label={place.kind === "studio" ? t("requests") : t("batches")} page={pages.batchPage} more={data.hasMoreBatches} change={batchPage => {
             if (focus.kind === "stage") void pageWork({ ...pages, batchPage });
             else {
               if (place.kind === "factory" || place.kind === "studio") go("flow", place.id);
@@ -703,7 +710,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       </aside>
     </div>
     {notice && !notice.handoff && !pendingBatch && <div className={s.toast} role={notice.error ? "alert" : "status"}>
-      {notice.text}<button aria-label="Dismiss" onClick={() => setNotice(undefined)}><X size={16} /></button>
+      {notice.text}<button aria-label={t("dismiss")} onClick={() => setNotice(undefined)}><X size={16} /></button>
     </div>}
   </div>;
 }

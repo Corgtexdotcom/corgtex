@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
+import { createTranslator } from "next-intl";
+import en from "../../messages/en.json";
+import es from "../../messages/es.json";
 import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffLabel, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
 
 function organization(): Data {
@@ -253,11 +256,19 @@ describe("company map", () => {
     const { outgoing } = freight();
     const check = { id: outgoing.id, version: 3, requestId: "move", success: "Batch shipped" };
     const shipped = { ...outgoing, version: 4, confirmedVersion: 4 };
-    expect(batchOutcome(check, shipped)).toEqual({ text: "Batch shipped" });
-    expect(batchOutcome(check, { ...shipped, version: 5 }).text).toContain("since changed");
+    const t = createTranslator({ locale: "en", messages: en.world });
+    const spanish = createTranslator({ locale: "es", messages: es.world });
+    expect(batchOutcome(check, shipped, t)).toEqual({ text: "Batch shipped" });
+    expect(batchOutcome(check, { ...shipped, version: 5 }, t).text).toContain("since changed");
     for (const other of [null, { ...shipped, id: "another" }, { ...shipped, confirmedVersion: 3 },
       { ...shipped, confirmedVersion: undefined }, { ...shipped, version: 3 }]) {
-      expect(batchOutcome(check, other)).toMatchObject({ error: true });
+      expect(batchOutcome(check, other, t)).toMatchObject({ error: true });
+    }
+    const review = { ...check, success: "Decisión registrada" };
+    expect(batchOutcome(review, shipped, spanish)).toEqual({ text: review.success });
+    expect(batchOutcome(review, { ...shipped, version: 5 }, spanish).text).toContain("cambió después");
+    for (const other of [null, { ...shipped, confirmedVersion: undefined }, { ...shipped, version: 3 }]) {
+      expect(batchOutcome(review, other, spanish)).toMatchObject({ error: true, text: expect.stringMatching(/lote/) });
     }
   });
 

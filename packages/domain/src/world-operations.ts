@@ -246,9 +246,9 @@ async function readHolds(tx: Tx, workspaceId: string, source: DeliverySource, re
     WHERE stock.state->>'status' = 'held'
     ORDER BY receipt.version LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
   const items = rows.map(({ id, label, state }) => {
-    const { stage, units, question } = parseRecord(batchState.safeParse(state));
+    const { stage, units, question, proposedUnits } = parseRecord(batchState.safeParse(state));
     invariant(question, 409, "INVALID_STATE", "Hold details unavailable.");
-    return { id, label, stage, units, question };
+    return { id, label, stage, units, question, ...(proposedUnits !== null && { proposedUnits }) };
   });
   return { page, pages, items };
 }
