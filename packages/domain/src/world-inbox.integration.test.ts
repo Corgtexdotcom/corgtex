@@ -139,7 +139,8 @@ describe("direct conversations and consensual action handoffs", () => {
       actionUpdatedAt: done.updatedAt.toISOString() };
     expect(completed).toMatchObject([
       { ...result, id: sent.id, kind: "OFFER", status: "accepted", body: offer.body },
-      { ...result, id: accepted.id, kind: "ACCEPT", offerId: sent.id },
+      { ...result, id: accepted.id, kind: "ACCEPT", offerId: sent.id, body: "",
+        acceptedNote: { body: offer.body, createdAt: completed[0].createdAt } },
     ]);
     expect(JSON.stringify(completed)).not.toContain(completedVia);
     expect(JSON.stringify(completed)).not.toContain(action.bodyMd);
@@ -153,6 +154,7 @@ describe("direct conversations and consensual action handoffs", () => {
     await returnActionToDraft(admin.actor, target);
     const hidden = { actionId: null, actionTitle: null, actionDue: null, actionStatus: null, actionUpdatedAt: null, body: "" };
     expect(await conversation()).toMatchObject([{ ...hidden, status: "accepted" }, { ...hidden, kind: "ACCEPT" }]);
+    expect((await conversation())[1]).not.toHaveProperty("acceptedNote");
     expect(await handoffs()).toBeNull();
   });
 
@@ -302,8 +304,10 @@ describe("direct conversations and consensual action handoffs", () => {
   it("pins older offers without jumping over history when a conversation grows", async () => {
     const { workspaceId, owner, partner, observer, offer } = await fixture();
     const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
-    // Anchor the later messages to the stored offer, independent of database and host clocks.
-    const { createdAt } = await prisma.worldInboxEvent.findUniqueOrThrow({ where: { id: sent.id } });
+    // Leave room for later chat and a new acceptance on the latest page.
+    const { createdAt } = await prisma.worldInboxEvent.update({
+      where: { id: sent.id }, data: { createdAt: new Date(Date.now() - 300_000) },
+    });
     await prisma.worldInboxEvent.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
       workspaceId, senderId: partner.memberId, recipientId: owner.memberId, senderEpoch: 0, recipientEpoch: 0,
       kind: "CHAT", body: String(i), requestId: randomUUID(), createdAt: new Date(createdAt.getTime() + (i + 1) * 1000),
@@ -322,5 +326,17 @@ describe("direct conversations and consensual action handoffs", () => {
     const older = await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId, before: page.nextBefore! });
     expect(older.hasMore).toBe(false);
     expect(older.items.map(row => row.body)).toEqual([offer.body, "0", "1", "2", "3", "4"]);
+    const receipt = await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id));
+    const latest = await readWorldInbox(partner.actor, workspaceId, { peerId: owner.memberId });
+    expect(latest.items).toHaveLength(100);
+    expect(latest.items.some(item => item.id === sent.id)).toBe(false);
+    expect(latest.items.at(-1)).toMatchObject({
+      id: receipt.id, kind: "ACCEPT", offerId: sent.id, body: "",
+      acceptedNote: { body: offer.body, createdAt: createdAt.toISOString() },
+    });
+    expect(JSON.stringify(await readMemberHandoffs(partner.actor, workspaceId, partner.memberId))).not.toContain(offer.body);
+    expect(JSON.stringify(await readWorldInbox(observer.actor, workspaceId))).not.toContain(offer.body);
+    const earlier = await readWorldInbox(partner.actor, workspaceId, { peerId: owner.memberId, before: latest.nextBefore! });
+    expect(earlier.items.map(row => row.body)).toEqual([offer.body, "0", "1", "2", "3", "4", "5"]);
   });
 });

@@ -339,6 +339,7 @@
     "taskNotes": "Notas de la tarea compartida",
     "noNotes": "La tarea no tiene notas.",
     "privateNote": "Nota privada de traspaso",
+    "reviewPrivacy": "El enlace a tu revisión con el agente no se comparte. Añade las instrucciones necesarias a la nota de traspaso.",
     "privateMessage": "Mensaje privado",
     "addNote": "Añade una nota privada…",
     "write": "Escribe un mensaje privado…",

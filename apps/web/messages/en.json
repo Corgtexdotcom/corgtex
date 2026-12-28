@@ -339,6 +339,7 @@
     "taskNotes": "Shared task notes",
     "noNotes": "No task notes yet.",
     "privateNote": "Private handoff note",
+    "reviewPrivacy": "Your agent review link stays private. Include any instructions your colleague needs in the handoff note.",
     "privateMessage": "Private message",
     "addNote": "Add a handoff note…",
     "write": "Write a private message…",

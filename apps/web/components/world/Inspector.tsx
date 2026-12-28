@@ -166,6 +166,12 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
         onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
     {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
     {item.body && <span className={s.copy}>{item.body}</span>}
+    {item.acceptedNote && <div className={s.preview}>
+      <small>{t("privateNote")} · {sent ? index.people.get(item.recipientId) : t("you")} ·{" "}
+        <time dateTime={item.acceptedNote.createdAt}>{messageTime(item.acceptedNote.createdAt, locale)}</time>
+      </small>
+      <span className={s.copy} dir="auto">{item.acceptedNote.body}</span>
+    </div>}
     {item.status === "pending" && (sent ?
       <button disabled={busy} onClick={() => answer("WITHDRAW")}>{t("withdraw")}</button> :
       <div className={s.row}>
@@ -238,7 +244,7 @@ function Conversation(props: Props) {
         {selection.id && !action && <p role="alert">{t("taskChanged")}</p>}
         {action && <>
           <strong>{labels?.get(action.id)}</strong>
-          <TaskPreview key={action.id} task={action} context={props} />
+          <TaskPreview key={action.id} task={action} context={props} composing />
         </>}
         <small>{t("until")}</small>
       </>}
