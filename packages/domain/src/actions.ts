@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { prisma } from "@corgtex/shared";
 import { getMcpOrigin } from "../../shared/src/mcp-context";
 import type { AppActor, MembershipSummary } from "@corgtex/shared";
-import type { ActionStatus, MeetingInsight, Prisma } from "@prisma/client";
+import type { ActionStatus, MeetingInsight, Prisma, Proposal } from "@prisma/client";
 import { appendEvents } from "./events";
 import { actorUserIdForWorkspace, requireWorkspaceMembership } from "./auth";
 import { recordAudit } from "./audit-trail";
@@ -516,6 +516,34 @@ export async function getAction(actor: AppActor, params: Parameters<typeof readA
   return readAction(actor, params);
 }
 
+// The content version can stay the same through reopening and a new
+// decision. Only a readable, published proposal belongs on a shared task.
+function taskProposalLink(workspaceId: string, proposal?: Proposal) {
+  if (!proposal || proposal.workspaceId !== workspaceId || proposal.archivedAt || proposal.isPrivate || proposal.status === "DRAFT") return null;
+  const { id, title, version, status, resolutionOutcome, updatedAt } = proposal;
+  const revision = createHash("sha256").update(JSON.stringify([id, version, status, resolutionOutcome, updatedAt])).digest("hex");
+  return { id, title, version, revision, state: status === "OPEN" ? status : resolutionOutcome ?? status };
+}
+
+// Both composers hold the assigned Action. Keep the decision stable from
+// this read through completion and apply the same visibility test as detail.
+export async function requireTaskProposalRevision(
+  tx: Prisma.TransactionClient, actor: AppActor, workspaceId: string, visibleProposalId: string | null, expected?: string,
+) {
+  let current: string | undefined;
+  if (visibleProposalId) {
+    await tx.$queryRaw`SELECT id FROM "Proposal" WHERE "workspaceId" = ${workspaceId} AND id = ${visibleProposalId} FOR SHARE`;
+    const record = await tx.proposal.findFirst({ where: {
+      id: visibleProposalId, workspaceId, isPrivate: false, archivedAt: null, status: { not: "DRAFT" },
+    } });
+    if (record) {
+      const { records } = await captureReadableDigestInputs({ actor, workspaceId, kind: "Proposal", records: [record], db: tx });
+      current = taskProposalLink(workspaceId, records[0])?.revision;
+    }
+  }
+  invariant(current === expected, 409, "SOURCE_CHANGED", "Review the linked proposal before completing the task.");
+}
+
 async function readAction(actor: AppActor, params: {
   workspaceId: string;
   actionId: string;
@@ -568,13 +596,6 @@ async function readAction(actor: AppActor, params: {
   }));
   release.add(proposals.roots);
   const [proposal] = proposals.records;
-  // Only the authorized task detail needs the current published revision.
-  // Never copy decision text or a private draft onto a task.
-  const taskProposal = proposal && proposal.workspaceId === params.workspaceId && !proposal.archivedAt &&
-    !proposal.isPrivate && proposal.status !== "DRAFT" ? {
-      id: proposal.id, title: proposal.title, version: proposal.version,
-      state: proposal.status === "OPEN" ? proposal.status : proposal.resolutionOutcome ?? proposal.status,
-    } : null;
   const [visible] = await redactActionJoins([action], release);
   // Compare only the published terms of this admitted action. Neither the
   // negotiation nor its participants belong in the task or queue payload.
@@ -611,7 +632,7 @@ async function readAction(actor: AppActor, params: {
     ...visible,
     proposalId: proposal?.id ?? null,
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
-    ...(params.includeTaskProposal && { taskProposal }),
+    ...(params.includeTaskProposal && { taskProposal: taskProposalLink(params.workspaceId, proposal) }),
     ...(params.includeTaskAgreement && { taskAgreement }),
     ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskReviews, hasPrivateNote }),
   });

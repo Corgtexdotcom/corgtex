@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor, type HumanActor } from "@corgtex/shared";
 import { requireFocusDiscussion, requireLockedAssignedAction } from "./action-focus";
-import { updateAction } from "./actions";
+import { requireTaskProposalRevision, updateAction } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
 import { captureReadableDigestInputs, mergeArtifactInputProofs } from "./digest-lineage";
@@ -260,7 +260,7 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
 
 export async function completeWorldAction(actor: AppActor, workspaceId: string, command: {
   actionId: string; expectedVersion: number; expectedUpdatedAt: string; completedVia?: string;
-  expectedDiscussionRevision?: string; expectedBatchRevision?: string;
+  expectedDiscussionRevision?: string; expectedBatchRevision?: string; expectedProposalRevision?: string;
 }) {
   requireSession(actor, workspaceId);
   const { actionId, expectedVersion, expectedUpdatedAt } = command;
@@ -271,9 +271,11 @@ export async function completeWorldAction(actor: AppActor, workspaceId: string, 
     const viewer = await requireWorldAccess(tx, actor, workspaceId);
     invariant(viewer.access.actions !== "none" && viewer.access.members !== "none", 403, "FORBIDDEN", "Work is unavailable.");
     const member = { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch };
-    await requireLockedAssignedAction(tx, actor, workspaceId, member, actionId, expectedVersion, expectedUpdatedAt);
+    const action = await requireLockedAssignedAction(tx, actor, workspaceId, member, actionId, expectedVersion, expectedUpdatedAt);
     await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, command.expectedDiscussionRevision);
     await requireTaskBatchRevision(tx, actor, workspaceId, actionId, command.expectedBatchRevision);
+    await requireTaskProposalRevision(tx, actor, workspaceId, viewer.canReadProposals ? action.proposalId : null,
+      command.expectedProposalRevision);
     // completeAction is an MCP-only command. Direct member writes follow the
     // same writer (and lineage, event and audit trail) as the Actions and Focus views.
     await updateAction(actor, { workspaceId, actionId, expectedVersion, status: "COMPLETED",

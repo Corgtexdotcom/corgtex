@@ -84,7 +84,7 @@ it.each(["question", "note"] as const)("requires review of an edited prepared %s
 const pickup: FocusDrafts = {
   task: { version: 1, updatedAt: "before", draft: {
     ...saved, intent: "step", messages: { complete: "42 collected", question: "Use the old gate?" },
-    title: "Old gate", resultRevision: "old",
+    title: "Old gate", resultRevision: "old", resultSources: { expectedProposalRevision: "gate-policy" },
   } },
 };
 
@@ -95,7 +95,7 @@ it("keeps only the unsent result for review when a step changes on another card"
   const next = retainDrafts(parked, [detail], detail);
   expect(next.task.draft).toEqual({
     scope: "member", intent: "complete", messages: { complete: "42 collected" },
-    taskChanged: true, resultRevision: "old",
+    taskChanged: true, resultRevision: "old", resultSources: { expectedProposalRevision: "gate-policy" },
   });
   expect(retainDrafts(next, [detail], detail)).toEqual(next);
   expect(retainDrafts(next, [detail], { ...detail, draftScope: "new seat" })).toEqual({});
