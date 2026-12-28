@@ -2,6 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { useLocale, useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
+import { TaskHandoff } from "../TaskHandoff";
 import { TaskSources } from "../TaskSources";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
@@ -441,6 +442,8 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
     {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
+    {current?.hasPrivateNote && <TaskHandoff workspaceId={data.workspace.id} actionId={current.id}
+      version={current.version} updatedAt={current.updatedAt} />}
     {current?.body && <p className={s.copy}>{current.body}</p>}
     {base && current && <TaskInvitations base={base} task={current} />}
     {!current && <small>{t(failed ? "failedTask" : "loadingTask")}</small>}

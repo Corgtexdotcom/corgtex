@@ -4,6 +4,7 @@ import { z } from "zod";
 import { updateAction } from "./actions";
 import { captureReadableDigestInputs } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
+import { taggedMemberName } from "./member-roster";
 import { gatherModuleAccessContext } from "./module-access";
 import { getModuleByKey, resolveModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
@@ -223,6 +224,73 @@ const currentParticipants = Prisma.sql`
   FROM "WorldInboxEvent" e
   JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
   JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
+
+// ACCEPT records the pre-transfer version, just like the assignment change.
+// Editing the instructions can advance the task, but assigning it away and
+// back must never revive an earlier handoff (even if the new note is empty).
+async function assignedOffer(db: Tx, workspaceId: string, actionId: string, memberId: string, includeBody: boolean) {
+  const [offer] = await db.$queryRaw<{
+    authorId: string; authorEpoch: number; viewerEpoch: number; createdAt: Date; body: string | null;
+  }[]>`
+    SELECT o."senderId" AS "authorId", o."senderEpoch" AS "authorEpoch", o."recipientEpoch" AS "viewerEpoch",
+      o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
+    ${currentParticipants}
+    JOIN "WorldInboxEvent" o ON ${matchingOffer}
+    WHERE e."workspaceId" = ${workspaceId} AND e."senderId" = ${memberId} AND e."actionId" = ${actionId}
+      AND e.kind = 'ACCEPT' AND o.body <> ''
+      AND e."actionVersion" = (
+        SELECT version FROM "WorkItemVersion"
+        WHERE "workspaceId" = ${workspaceId} AND "entityType" = 'Action' AND "entityId" = ${actionId}
+          AND 'assigneeMemberId' = ANY("changedFields")
+        ORDER BY version DESC LIMIT 1
+      )
+    LIMIT 1`;
+  return offer;
+}
+
+// Only advertise a private note on the recipient's already admitted detail.
+// No conversation identifiers, sender or message enter task previews or drafts.
+export async function hasAssignmentNote(actor: AppActor, workspaceId: string, actionId: string, memberId: string) {
+  const offer = await assignedOffer(prisma, workspaceId, actionId, memberId, false);
+  if (!offer) return false;
+  try {
+    const viewer = await requireViewer(prisma, actor, workspaceId);
+    return viewer.id === memberId && viewer.practiceEpoch === offer.viewerEpoch
+      && (await participants(prisma, workspaceId, [offer.authorId])).some(p => p.practiceEpoch === offer.authorEpoch);
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return false;
+    throw error;
+  }
+}
+
+export async function readAssignmentNote(actor: AppActor, workspaceId: string, actionId: string) {
+  invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
+  const result = await readWorkItemListSnapshot(actor, workspaceId, async release => {
+    const viewer = await requireViewer(release.db, actor, workspaceId);
+    const task = await release.db.action.findFirst({
+      where: { workspaceId, id: actionId, assigneeMemberId: viewer.id, status: { in: ["OPEN", "IN_PROGRESS"] },
+        archivedAt: null, duplicateOfActionId: null, isPrivate: false },
+    });
+    if (!task || !(await release.admit("Action", [task])).length) return null;
+    const offer = await assignedOffer(release.db, workspaceId, actionId, viewer.id, true);
+    if (!offer?.body || offer.viewerEpoch !== viewer.practiceEpoch) return null;
+    const people = await participants(release.db, workspaceId, [viewer.id, offer.authorId]);
+    const admitted = (await release.capture("Member", people)).records;
+    const profiles = await release.capture("User", admitted.map(p => p.user));
+    const author = admitted.find(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch);
+    if (!author || admitted.length !== 2 || profiles.records.length !== 2) return null;
+    return { viewer, offer, note: {
+      actionId, version: task.version, updatedAt: task.updatedAt.toISOString(),
+      author: taggedMemberName(author.id, author.user.displayName), body: offer.body, createdAt: offer.createdAt.toISOString(),
+    } };
+  }, "Action");
+  if (!result) return null;
+  const viewer = await requireViewer(prisma, actor, workspaceId);
+  const [peer] = await participants(prisma, workspaceId, [result.offer.authorId]);
+  if (viewer.id !== result.viewer.id || viewer.practiceEpoch !== result.offer.viewerEpoch
+    || peer?.practiceEpoch !== result.offer.authorEpoch) return null;
+  return result.note;
+}
 
 // A newer message in another thread can mask the disappearance of the open
 // conversation. Check one already-displayed event by primary key in the same

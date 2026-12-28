@@ -55,6 +55,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     batches: current.taskBatches,
     practices: current.taskPractices,
     reviews: current.taskReviews,
+    hasPrivateNote: current.hasPrivateNote,
     invitations: latest.canWrite ? invitations : null,
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite, draftScope,
     canSuggest: latest.canWrite && suggest,

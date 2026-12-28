@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAction, returnActionToDraft, updateAction } from "./actions";
+import { createAction, getAction, returnActionToDraft, updateAction } from "./actions";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
-import { commandWorldInbox, hasIncomingWorldHandoff, readMemberHandoffs, readWorldInbox } from "./world-inbox";
+import { commandWorldInbox, hasIncomingWorldHandoff, readAssignmentNote, readMemberHandoffs, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -283,6 +283,7 @@ describe("direct conversations and consensual action handoffs", () => {
       { ...owner.actor, user: { ...owner.actor.user, globalRole: "OPERATOR" as const } },
       { kind: "agent" as const, authProvider: "credential" as const, label: "automation", workspaceIds: [workspaceId] },
     ]) {
+      await expect(readAssignmentNote(actor, workspaceId, action.id)).rejects.toMatchObject({ status: 403 });
       await expect(readWorldInbox(actor, workspaceId)).rejects.toMatchObject({ status: 403 });
       await expect(commandWorldInbox(actor, workspaceId, offer)).rejects.toMatchObject({ status: 403 });
     }
@@ -299,6 +300,66 @@ describe("direct conversations and consensual action handoffs", () => {
     await expect(readWorldInbox(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
     await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
       .rejects.toMatchObject({ status: 404 });
+  });
+
+  it("recovers only the current assignment's note after edits and reassignment", async () => {
+    const { admin, owner, partner, observer, workspaceId, action, offer, current } = await fixture();
+    const task = { workspaceId, actionId: action.id };
+    const read = () => readAssignmentNote(partner.actor, workspaceId, action.id);
+    const transfer = async (body: string) => {
+      const row = await current();
+      const sent = await commandWorldInbox(owner.actor, workspaceId, {
+        ...offer, requestId: randomUUID(), expectedVersion: row.version, expectedUpdatedAt: row.updatedAt.toISOString(), body,
+      });
+      await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id));
+    };
+    const assign = async (assigneeMemberId: string) => updateAction(admin.actor, {
+      ...task, expectedVersion: (await current()).version, assigneeMemberId,
+    });
+    await transfer(offer.body);
+    await updateAction(partner.actor, { ...task, expectedVersion: (await current()).version, bodyMd: "Updated quantity" });
+    const summary = await readWorldTask(partner.actor, workspaceId, action.id);
+    expect(summary.hasPrivateNote).toBe(true);
+    expect(JSON.stringify(summary)).not.toContain(offer.body);
+    expect((await getAction(partner.actor, task)).hasPrivateNote).toBeUndefined();
+    const note = await read();
+    expect(note).toMatchObject({ body: offer.body, actionId: action.id, version: summary.version, updatedAt: summary.updatedAt });
+    expect(note?.author).toMatch(/ #[0-9a-f]{10}$/);
+    for (const other of [owner, observer, admin]) {
+      expect(await readAssignmentNote(other.actor, workspaceId, action.id)).toBeNull();
+      expect((await readWorldTask(other.actor, workspaceId, action.id)).hasPrivateNote).toBe(false);
+    }
+    await assign(owner.memberId);
+    expect(await read()).toBeNull();
+    await assign(partner.memberId);
+    expect(await read()).toBeNull();
+    await assign(owner.memberId);
+    await transfer("");
+    expect(await read()).toBeNull();
+    await assign(owner.memberId);
+    await transfer("Only the newer offer");
+    expect((await read())?.body).toBe("Only the newer offer");
+    await updateAction(partner.actor, { ...task, status: "COMPLETED" });
+    expect(await read()).toBeNull();
+  });
+
+  it.each(["owner", "partner"] as const)("retires the task note on %s membership replacement", async role => {
+    const team = await fixture();
+    const { workspaceId, owner, partner, action, offer } = team;
+    const sent = await commandWorldInbox(owner.actor, workspaceId, offer);
+    await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id));
+    const read = () => readAssignmentNote(partner.actor, workspaceId, action.id);
+    expect((await read())?.body).toBe(offer.body);
+    vi.stubEnv("CORGTEX_WORLD", "0");
+    await expect(read()).rejects.toMatchObject({ status: 404 });
+    vi.stubEnv("CORGTEX_WORLD", "1");
+    const where = { id: team[role].memberId };
+    await prisma.member.update({ where, data: { isActive: false } });
+    if (role === "owner") expect(await read()).toBeNull();
+    else await expect(read()).rejects.toMatchObject({ status: 403 });
+    await prisma.member.update({ where, data: { isActive: true } });
+    expect(await read()).toBeNull();
+    expect((await readWorldTask(partner.actor, workspaceId, action.id)).hasPrivateNote).toBe(false);
   });
 
   it("pins older offers without jumping over history when a conversation grows", async () => {
