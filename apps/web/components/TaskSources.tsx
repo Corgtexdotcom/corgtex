@@ -8,17 +8,21 @@ type Link = NonNullable<WorldTask["batches"]>[number];
 type Stock = NonNullable<Link["stock"]>;
 type Service = NonNullable<Link["service"]>;
 
-type Sources = Partial<Pick<WorldTask, "batches" | "batchRevision" | "proposal">>;
-export type ResultSources = { expectedBatchRevision?: string; expectedProposalRevision?: string };
+type Sources = Partial<Pick<WorldTask, "batches" | "batchRevision" | "proposal" | "practiceRevision">>;
+export type ResultSources = { expectedBatchRevision?: string; expectedProposalRevision?: string; expectedPracticeRevision?: string };
 
 // Save the same visible revisions on first input and on deliberate review.
 // Never replace them with the latest values at submission time.
 export function resultSources(task?: Sources): ResultSources {
-  return { expectedBatchRevision: task?.batchRevision, expectedProposalRevision: task?.proposal?.revision };
+  return {
+    expectedBatchRevision: task?.batchRevision, expectedProposalRevision: task?.proposal?.revision,
+    expectedPracticeRevision: task?.practiceRevision,
+  };
 }
 
 export function sourceChangeMessage(saved?: ResultSources, task?: Sources) {
   const proposal = saved?.expectedProposalRevision !== task?.proposal?.revision;
+  if (saved?.expectedPracticeRevision !== task?.practiceRevision) return "resultPracticeChanged";
   if (saved?.expectedBatchRevision !== task?.batchRevision) {
     if (proposal) return "resultSourcesChanged";
     return task?.batches?.some(link => link.service) ? "resultRequestChanged" : "resultBatchChanged";
@@ -76,6 +80,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
 }) {
   const t = useTranslations("actions");
   const world = useTranslations("world");
+  const phase = useTranslations("practices.phase");
   const format = useFormatter();
   const target = newTab ? { target: "_blank", rel: "noopener noreferrer" } : {};
   return <>
@@ -93,7 +98,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         href={base + "/practices?case=" + encodeURIComponent(practice.caseId)} {...target}>
         <Vote size={17} aria-hidden />
         <span><strong dir="auto">{practice.title} · {t("decisionRevision", { number: practice.revision })}</strong>
-          {t(newTab ? "checkDecisionTab" : "checkDecision")}</span>
+          {phase(practice.phase)} · {t(newTab ? "checkDecisionTab" : "checkDecision")}</span>
         <ArrowUpRight size={16} aria-hidden />
       </a>
     ))}

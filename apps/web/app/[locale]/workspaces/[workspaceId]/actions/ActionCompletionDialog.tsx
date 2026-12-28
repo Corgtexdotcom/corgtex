@@ -101,7 +101,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
         {task && <>
           <a href={href} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{task.title}</a>
           {task.proposal && <TaskProposal base={base} proposal={task.proposal} newTab />}
-          <TaskSources base={base} batches={task.batches} practices={[]} newTab />
+          <TaskSources base={base} batches={task.batches} practices={task.practices} newTab />
           <label htmlFor={id}>{t("completionNote")}</label>
           <MarkdownEditor key={review ? "review" : "edit"} value={text} id={id} name="completedVia" placeholder={t("completionPlaceholder")} required rows={5}
             textareaRef={field} onValueChange={value => {

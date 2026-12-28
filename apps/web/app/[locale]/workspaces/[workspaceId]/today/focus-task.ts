@@ -11,6 +11,7 @@ export type FocusDetail = {
   batches?: WorldTask["batches"];
   batchRevision?: string;
   practices?: WorldTask["practices"];
+  practiceRevision?: string;
   reviews?: WorldTask["reviews"];
   agreement?: WorldTask["agreement"];
   invitations?: WorldTask["invitations"];

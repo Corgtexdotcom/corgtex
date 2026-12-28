@@ -410,6 +410,7 @@
     "failedTask": "Details unavailable. Refresh to try again.",
     "loadingTask": "Loading details…",
     "steps": "{done} of {total} steps complete",
+    "resultPracticeChanged": "The decision changed. Check the current authority and linked work before saving your result.",
     "resultProposalChanged": "The linked proposal changed. Check the latest decision and review your result.",
     "resultSourcesChanged": "The proposal and linked work changed. Check both before saving your result.",
     "resultRequestChanged": "The request changed. Check the latest details and review your result.",

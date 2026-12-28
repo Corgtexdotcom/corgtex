@@ -7,6 +7,7 @@ export async function uploadWorkItemEvidenceDocument(actor: AppActor, params: {
   entityType: "Proposal" | "Tension" | "Action";
   entityId: string;
   purpose: "resolution_evidence" | "completion_evidence";
+  attach?: Parameters<typeof ingestFile>[2];
 }) {
   const file = params.formData.get("evidenceFile");
   if (!(file instanceof File) || file.size === 0) return [];
@@ -25,7 +26,7 @@ export async function uploadWorkItemEvidenceDocument(actor: AppActor, params: {
       purpose: params.purpose,
       size: file.size,
     },
-  });
+  }, params.attach);
 
   return [result.document.id];
 }

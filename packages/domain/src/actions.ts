@@ -20,7 +20,7 @@ import { requireDraftManager, requireCreationInputRoots } from "./draft-permissi
 import { requireCollaborativeWorkItemEditor } from "./collaborative-permissions";
 import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
-import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
+import { decisionWorkEnabled, practiceRevision, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
 import { resolveWorkspaceModuleAccess } from "./module-access";
 import { batchRevision, requireTaskBatchRevision, taskBatchLinks } from "./world-operations";
@@ -635,7 +635,7 @@ async function readAction(actor: AppActor, params: {
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal: taskProposalLink(params.workspaceId, proposal) }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskReviews, hasPrivateNote }),
+    ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskPracticeRevision: practiceRevision(taskPractices), taskReviews, hasPrivateNote }),
   });
 }
 
@@ -1130,7 +1130,13 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
   isPrivate?: boolean;
   completedVia?: string | null;
   evidenceDocumentIds?: string[] | null;
-  completionReview?: { updatedAt: string; batchRevision?: string; proposalRevision?: string };
+  completionReview?: {
+    updatedAt: string;
+    batchRevision?: string;
+    proposalRevision?: string;
+    practiceRevision?: string;
+    insertEvidence?: () => Promise<string>;
+  };
   expectedVersion?: number;
   _membership?: import("@corgtex/shared").MembershipSummary | null;
   _tx?: Prisma.TransactionClient;
@@ -1139,6 +1145,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
     actor,
     workspaceId: params.workspaceId,
     resolvedMembership: params._membership,
+    tx: params._tx,
   });
 
   const run = async (tx: Prisma.TransactionClient) => {
@@ -1163,9 +1170,12 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
         action.updatedAt.toISOString() === review.updatedAt && action.version === params.expectedVersion,
       409, "SOURCE_CHANGED", "Check the current Action before completing it.");
       const current = await requireWorkspaceOperation({ actor, workspaceId: params.workspaceId, operation: "update_action", tx });
-      if (!action.isPrivate && action.status !== "DRAFT") {
-        await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision);
-      }
+      const shared = !action.isPrivate && action.status !== "DRAFT";
+      const origins = shared && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
+        ? await taskOrigins(params.workspaceId, action.id, actor, tx) : null;
+      await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision, origins?.batches ?? []);
+      const practices = await taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? [], tx);
+      invariant(practiceRevision(practices) === review.practiceRevision, 409, "SOURCE_CHANGED", "Review the current decision.");
       const access = action.proposalId && current ? await resolveWorkspaceModuleAccess({
         workspaceId: params.workspaceId, memberId: current.id, role: current.role, db: tx,
       }) : null;
@@ -1314,7 +1324,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
         workspaceId: params.workspaceId,
         entityType: "Action",
         entityId: updated.id,
-        documentIds: params.evidenceDocumentIds,
+        documentIds: review?.insertEvidence ? [await review.insertEvidence()] : params.evidenceDocumentIds,
         purpose: "completion_evidence",
       })
       : [];

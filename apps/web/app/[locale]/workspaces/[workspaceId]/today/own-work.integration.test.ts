@@ -48,17 +48,26 @@ it("lets the decision lead publish once for an active mandate and follows the ri
   const actionId = saved.actionId;
   const action = () => getAction(owner.actor, { workspaceId, actionId, includeTaskSources: true });
   const decision = async () => (await listPractices(owner.actor, workspaceId, { caseId })).items[0];
-  expect((await action()).taskPractices).toEqual([{ caseId, title: "Pickup", revision: 1 }]);
+  const initial = await action();
+  expect(initial.taskPractices).toEqual([{ caseId, title: "Pickup", revision: 1, phase: "ACTIVE" }]);
+  expect(initial.taskPracticeRevision).toBeTruthy();
   vi.stubEnv("CORGTEX_WORLD", "1");
   const preview = () => readWorldTask(partner.actor, workspaceId, actionId);
   // A prospective assignee opens the live decision to check terms and fallback.
-  expect((await preview()).practices).toEqual([{ caseId, title: "Pickup", revision: 1 }]);
+  expect((await preview()).practices).toEqual(initial.taskPractices);
   const tasks = [{ id: actionId, title: request.title, completed: false }];
   expect((await decision()).work).toEqual({ canCreate: true, tasks });
   expect((await listPractices(owner.actor, workspaceId)).items[0].work).toBeUndefined();
   await prisma.member.update({ where: { id: partner.memberId }, data: { isActive: false } });
   await expect(preview()).rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
   expect(await decision()).toMatchObject({ state: { phase: "REVIEW" }, work: { canCreate: false, tasks } });
+  const changed = await action();
+  expect(changed.taskPractices).toEqual([{ caseId, title: "Pickup", revision: 1, phase: "REVIEW" }]);
+  expect(changed.taskPracticeRevision).not.toBe(initial.taskPracticeRevision);
+  await expect(updateAction(owner.actor, {
+    workspaceId, actionId, status: "COMPLETED", completedVia: "Stale agreement", expectedVersion: initial.version,
+    completionReview: { updatedAt: initial.updatedAt.toISOString(), practiceRevision: initial.taskPracticeRevision },
+  })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "conflict" });
   expect(await prisma.action.count({ where: { workspaceId, title: request.title } })).toBe(1);
   vi.stubEnv("CORGTEX_PRACTICES", "0");

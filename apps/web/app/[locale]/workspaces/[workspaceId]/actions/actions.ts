@@ -23,7 +23,7 @@ import {
   updateDeliberationEntry,
   upsertWorkspaceExternalResourceFromUrl
 } from "@corgtex/domain";
-import type { AdviceRequestAudienceType, AdviceRequestPreferredChannel } from "@prisma/client";
+import type { AdviceRequestAudienceType, AdviceRequestPreferredChannel, Prisma } from "@prisma/client";
 import type { WorkItemEditActionState } from "@/lib/components/WorkItemEditForm";
 import { uploadWorkItemEvidenceDocument } from "../work-item-evidence-upload";
 import { redirect } from "next/navigation";
@@ -144,9 +144,10 @@ export async function actionCompletionAction(workspaceId: string, actionId: stri
       const access = member && await resolveWorkspaceModuleAccess({ workspaceId, memberId: member.id, role: member.role });
       const proposal = (access?.proposals ?? "none") === "none" ? null : action.taskProposal ?? null;
       const { title, version, taskBatches: batches, taskBatchRevision: batchRevision } = action;
+      const { taskPractices: practices, taskPracticeRevision: practiceRevision } = action;
       const updatedAt = action.updatedAt.toISOString();
-      const stamp = JSON.stringify([version, updatedAt, action.status, batchRevision, proposal?.revision]);
-      return { state: "open", title, version, updatedAt, batches, batchRevision, proposal, stamp } as const;
+      const stamp = JSON.stringify([version, updatedAt, action.status, batchRevision, proposal?.revision, practiceRevision]);
+      return { state: "open", title, version, updatedAt, batches, batchRevision, proposal, practices, practiceRevision, stamp } as const;
     }
     if (formData) await enforceDemoGuard(workspaceId);
     // Reject obsolete drafts before ingesting evidence. The domain checks the
@@ -155,19 +156,23 @@ export async function actionCompletionAction(workspaceId: string, actionId: stri
     if (!formData || current.state !== "open" || current.stamp !== formData.get("stamp")) return current;
     const completedVia = asOptional(formData, "completedVia");
     if (!completedVia) throw new AppError(400, "INVALID_INPUT", "A result is required.");
-    const evidenceDocumentIds = await uploadWorkItemEvidenceDocument(actor, {
-      workspaceId, formData, entityType: "Action", entityId: actionId, purpose: "completion_evidence",
-    });
-    try {
+    const save = async (tx?: Prisma.TransactionClient, insertEvidence?: () => Promise<string>) => {
       await updateAction(actor, {
-        workspaceId, actionId, status: "COMPLETED", completedVia, evidenceDocumentIds,
+        workspaceId, actionId, status: "COMPLETED", completedVia, _tx: tx,
         expectedVersion: current.version,
         completionReview: {
           updatedAt: current.updatedAt, batchRevision: current.batchRevision, proposalRevision: current.proposal?.revision,
+          practiceRevision: current.practiceRevision, insertEvidence,
         },
       });
+    };
+    try {
+      const documents = await uploadWorkItemEvidenceDocument(actor, {
+        workspaceId, formData, entityType: "Action", entityId: actionId, purpose: "completion_evidence", attach: save,
+      });
+      if (!documents.length) await save();
     } catch (error) {
-      if (error instanceof AppError && error.status === 409) return await read();
+      if (error instanceof AppError && error.status === 409 && ["VERSION_CONFLICT", "SOURCE_CHANGED"].includes(error.code)) return await read();
       throw error;
     }
     refresh(workspaceId);

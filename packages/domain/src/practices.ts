@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PracticeTurn, Prisma } from "@prisma/client";
 import { env, getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
@@ -158,27 +158,46 @@ export async function requirePracticeSource(
 
 // The Action may outlast the mandate. Leave the live terms and fallback on
 // the decision page so a task snapshot never grants continuing authority.
-export async function taskPracticeLinks(actor: AppActor, workspaceId: string, ids: string[]) {
+export async function taskPracticeLinks(actor: AppActor, workspaceId: string, ids: string[], locked?: Tx) {
   if (!ids.length || !decisionWorkEnabled(actor)) return [];
+  const read = async (tx: Tx) => {
+    const identity = await requireParticipant(tx, actor, workspaceId);
+    // A stopped decision, expired mandate or lost seat can keep the same text
+    // revision. Re-evaluate authority under the same locks used at publication.
+    const heads = locked
+      ? await tx.$queryRaw<Pick<Head, "caseId" | "state" | "epochs">[]>`
+          SELECT "caseId", state, epochs FROM "PracticeTurn"
+          WHERE "workspaceId" = ${workspaceId} AND "caseId" = ANY(${ids}::text[]) AND "isCurrent"
+          ORDER BY "caseId" FOR SHARE`
+      : await tx.practiceTurn.findMany({
+          where: { workspaceId, caseId: { in: ids }, isCurrent: true },
+          select: { caseId: true, state: true, epochs: true }, orderBy: { caseId: "asc" },
+        });
+    const records = heads.map(row => ({ ...row, state: row.state as PracticeState })).filter(row => decision(row.state));
+    const seats = [...new Set([identity.memberId, ...records.flatMap(({ state }) => [state.leadId, ...state.eligibleIds])])];
+    const people = await (locked ? lockSeats : participants)(tx, workspaceId, seats);
+    const person = viewer(people, identity);
+    const member = people.find(p => p.id === identity.memberId)!;
+    if (!await canSeeWork(tx, workspaceId, member)) return [];
+    const instant = await now(tx);
+    return records.map(({ caseId, state, epochs }) => {
+      const { phase } = effectivePractice(state, {
+        ...person, now: instant, activeIds: activeIds(people, epochs as Record<string, number>),
+      });
+      return { caseId, title: state.title, revision: state.revision, phase };
+    });
+  };
   try {
-    return await prisma.$transaction(async tx => {
-      const identity = await requireParticipant(tx, actor, workspaceId);
-      const people = await participants(tx, workspaceId, [identity.memberId]);
-      viewer(people, identity);
-      if (!await canSeeWork(tx, workspaceId, people[0])) return [];
-      const records = await tx.practiceTurn.findMany({
-        where: { workspaceId, caseId: { in: ids }, isCurrent: true },
-        select: { caseId: true, state: true }, orderBy: { caseId: "asc" },
-      });
-      return records.flatMap(row => {
-        const state = row.state as PracticeState;
-        return decision(state) ? [{ caseId: row.caseId, title: state.title, revision: state.revision }] : [];
-      });
-    }, { isolationLevel: "RepeatableRead" });
+    return locked ? await read(locked) : await prisma.$transaction(read, { isolationLevel: "RepeatableRead" });
   } catch (error) {
     if (error instanceof AppError && [403, 404].includes(error.status)) return [];
     throw error;
   }
+}
+
+export function practiceRevision(links: Awaited<ReturnType<typeof taskPracticeLinks>>) {
+  if (!links.length) return undefined;
+  return createHash("sha256").update(JSON.stringify(links.map(p => [p.caseId, p.revision, p.phase]))).digest("hex");
 }
 
 export async function listPractices(
