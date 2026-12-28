@@ -1850,6 +1850,8 @@
     "companyScope": "Empresa",
     "circle": "Círculo",
     "circleScope": "Círculo",
+    "resultUnconfirmed": "No pudimos confirmar el último resultado. Vuelve a comprobarlo antes de enviar nada.",
+    "resultAlreadySaved": "Esta acción ya tiene un resultado. Tu borrador no lo ha sustituido.",
     "completeActionTitle": "Completar acción",
     "completionEvidence": "Evidencia de finalización",
     "completionNote": "¿Cómo se completó?",

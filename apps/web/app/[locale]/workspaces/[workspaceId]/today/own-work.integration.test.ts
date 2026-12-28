@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
+import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -131,6 +131,10 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   expect(current.batchRevision).toBeTruthy();
   expect(current.batchRevision).not.toBe(before.batchRevision);
   expect(current.discussionRevision).toBe(before.discussionRevision);
+  await expect(updateAction(owner.actor, {
+    workspaceId, actionId, status: "COMPLETED", completedVia: "Stale dialog", expectedVersion: before.version,
+    completionReview: { updatedAt: before.updatedAt, batchRevision: before.batchRevision },
+  })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   await expect(complete(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   await expect(complete()).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   vi.stubEnv("CORGTEX_WORLD", "0");

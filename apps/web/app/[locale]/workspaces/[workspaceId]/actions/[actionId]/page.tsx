@@ -11,7 +11,7 @@ import { requirePageActor } from "@/lib/auth";
 import { actionMembers } from "@/lib/action-members";
 import { ConfirmSubmitButton } from "@/lib/components/ConfirmSubmitButton";
 import { MarkdownRenderer } from "@/lib/components/MarkdownRenderer";
-import { WorkItemResolutionDialog } from "@/lib/components/WorkItemResolutionDialog";
+import { ActionCompletionDialog } from "../ActionCompletionDialog";
 import { ArchivedItemBanner } from "@/lib/components/ArchivedItemBanner";
 import { UnavailableItemStatus } from "@/lib/components/UnavailableItemStatus";
 import { ExternalResourceAttachForm, ExternalResourceCards } from "@/lib/components/ExternalResourceCards";
@@ -26,7 +26,7 @@ import { getDeliberationTargets } from "@/lib/deliberation-targets";
 import { canOpenPrivateDraft } from "@/lib/governance-open-guards";
 import { hasEligibleActionAssignee } from "../view-model";
 import { appendActionReturnTo, readActionListReturnHref } from "../return-context";
-import { attachActionExternalResourceAction, createActionChecklistItemAction, deleteActionAction, deleteActionChecklistItemAction, postActionDeliberationAction, publishActionAction, requestActionInputAction, resolveActionDeliberationAction, returnActionToDraftAction, updateActionAction, updateActionChecklistItemAction, updateActionDeliberationAction } from "../../actions";
+import { actionCompletionAction, attachActionExternalResourceAction, createActionChecklistItemAction, deleteActionAction, deleteActionChecklistItemAction, postActionDeliberationAction, publishActionAction, requestActionInputAction, resolveActionDeliberationAction, returnActionToDraftAction, updateActionAction, updateActionChecklistItemAction, updateActionDeliberationAction } from "../../actions";
 import { getFormatter, getLocale, getTranslations } from "next-intl/server";
 import { formatWorkItemPriority, type WorkItemPriorityLabels } from "@/lib/work-item-priority";
 
@@ -342,17 +342,7 @@ export default async function ActionDetailPage({
               </form>
             )}
             {(action.status === "OPEN" || action.status === "IN_PROGRESS") && hasEligibleAssignee && (
-              <WorkItemResolutionDialog
-                action={updateActionAction}
-                buttonLabel={t("btnComplete")}
-                title={tWork("completeActionTitle")}
-                noteName="completedVia"
-                noteLabel={tWork("completionNote")}
-                notePlaceholder={tWork("completionPlaceholder")}
-                hiddenFields={{ workspaceId, actionId: action.id, status: "COMPLETED" }}
-                submitLabel={t("btnComplete")}
-                cancelLabel={tCommon("cancel")}
-                fileLabel={tWork("evidence")}
+              <ActionCompletionDialog action={actionCompletionAction} workspaceId={workspaceId} actionId={action.id}
               />
             )}
             {canManage && (action.status === "OPEN" || action.status === "IN_PROGRESS") && (

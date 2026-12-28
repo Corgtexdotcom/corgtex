@@ -92,10 +92,15 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
         const messages = ${JSON.stringify(messages)};
         export async function getLocale() { return "en"; }
         export async function getTranslations(namespace) { return createTranslator({ locale: "en", timeZone: "UTC", messages, namespace }); }`,
+      "./TaskSources.module.css": "export default {};",
       "../actions": `
         const capture = name => async data => { window.fixture.submissions.push({ name, fields: Object.fromEntries(data) }); };
         export const createActionAction = capture("create");
         export const updateActionAction = capture("update");
+        export async function actionCompletionAction(workspace, id, data) {
+          if (data) await capture("result")(data);
+          return { state: "open", title: "Check the shipment", stamp: data ? "new" : "old", batchRevision: data ? "new" : "old" };
+        }
         export const deleteActionAction = capture("delete");
         export const publishActionAction = capture("publish");
         export const returnActionToDraftAction = capture("return-to-draft");
@@ -304,6 +309,23 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
     await page.screenshot({ path: fileURLToPath(new URL("actions-complete-dialog.png", artifactRoot)) });
     await page.locator("dialog[open]").getByRole("button", { name: "Cancel", exact: true }).click(); await settled();
     expect(await focusText()).toBe("Complete");
+  });
+  it("keeps a stale result and its file in the menu until the author reviews the changed batch", async () => {
+    await open();
+    await page.getByRole("menuitem", { name: "Complete", exact: true }).click();
+    const dialog = page.locator("dialog[open]");
+    const field = dialog.locator("textarea");
+    const file = dialog.locator("input[type=file]");
+    await field.fill("Inspection still pending");
+    await file.setInputFiles({ name: "inspection.txt", mimeType: "text/plain", buffer: Buffer.from("Inspection") });
+    await dialog.getByRole("button", { name: "Complete", exact: true }).click();
+    await dialog.getByText(/The batch changed/).waitFor();
+    expect(await field.isDisabled()).toBe(true);
+    expect(await field.inputValue()).toBe("Inspection still pending");
+    await dialog.getByRole("button", { name: "Review my result" }).press("Enter");
+    await settled();
+    expect(await focused("dialog[open] textarea")).toBe(true);
+    expect(await file.inputValue()).toContain("inspection.txt");
   });
   it("keeps menu form activation and cancelled archive confirmation working", async () => {
     await open(); await page.getByRole("menuitem", { name: "Archive", exact: true }).click();

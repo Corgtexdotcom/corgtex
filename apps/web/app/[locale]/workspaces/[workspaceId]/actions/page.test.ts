@@ -22,13 +22,12 @@ describe("Actions page observed-version forms", () => {
     expect(source).toContain('tWork("editConflictReload")');
   });
 
-  it("keeps status and completion lifecycle submissions unversioned", () => {
+  it("keeps plain status transitions unversioned and uses the reviewed completion dialog", () => {
     const statusForms = forms.filter((form) => form.includes("action={actionHandler}") && form.includes('name="status"'));
 
     expect(statusForms).not.toHaveLength(0);
     for (const form of statusForms) expect(form).not.toContain('name="expectedVersion"');
-    expect(source).toContain('hiddenFields={{ workspaceId, actionId: action.id, status: "COMPLETED" }}');
-    expect(source).not.toContain('hiddenFields={{ workspaceId, actionId: action.id, status: "COMPLETED", expectedVersion');
+    expect(source).toContain("<ActionCompletionDialog action={actionCompletionAction}");
   });
 
   it("freezes the complete live Web work-item content caller inventory", () => {

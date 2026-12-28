@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { requirePageActor } from "@/lib/auth";
 import { actionMembers } from "@/lib/action-members";
 import {
+  actionCompletionAction,
   createActionAction,
   updateActionAction,
   deleteActionAction,
@@ -41,7 +42,7 @@ import {
   WorkItemToolbar,
 } from "@/lib/components/WorkItemControls";
 import { WorkItemKanbanBoard, type WorkItemKanbanColumn } from "@/lib/components/WorkItemKanbanBoard";
-import { WorkItemResolutionDialog } from "@/lib/components/WorkItemResolutionDialog";
+import { ActionCompletionDialog } from "./ActionCompletionDialog";
 import { WorkItemTable, type WorkItemTableColumn, type WorkItemTableRow } from "@/lib/components/WorkItemTable";
 import {
   buildWorkItemQuery,
@@ -417,17 +418,7 @@ export default async function ActionsPage({
           data-work-item-dialog={transition}
           className={options.hidden ? "nr-hidden-transition-trigger" : undefined}
         >
-          <WorkItemResolutionDialog
-            action={updateActionAction}
-            buttonLabel={t("btnComplete")}
-            title={tWork("completeActionTitle")}
-            noteName="completedVia"
-            noteLabel={tWork("completionNote")}
-            notePlaceholder={tWork("completionPlaceholder")}
-            hiddenFields={{ workspaceId, actionId: action.id, status: "COMPLETED" }}
-            submitLabel={t("btnComplete")}
-            cancelLabel={tCommon("cancel")}
-            fileLabel={tWork("evidence")}
+          <ActionCompletionDialog action={actionCompletionAction} workspaceId={workspaceId} actionId={action.id}
             className={options.primary ? "primary small" : undefined}
             menuItem={options.menuItem}
           />

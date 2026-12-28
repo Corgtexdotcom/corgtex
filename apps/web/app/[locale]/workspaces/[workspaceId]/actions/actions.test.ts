@@ -34,6 +34,7 @@ const requirePageActor = vi.fn(async () => actor);
 const resolveDeliberationEntry = vi.fn();
 const returnActionToDraft = vi.fn();
 const updateAction = vi.fn();
+const getAction = vi.fn();
 const updateActionChecklistItem = vi.fn();
 const updateDeliberationEntry = vi.fn();
 const uploadWorkItemEvidenceDocument = vi.fn(async () => []);
@@ -62,6 +63,7 @@ vi.mock("@corgtex/domain", () => ({
   resolveDeliberationEntry,
   returnActionToDraft,
   updateAction,
+  getAction,
   updateActionChecklistItem,
   updateDeliberationEntry,
 }));
@@ -393,6 +395,26 @@ describe("action item server actions", () => {
     expect(requirePageActor).not.toHaveBeenCalled();
     expect(updateAction).not.toHaveBeenCalled();
     expect(uploadWorkItemEvidenceDocument).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("checks the opened sources before ingesting evidence and never overwrites another result", async () => {
+    const { actionCompletionAction } = await import("./actions");
+    const task = { title: "Pallet", status: "OPEN", updatedAt: new Date(), version: 3, taskBatchRevision: "hold" };
+    getAction.mockResolvedValue(task);
+    const open = await actionCompletionAction("w", "a");
+    if (open.state !== "open") throw new Error("Missing Action");
+    const data = new FormData();
+    data.set("stamp", open.stamp);
+    data.set("completedVia", "Old count");
+    data.set("evidenceFile", new File(["45"], "old.txt", { type: "text/plain" }));
+    getAction.mockResolvedValue({ ...task, taskBatchRevision: "released" });
+    const changed = await actionCompletionAction("w", "a", data);
+    expect(changed).toMatchObject({ state: "open", batchRevision: "released" });
+    getAction.mockResolvedValue({ ...task, status: "COMPLETED" });
+    expect(await actionCompletionAction("w", "a", data)).toEqual({ state: "closed" });
+    expect(uploadWorkItemEvidenceDocument).not.toHaveBeenCalled();
+    expect(updateAction).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 

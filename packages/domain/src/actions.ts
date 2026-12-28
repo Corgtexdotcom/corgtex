@@ -22,7 +22,8 @@ import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
 import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
-import { batchRevision, taskBatchLinks } from "./world-operations";
+import { resolveWorkspaceModuleAccess } from "./module-access";
+import { batchRevision, requireTaskBatchRevision, taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
 import { createWorkItemEvidenceLinks } from "./work-item-evidence";
@@ -1129,6 +1130,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
   isPrivate?: boolean;
   completedVia?: string | null;
   evidenceDocumentIds?: string[] | null;
+  completionReview?: { updatedAt: string; batchRevision?: string; proposalRevision?: string };
   expectedVersion?: number;
   _membership?: import("@corgtex/shared").MembershipSummary | null;
   _tx?: Prisma.TransactionClient;
@@ -1141,6 +1143,11 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
 
   const run = async (tx: Prisma.TransactionClient) => {
     await acquireWorkItemAdvisoryLock(tx, "Action", params.actionId);
+    const review = params.completionReview;
+    if (review) {
+      // Checklist changes can touch updatedAt without taking the advisory lock.
+      await tx.$queryRaw`SELECT id FROM "Action" WHERE id = ${params.actionId} AND "workspaceId" = ${params.workspaceId} FOR UPDATE`;
+    }
     const action = await tx.action.findUnique({
       where: { id: params.actionId },
     });
@@ -1150,6 +1157,21 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
       404, "NOT_FOUND", "Action not found.");
 
     invariant(!action.archivedAt && !action.duplicateOfActionId, 400, "INVALID_STATE", "Archived or resolved duplicate actions cannot be edited.");
+
+    if (review) {
+      invariant(params.status === "COMPLETED" && action.status !== "COMPLETED" &&
+        action.updatedAt.toISOString() === review.updatedAt && action.version === params.expectedVersion,
+      409, "SOURCE_CHANGED", "Check the current Action before completing it.");
+      const current = await requireWorkspaceOperation({ actor, workspaceId: params.workspaceId, operation: "update_action", tx });
+      if (!action.isPrivate && action.status !== "DRAFT") {
+        await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision);
+      }
+      const access = action.proposalId && current ? await resolveWorkspaceModuleAccess({
+        workspaceId: params.workspaceId, memberId: current.id, role: current.role, db: tx,
+      }) : null;
+      await requireTaskProposalRevision(tx, actor, params.workspaceId,
+        (access?.proposals ?? "none") === "none" ? null : action.proposalId, review.proposalRevision);
+    }
 
     const data: Record<string, unknown> = {};
     const editsContent = params.title !== undefined
