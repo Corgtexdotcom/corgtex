@@ -59,7 +59,7 @@ export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, 
   return { current, stale: latest?.stale, failed: detail === null };
 }
 
-export function TaskPreview({ task, context }: { task: Task; context: Context }) {
+export function TaskPreview({ task, context, composing }: { task: Task; context: Context; composing?: boolean }) {
   const t = useTranslations("worldWork");
   const { current, stale, failed } = useTaskDetail(task, context);
   const notes = current?.body?.trim();
@@ -75,5 +75,6 @@ export function TaskPreview({ task, context }: { task: Task; context: Context })
     {summary}
     {context.base && current && <TaskSources base={context.base} practices={current.practices}
       batches={current.batches} reviews={current.reviews} newTab />}
+    {composing && context.base && !!current?.reviews?.length && <small>{t("reviewPrivacy")}</small>}
   </>;
 }

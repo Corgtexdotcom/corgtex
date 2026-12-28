@@ -499,6 +499,10 @@ describe("handoff revalidation", () => {
     const accepted = { ...outgoing, recipientId: "1", id: "answer", kind: "ACCEPT", status: null, offerId: first.id } as const;
     data.inbox.items = [second, accepted];
     expect(conversationItems(data, "1", first.id)).toEqual({ selected: accepted, pending: [second], regular: [] });
+    const receipt = { ...accepted, body: "", acceptedNote: { body: first.body, createdAt: first.createdAt } };
+    data.inbox.items = [receipt, { ...first, status: "accepted" }, second];
+    expect(conversationItems(data, "1", first.id)).toEqual({ selected: receipt, pending: [second], regular: [] });
+    expect(conversationItems(data, "1").regular).toEqual([receipt]);
     data.inbox.items = [second];
     expect(conversationItems(data, "1", first.id).selected).toBeUndefined();
   });

@@ -35,6 +35,7 @@ export type WorldInboxItem = {
   recipientId: string;
   kind: WorldInboxCommand["kind"];
   body: string;
+  acceptedNote?: { body: string; createdAt: string };
   offerId: string | null;
   actionId: string | null;
   actionTitle: string | null;
@@ -208,7 +209,14 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
 }
 
 const pageSize = 100;
-type Row = WorldInboxEvent & { closing: string | null };
+type Row = WorldInboxEvent & { closing: string | null; offerBody?: string | null; offeredAt?: Date | null };
+
+// Match the original participants and offered revision, not the current assignee.
+const matchingOffer = Prisma.sql`
+  o.id = e."offerId" AND o."workspaceId" = e."workspaceId" AND o.kind = 'OFFER'
+  AND o."senderId" = e."recipientId" AND o."recipientId" = e."senderId"
+  AND o."senderEpoch" = e."recipientEpoch" AND o."recipientEpoch" = e."senderEpoch"
+  AND o."actionId" = e."actionId" AND o."actionVersion" = e."actionVersion" AND o."actionUpdatedAt" = e."actionUpdatedAt"`;
 
 // Signal and timeline must agree when either participant leaves or rejoins.
 const currentParticipants = Prisma.sql`
@@ -258,6 +266,13 @@ async function timeline(db: Tx, workspaceId: string, viewerId: string, options: 
         WHERE id = ${before} AND "workspaceId" = ${workspaceId} AND ("senderId" = ${viewerId} OR "recipientId" = ${viewerId}))` : Prisma.empty}
     ORDER BY ${mode === "pinned" ? Prisma.sql`(e."recipientId" = ${viewerId}) DESC,` : Prisma.empty}
       e."createdAt" DESC, e.id DESC LIMIT ${pinned ? pageSize : pageSize + 1}`;
+  // An acceptance can outlive the page containing its offer. Join only after
+  // paging so the original note doesn't alter the history cursor or pin count.
+  if (mode === "history") return db.$queryRaw<Row[]>`
+    SELECT e.*, o.body AS "offerBody", o."createdAt" AS "offeredAt"
+    FROM (${selection}) e
+    LEFT JOIN "WorldInboxEvent" o ON e.kind = 'ACCEPT' AND ${matchingOffer}
+    ORDER BY e."createdAt" DESC, e.id DESC`;
   return db.$queryRaw<Row[]>(mode === "pinned"
     ? Prisma.sql`SELECT * FROM (${selection}) pins ORDER BY "createdAt" DESC, id DESC` : selection);
 }
@@ -270,6 +285,9 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
     : row.closing === "WITHDRAW" ? "withdrawn" : action && matchesOffer(action, row) ? "pending" : "stale";
   return {
     id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
+    ...(kind === "ACCEPT" && action && row.offerBody && row.offeredAt && {
+      acceptedNote: { body: row.offerBody, createdAt: row.offeredAt.toISOString() },
+    }),
     body: kind === "CHAT" || action ? row.body : "", actionId: action?.id ?? null, actionTitle: action?.title ?? null,
     // The decision is historical. The date and status belong to the currently
     // admitted task, even when it is no longer in the open-work directory.
@@ -329,10 +347,7 @@ function recentAnswers(db: Tx, workspaceId: string, memberId: string) {
   return db.$queryRaw<Answer[]>`
     SELECT e.kind, e."senderId", e."senderEpoch", e."recipientId", e."recipientEpoch", e."actionId", e."createdAt"
     ${currentParticipants}
-    JOIN "WorldInboxEvent" o ON o.id = e."offerId" AND o."workspaceId" = e."workspaceId" AND o.kind = 'OFFER'
-      AND o."senderId" = e."recipientId" AND o."recipientId" = e."senderId"
-      AND o."senderEpoch" = e."recipientEpoch" AND o."recipientEpoch" = e."senderEpoch"
-      AND o."actionId" = e."actionId" AND o."actionVersion" = e."actionVersion" AND o."actionUpdatedAt" = e."actionUpdatedAt"
+    JOIN "WorldInboxEvent" o ON ${matchingOffer}
     WHERE e."workspaceId" = ${workspaceId} AND (e."senderId" = ${memberId} OR e."recipientId" = ${memberId})
       AND e.kind IN ('ACCEPT','DECLINE')
     ORDER BY e."createdAt" DESC, e.id DESC LIMIT 6`;

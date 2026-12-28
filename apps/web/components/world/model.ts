@@ -112,12 +112,13 @@ export function incomingHandoffs(data: Data, { people, handoffTask, circleNames 
   });
 }
 
-// Prefer the decision when the original offer has fallen outside recent history.
+// Show the note once, with its acceptance, even when both events share a page.
 export function conversationItems(data: Data, peer: string, handoffId?: string) {
   const messages = data.inbox.items.filter(m => personId(m, data) === peer).reverse();
-  const selected = handoffId ? messages.find(m => m.id === handoffId || m.offerId === handoffId) : undefined;
+  const quoted = new Set(messages.flatMap(m => m.acceptedNote && m.offerId ? [m.offerId] : []));
+  const selected = handoffId ? messages.find(m => m.offerId === handoffId) ?? messages.find(m => m.id === handoffId) : undefined;
   const pending = messages.filter(m => m !== selected && m.status === "pending");
-  const regular = messages.filter(m => m !== selected && m.status !== "pending");
+  const regular = messages.filter(m => m !== selected && m.status !== "pending" && !quoted.has(m.id));
   return { selected, pending, regular };
 }
 
