@@ -82,8 +82,14 @@ function stockDecision(batchId: string, version: number, command: unknown) {
   }
 }
 
-type TaskStock = Pick<WorldBatch, "version" | "units" | "status" | "question"> & {
-  stage: string; unit: string; tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
+type TaskProgress = Pick<WorldBatch, "version" | "units" | "status" | "question"> & {
+  stage: string; unit: string;
+};
+type TaskStock = TaskProgress & {
+  tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
+};
+type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange"> & {
+  minYield?: number;
 };
 
 async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, ids: string[]) {
@@ -98,33 +104,41 @@ async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, i
     const flow = flowDefinition.safeParse(row.flow.definition);
     const state = batchState.safeParse(row.state);
     if (!flow.success || !state.success) return [];
-    const { supplier, delivery, status, units, question, stage } = state.data;
-    const current = flow.data.stages[stage];
+    const current = flow.data.stages[state.data.stage];
     if (!current) return [];
-    const stock: TaskStock | undefined = flow.data.finish === "complete" ? undefined : {
-      version: row.version, stage: current.name, units, unit: flow.data.unit, status, question,
+    return [{ id: row.id, label: row.label, version: row.version, state: state.data, flow: flow.data, current }];
+  });
+  const access = await permissions(tx, actor, workspaceId, viewer, batches.flatMap(b => b.flow.stages));
+  return batches.flatMap(({ id, label, version, state, flow, current }) => {
+    if (!flow.stages.every(access.readable)) return [];
+    const { supplier, delivery, status, units, question, proposedUnits } = state;
+    const progress = { version, stage: current.name, units, unit: flow.unit, status, question };
+    const service: TaskService | undefined = flow.finish === "complete" ? {
+      ...progress, proposedUnits, minYield: current.minYield, canAct: !isWorldBatchClosed(state) && access.canAct(current),
+    } : undefined;
+    const stock: TaskStock | undefined = service ? undefined : {
+      ...progress,
       tracked: delivery?.direction === "outbound", delivered: delivery?.direction === "outbound" && !!delivery.arrivedAt,
     };
     // Partial stock and the final receipt keep their inbound trip. Only the
     // open order's units are still due from the supplier.
     const inbound = delivery?.direction === "inbound" ? {
-      carrier: delivery.carrier, due: status === "incoming" ? units : 0, unit: flow.data.unit,
+      carrier: delivery.carrier, due: status === "incoming" ? units : 0, unit: flow.unit,
     } : undefined;
-    return [{ id: row.id, label: row.label, supplier, ...(inbound && { inbound }), ...(stock && { stock }), stages: flow.data.stages }];
+    return [{ id, label, supplier, ...(inbound && { inbound }), ...(stock && { stock }), ...(service && { service }) }];
   });
-  const access = await permissions(tx, actor, workspaceId, viewer, batches.flatMap(b => b.stages));
-  return batches.flatMap(({ stages, ...link }) => stages.every(access.readable) ? [link] : []);
 }
 
-// The admitted links are ordered by ID. An unrelated lot or a hidden stage
-// must not invalidate a result or disclose that something changed.
+// Links are ordered by ID. A change of service role can also change which
+// instructions the assignee sees without advancing the request itself.
 export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks>>) {
-  const versions = links.flatMap(link => link.stock ? [[link.id, link.stock.version]] : []);
+  const versions = links.map(({ id, stock, service }) => service
+    ? [id, service.version, service.canAct] : [id, stock?.version]);
   return versions.length ? createHash("sha256").update(JSON.stringify(versions)).digest("hex") : undefined;
 }
 
-// The caller has locked the assigned Action. Hold the matching stock rows
-// through completion so a concurrent inspection cannot slip past the check.
+// The caller has locked the assigned Action. Hold its sources through
+// completion so a concurrent review cannot slip past the check.
 export async function requireTaskBatchRevision(
   tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string,
 ) {
@@ -141,7 +155,7 @@ export async function requireTaskBatchRevision(
       }
     }
   }
-  invariant(expected === current, 409, "SOURCE_CHANGED", "Check the current batch before completing the task.");
+  invariant(expected === current, 409, "SOURCE_CHANGED", "Check the linked work before completing the task.");
 }
 
 export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
@@ -156,6 +170,11 @@ export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: 
   try {
     return await prisma.$transaction(async tx => {
       const links = await visibleBatchLinks(tx, actor, workspaceId, ids);
+      const updates = await serviceUpdates(tx, workspaceId, links.flatMap(link => link.service ? [link.id] : []));
+      for (const { id, service } of links) {
+        const context = updates.get(id);
+        if (service && context) Object.assign(service, serviceNotes(context, service.canAct));
+      }
       const active = links.flatMap(link => link.stock?.status === "active" ? [link.id] : []);
       if (!active.length) return links;
       const turns = await tx.$queryRaw<Pick<Turn, "batchId" | "command">[]>`
@@ -425,6 +444,15 @@ export function serviceContext(id: string, history: ServiceHistory) {
   return { update, ...(previous?.kind === "returned" && { requestedChange: previous.note }) };
 }
 
+// The active handoff is shared with readers of the route. Only a reviewer
+// who can act at this stage sees the prior request beside a resubmission.
+function serviceNotes(context: ReturnType<typeof serviceContext> | undefined, canAct: boolean) {
+  return {
+    ...(context?.update && { serviceUpdate: context.update }),
+    ...(canAct && context?.requestedChange && { requestedChange: context.requestedChange }),
+  };
+}
+
 async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
   const updates = new Map<string, ReturnType<typeof serviceContext>>();
   if (!ids.length) return updates;
@@ -614,9 +642,7 @@ export async function readWorldOperations(
       const last = events.at(-1);
       const completedAt = flow.finish === "complete" && data.status === "shipped" && !data.delivery
         && data.stage === flow.stages.length - 1 && access.assigned(current) && last?.version === version && last.at;
-      const { update, requestedChange } = updates.get(id) ?? {};
-      visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
-        ...(canAct && requestedChange && { requestedChange }),
+      visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...serviceNotes(updates.get(id), canAct),
         ...(stock && access.assigned(current) && { assignedStock: true }),
         ...(stock && decisions.has(id) && { stockDecision: decisions.get(id) }),
         ...(dispatch && data.delivery?.direction === "outbound" && data.delivery.arrivedAt && { canReviewDelivery: true }),

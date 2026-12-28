@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Ellipsis, Reply, Sparkles } from "lucide-react";
+import { sourceChangeMessage } from "@/components/TaskSources";
 import { ReplyChoices } from "@/components/ReplyChoices";
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
@@ -73,7 +74,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   const changedBatch = !!draft.messages?.complete?.trim() && draft.resultBatchRevision !== detail.batchRevision;
   const reviewResult = intent === "complete" &&
     (changedBatch || draft.taskChanged || (!!draft.resultRevision && draft.resultRevision !== detail.discussionRevision));
-  const reviewMessage = changedBatch ? work("resultBatchChanged") : draft.taskChanged ? t.taskChanged : t.resultChanged;
+  const reviewMessage = changedBatch ? work(sourceChangeMessage(detail.batches)) : draft.taskChanged ? t.taskChanged : t.resultChanged;
   const reviewReply = !preview && replyNeedsReview(draft, intent, detail.discussionRevision);
   const replying = replies.some(key => key === intent);
   const actions = options.filter(option => option !== intent && !replies.some(key => key === option));

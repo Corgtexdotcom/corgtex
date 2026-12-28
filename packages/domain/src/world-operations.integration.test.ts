@@ -4,7 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { commandWorldOperations as command, readWorldOperations as read, taskBatchLinks } from "./world-operations";
+import { batchRevision, commandWorldOperations as command, readWorldOperations as read, taskBatchLinks } from "./world-operations";
 import { readRoleWork } from "./world-role-work";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -238,6 +238,8 @@ describe("World production operations", () => {
     const { batchId } = await command(owner.actor, workspaceId, {
       ...receive(flowId), label: "Opening night", supplier: "North Gallery", units: 1,
     });
+    if (!batchId) throw new Error("Missing request");
+    const links = (viewer: typeof owner) => taskBatchLinks(viewer.actor, workspaceId, [batchId]);
     const requests = async (viewer: typeof owner) =>
       (await readRoleWork(viewer.actor, workspaceId, viewer.memberId))?.requests?.items ?? [];
     const selection = async () =>
@@ -250,12 +252,19 @@ describe("World production operations", () => {
     await expect(command(owner.actor, workspaceId, hold)).rejects.toMatchObject({ status: 403 });
     await command(partner.actor, workspaceId, hold);
     expect(await requests(partner)).toMatchObject([{ id: batchId, stage: "Review", requester: "North Gallery", question }]);
+    const held = await links(owner);
+    expect(held[0].service).toMatchObject({ status: "held", stage: "Review", question });
+    expect(held[0].stock).toBeUndefined();
     const correction = { kind: "returned", note: "Please add the curator credit." };
     await command(partner.actor, workspaceId, { kind: "resolve", requestId: randomUUID(), batchId,
       version: 3, decision: "rework", note: correction.note });
     expect(await requests(partner)).toEqual([]);
     expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Edit", update: correction }]);
     expect((await selection())?.serviceUpdate).toEqual(correction);
+    const returned = await links(owner);
+    expect(returned[0].service).toMatchObject({ stage: "Edit", canAct: true, question: null, serviceUpdate: correction });
+    expect(batchRevision(returned)).toBeTruthy();
+    expect(batchRevision(returned)).not.toBe(batchRevision(held));
     const response = { kind: "handoff", note: "Curator credited on page one." };
     const resubmit = { ...advance(batchId, 4, 1), note: response.note };
     const saved = await command(owner.actor, workspaceId, resubmit);
@@ -267,6 +276,12 @@ describe("World production operations", () => {
       .toMatchObject({ requestedChange: correction.note, serviceUpdate: response, canAct: true });
     expect(await selection()).toMatchObject({ version: 5, canAct: false, serviceUpdate: response });
     expect((await selection())?.requestedChange).toBeUndefined();
+    const review = await links(partner);
+    const submitted = await links(owner);
+    expect(review[0].service).toMatchObject({ requestedChange: correction.note, serviceUpdate: response });
+    expect(submitted[0].service?.serviceUpdate).toEqual(response);
+    expect(submitted[0].service?.requestedChange).toBeUndefined();
+    expect(batchRevision(review)).not.toBe(batchRevision(submitted));
     const finalHandoff = "Use proof 7 for print. Client signoff is pending.";
     await command(partner.actor, workspaceId, { ...advance(batchId, 5, 1), note: finalHandoff });
     expect(await requests(owner)).toMatchObject([{ id: batchId, stage: "Publish", update: { note: finalHandoff } }]);
@@ -278,6 +293,11 @@ describe("World production operations", () => {
     expect(await requests(partner)).toEqual([]);
     const done = await selection();
     expect(done?.serviceUpdate).toBeUndefined();
+    const closed = (await links(partner))[0].service;
+    expect(closed).toMatchObject({ status: "shipped", stage: "Publish", canAct: false });
+    expect(closed?.serviceUpdate).toBeUndefined();
+    expect(closed?.requestedChange).toBeUndefined();
+    expect(closed).not.toHaveProperty("serviceResult");
     expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at, finalHandoff,
       correction: { requested: correction.note, handoff: response.note } });
     expect((await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup?.items)
