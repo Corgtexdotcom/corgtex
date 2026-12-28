@@ -472,6 +472,8 @@
     "finalHandoff": "Handoff to {stage}",
     "clientAccepted": "Client accepted",
     "clientChanges": "Client requested changes",
+    "requestVersion": "Request v{version}",
+    "askClientDesk": "Ask the team responsible for this request what changed.",
     "clientReported": "Recorded by the team",
     "clientRecord": "Record client reply",
     "clientAnother": "Record another reply",

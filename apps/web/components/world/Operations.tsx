@@ -5,6 +5,7 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { holdOptions, holdQuestion } from "./hold";
 import { OwnWork } from "@/components/OwnWork";
 import { BatchWorkLinks } from "./BatchWorkLinks";
+import { ClientReplyNotice } from "./ClientReplyNotice";
 import { ServiceResultNotes } from "./ServiceResultNotes";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
@@ -627,6 +628,11 @@ function BatchDetails(props: BatchProps) {
       </time>
       <ServiceResultNotes result={batch.serviceResult} stage={stage.name} />
       <BatchFocusLink {...props} />
+    </div>}
+    {service && batch.clientReplyAt && !batch.serviceResult && <div className={s.block} data-client-desk>
+      <ClientReplyNotice recordedAt={batch.clientReplyAt} version={batch.version} />
+      <p>{day("askClientDesk")}</p>
+      <Responsibility {...props} stage={stage} />
     </div>}
     {service && !closed && <>
       {batch.requestedChange && <div className={s.block}>
