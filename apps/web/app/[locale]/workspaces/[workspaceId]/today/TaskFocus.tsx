@@ -14,7 +14,7 @@ import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
 import { FocusComposer } from "./FocusComposer";
-import { reconcileDraft, replyNeedsReview, type FocusDraft } from "./focus-draft";
+import { retainDrafts, replyNeedsReview, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
@@ -60,8 +60,8 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   const t = focusCopy(locale);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [panel, setPanel] = useState<Panel>("card");
-  // Private drafts live only for this pass and the exact assigned revision.
-  const [drafts, setDrafts] = useState<Record<string, FocusDraft>>({});
+  // Private drafts live only for this pass, scoped to the assigned task.
+  const [drafts, setDrafts] = useState<FocusDrafts>({});
   const [notice, setNotice] = useState<Outcome | "saved">();
   const [error, setError] = useState<FocusError>();
   const [busy, setBusy] = useState(false);
@@ -117,20 +117,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
-      const allowed = new Set(queue.items.map(revision));
-      setDrafts(previous => {
-        const retained = Object.fromEntries(Object.entries(previous).filter(([key]) => allowed.has(key)));
-        if (item && detail) {
-          const key = revision(item);
-          const saved = retained[key];
-          if (saved) {
-            const draft = reconcileDraft(saved, detail, recheck?.submittedDiscussion);
-            if (draft) retained[key] = draft;
-            else delete retained[key];
-          }
-        }
-        return retained;
-      });
+      setDrafts(previous => retainDrafts(previous, queue.items, detail, recheck?.submittedDiscussion));
       if (background) {
         queueFocus.current = focusedRow();
         if (!queue.items.length) setPanel("card");
@@ -235,10 +222,10 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     setError(undefined);
     try {
       await write();
-      if (outcome in t.submit) {
+      if (outcome !== "step" && outcome in t.submit) {
         setDrafts(previous => {
           const next = { ...previous };
-          delete next[revision(current.item)];
+          delete next[current.item.id];
           return next;
         });
       }
@@ -292,7 +279,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   const ready = snapshot?.order.active.length ?? 0;
   const count = snapshot?.queue.items.length ?? 0;
   const item = current?.item;
-  const draft = item && drafts[revision(item)];
+  const draft = item && drafts[item.id]?.draft;
   const hold = item && snapshot && sectionOf(item, Date.parse(snapshot.queue.now));
   return <div ref={viewport} className={styles.root} data-task-focus>
     <header>
@@ -367,7 +354,9 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
             draft={draft ?? { scope: current.detail.draftScope }} save={save} invalidate={invalidate}
             change={draft => {
               setNotice(undefined);
-              setDrafts(previous => ({ ...previous, [revision(item)]: draft }));
+              setDrafts(previous => ({
+                ...previous, [item.id]: { version: item.version, updatedAt: item.updatedAt, draft },
+              }));
             }}/>}
         <footer>
           {hold === "RETURNED" && snapshot.queue.canOrganize ?

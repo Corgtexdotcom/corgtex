@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reconcileDraft, replyNeedsReview, type FocusDraft } from "./focus-draft";
+import { reconcileDraft, replyNeedsReview, retainDrafts, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import type { FocusDetail } from "./focus-task";
 
 const detail: FocusDetail = {
@@ -79,4 +79,38 @@ it.each(["question", "note"] as const)("requires review of an edited prepared %s
   const readOnly = { ...detail, canEdit: false };
   expect(!!reconcileDraft(prepared, readOnly)?.preview).toBe(intent === "question");
   expect(!!reconcileDraft(reviewed, readOnly)?.preview).toBe(intent === "question");
+});
+
+const pickup: FocusDrafts = {
+  task: { version: 1, updatedAt: "before", draft: {
+    ...saved, intent: "step", messages: { complete: "42 collected", question: "Use the old gate?" },
+    title: "Old gate", resultRevision: "old",
+  } },
+};
+
+it("keeps only the unsent result for review when a step changes on another card", () => {
+  const other = { ...detail, id: "other" };
+  const parked = retainDrafts(pickup, [other, detail], other);
+  expect(parked.other).toBeUndefined();
+  const next = retainDrafts(parked, [detail], detail);
+  expect(next.task.draft).toEqual({
+    scope: "member", intent: "complete", messages: { complete: "42 collected" },
+    taskChanged: true, resultRevision: "old",
+  });
+  expect(retainDrafts(next, [detail], detail)).toEqual(next);
+  expect(retainDrafts(next, [detail], { ...detail, draftScope: "new seat" })).toEqual({});
+});
+
+it("drops a result after removal, reassignment, permission loss or an unconfirmed reply", () => {
+  expect(retainDrafts(pickup, [])).toEqual({});
+  expect(retainDrafts(pickup, [{ ...detail, version: 3 }])).toEqual({});
+  expect(retainDrafts(pickup, [detail], { ...detail, canEdit: false })).toEqual({});
+  expect(retainDrafts(pickup, [detail], detail, "old")).toEqual({});
+});
+
+it("keeps alternatives on the exact timestamp but never revives them after a step", () => {
+  const unchanged = { ...detail, updatedAt: "before", discussionRevision: "old" };
+  expect(retainDrafts(pickup, [unchanged], unchanged)).toEqual(pickup);
+  const withoutResult = { task: { ...pickup.task, draft: saved } };
+  expect(retainDrafts(withoutResult, [detail], detail)).toEqual({});
 });

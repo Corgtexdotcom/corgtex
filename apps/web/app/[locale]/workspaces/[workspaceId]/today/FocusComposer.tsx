@@ -68,7 +68,8 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
 
   const intent = preview ? preview.intent ?? "question" :
     draft.intent && options.includes(draft.intent) ? draft.intent : preparation.intent;
-  const reviewResult = intent === "complete" && !!draft.resultRevision && draft.resultRevision !== detail.discussionRevision;
+  const reviewResult = intent === "complete" &&
+    (draft.taskChanged || (!!draft.resultRevision && draft.resultRevision !== detail.discussionRevision));
   const reviewReply = !preview && replyNeedsReview(draft, intent, detail.discussionRevision);
   const replying = replies.some(key => key === intent);
   const actions = options.filter(option => option !== intent && !replies.some(key => key === option));
@@ -183,14 +184,14 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       <p id="focus-effect" aria-live="polite" className={styles.meta}>
         {reviewReply ? t.changedThread : intent === "note" ? t.appendNote : intent === "step" ? t.stepNote : intent === "wait" ? t.waitNote :
           intent === "call" ? t.unbooked : intent === "edit" ? t.editNote : intent === "start" ? t.startNote
-          : reviewResult ? t.resultChanged : intent === "complete" ? t.completeNote : t.shared}
+          : reviewResult ? (draft.taskChanged ? t.taskChanged : t.resultChanged) : intent === "complete" ? t.completeNote : t.shared}
       </p>
       {!preview && !replying && detail.canDiscuss && <button type="button" data-open-reply className={styles.link}
         onClick={() => choose("comment")}><Reply size={16} aria-hidden/>{t.reply}</button>}
     </div>
     <div className={styles.actions}>
       {reviewResult ? <button key="result-review" type="button" data-review-result onClick={() => {
-        edit({ resultRevision: detail.discussionRevision });
+        edit({ resultRevision: detail.discussionRevision, taskChanged: false });
         requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
       }}>{t.reviewResult}</button> : review || reviewReply ? <button key="draft-review" type="button" data-review-draft onClick={() => {
         if (review) edit({ preview: { ...preview, reviewed: true } });
