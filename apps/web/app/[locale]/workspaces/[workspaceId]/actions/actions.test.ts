@@ -406,6 +406,20 @@ describe("action item server actions", () => {
     expect(uploadWorkItemEvidenceDocument).not.toHaveBeenCalled();
   });
 
+  it.each(["STORAGE_LIMIT_EXCEEDED", "TRIAL_STORAGE_LIMIT_EXCEEDED"])("distinguishes %s from lost access", async code => {
+    const { actionCompletionAction } = await import("./actions");
+    getAction.mockResolvedValue({ title: "Pallet", status: "OPEN", updatedAt: new Date(), version: 3 });
+    const open = await actionCompletionAction("w", "a");
+    if (open.state !== "open") throw new Error("Missing Action");
+    const data = new FormData();
+    data.set("stamp", open.stamp);
+    data.set("completedVia", "Inspected");
+    data.set("evidenceFile", new File(["30"], "count.txt", { type: "text/plain" }));
+    uploadWorkItemEvidenceDocument.mockRejectedValueOnce(new MockAppError(403, code, "Full"));
+    expect(await actionCompletionAction("w", "a", data)).toEqual({ state: "storage" });
+    expect(updateAction).not.toHaveBeenCalled();
+  });
+
   it("checks the opened sources before ingesting evidence and never overwrites another result", async () => {
     const { actionCompletionAction } = await import("./actions");
     const task = { title: "Pallet", status: "OPEN", updatedAt: new Date(), version: 3, taskBatchRevision: "hold" };

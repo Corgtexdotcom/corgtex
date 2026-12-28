@@ -27,12 +27,14 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
   const href = `${base}/actions/${encodeURIComponent(actionId)}`;
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
   const warning = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState<Response>();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [issue, setIssue] = useState<"storage" | "unknown">();
+  const failed = issue === "unknown";
   const [text, setText] = useState("");
   const [review, setReview] = useState<ReturnType<typeof sourceChangeMessage> | "resultTaskChanged">();
   const task = current?.state === "open" ? current : undefined;
@@ -43,18 +45,23 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
     setCurrent(undefined);
     setText("");
     setReview(undefined);
-    setFailed(false);
+    setIssue(undefined);
     setBusy(false);
   }
 
   async function check(previous?: Task, data?: FormData) {
     const token = ++request.current;
     setBusy(true);
-    setFailed(false);
+    setIssue(undefined);
     try {
       const latest = await action(workspaceId, actionId, data);
       if (token !== request.current) return;
       if (latest.state === "saved") return close();
+      if (latest.state === "storage") {
+        setIssue("storage");
+        requestAnimationFrame(() => warning.current?.focus());
+        return;
+      }
       setCurrent(latest);
       if (latest.state !== "open") setText("");
       if (previous && latest.state === "open" && previous.stamp !== latest.stamp) {
@@ -63,7 +70,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
       if (previous || latest.state !== "open") requestAnimationFrame(() => warning.current?.focus());
     } catch {
       if (token !== request.current) return;
-      setFailed(true);
+      setIssue("unknown");
       requestAnimationFrame(() => warning.current?.focus());
     } finally {
       if (token === request.current) setBusy(false);
@@ -93,6 +100,13 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
           {busy && !task && work("loadingTask")}
           {failed ? <>{t("resultUnconfirmed")}
             <button type="button" className="secondary" onClick={() => void check(task)}>{world("retry")}</button>
+          </> : issue === "storage" ? <>
+            {t("resultStorageFull")}
+            <button type="button" className="secondary" onClick={() => {
+              if (file.current) file.current.value = "";
+              setIssue(undefined);
+              file.current?.focus();
+            }}>{t("removeResultFile")}</button>
           </> : current?.state === "closed" ? <>
             {t("resultAlreadySaved")}
             <a href={href + "#completion"} target="_blank" rel="noopener noreferrer">{world("outcome")}</a>
@@ -110,7 +124,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
             }}
             disabled={busy || failed || !!review} />
           <label>{t("evidence")}
-            <input name="evidenceFile" type="file" disabled={busy || failed || !!review}
+            <input ref={file} name="evidenceFile" type="file" onChange={() => setIssue(undefined)} disabled={busy || failed || !!review}
               accept=".txt,.md,.csv,.json,.pdf,.docx,.png,.jpg,.jpeg,.webp" />
           </label>
           <small>{work("visibleResult")}</small>

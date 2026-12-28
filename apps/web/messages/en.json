@@ -1851,6 +1851,8 @@
     "companyScope": "Company",
     "circle": "Circle",
     "circleScope": "Circle",
+    "resultStorageFull": "There isn’t enough workspace storage for this file. Your result hasn’t been saved. Remove the file to save the note alone, or free up space and try again.",
+    "removeResultFile": "Remove file",
     "resultUnconfirmed": "We couldn’t confirm the latest result. Check again before sending anything.",
     "resultAlreadySaved": "This action is complete. Check the saved result.",
     "completeActionTitle": "Complete action",

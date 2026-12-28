@@ -1851,6 +1851,8 @@
     "companyScope": "Empresa",
     "circle": "Círculo",
     "circleScope": "Círculo",
+    "resultStorageFull": "No hay suficiente espacio para este archivo. El resultado no se ha guardado. Quita el archivo para guardar solo la nota o libera espacio y vuelve a intentarlo.",
+    "removeResultFile": "Quitar archivo",
     "resultUnconfirmed": "No pudimos confirmar el último resultado. Vuelve a comprobarlo antes de enviar nada.",
     "resultAlreadySaved": "Esta acción está completada. Comprueba el resultado guardado.",
     "completeActionTitle": "Completar acción",

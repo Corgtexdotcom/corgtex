@@ -178,6 +178,9 @@ export async function actionCompletionAction(workspaceId: string, actionId: stri
     refresh(workspaceId);
     return { state: "saved" } as const;
   } catch (error) {
+    if (error instanceof AppError && ["STORAGE_LIMIT_EXCEEDED", "TRIAL_STORAGE_LIMIT_EXCEEDED"].includes(error.code)) {
+      return { state: "storage" } as const;
+    }
     if (error instanceof AppError && [403, 404].includes(error.status)) return { state: "unavailable" } as const;
     throw error;
   }
