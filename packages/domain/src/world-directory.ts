@@ -17,6 +17,7 @@ import {
   captureArtifactReadHeadObservation, captureReadableDirectoryInputs, captureReadableWorkItemInputs,
   collectWorkItemReadSnapshot, withArtifactCountReleaseSnapshot, type LineageRoot,
 } from "./source-lineage";
+import { requireTaskBatchRevision } from "./world-operations";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 
 function eligible(workspaceId: string): Prisma.MemberWhereInput {
@@ -259,7 +260,7 @@ export async function readWorldDirectory(actor: AppActor, workspaceId: string, s
 
 export async function completeWorldAction(actor: AppActor, workspaceId: string, command: {
   actionId: string; expectedVersion: number; expectedUpdatedAt: string; completedVia?: string;
-  expectedDiscussionRevision?: string;
+  expectedDiscussionRevision?: string; expectedBatchRevision?: string;
 }) {
   requireSession(actor, workspaceId);
   const { actionId, expectedVersion, expectedUpdatedAt } = command;
@@ -272,6 +273,7 @@ export async function completeWorldAction(actor: AppActor, workspaceId: string, 
     const member = { id: viewer.memberId, practiceEpoch: viewer.practiceEpoch };
     await requireLockedAssignedAction(tx, actor, workspaceId, member, actionId, expectedVersion, expectedUpdatedAt);
     await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, command.expectedDiscussionRevision);
+    await requireTaskBatchRevision(tx, actor, workspaceId, actionId, command.expectedBatchRevision);
     // completeAction is an MCP-only command. Direct member writes follow the
     // same writer (and lineage, event and audit trail) as the Actions and Focus views.
     await updateAction(actor, { workspaceId, actionId, expectedVersion, status: "COMPLETED",

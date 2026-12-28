@@ -3,6 +3,25 @@ import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import styles from "./TaskSources.module.css";
 
+type Stock = NonNullable<NonNullable<WorldTask["batches"]>[number]["stock"]>;
+
+function StockProgress({ stock }: { stock: Stock }) {
+  const world = useTranslations("world");
+  const day = useTranslations("memberDay");
+  const format = useFormatter();
+  if (stock.status === "incoming") return null; // The inbound line already shows the outstanding quantity.
+  const decision = stock.decision;
+  const status = stock.status === "held" ? world("paused") :
+    stock.status === "rejected" ? world("rejected") :
+    stock.status === "shipped" ? world(stock.delivered ? "delivered" : stock.tracked ? "transit" : "untracked") :
+    decision ? day(decision.kind === "release" ? "stockReleased" : "stockRework") : world("inProgress");
+  return <span className={styles.stock} data-held={stock.status === "held" || undefined}>
+    <strong>{status}{stock.units > 0 && <> · {format.number(stock.units)} <bdi>{stock.unit}</bdi></>}</strong>
+    <bdi>{stock.stage}</bdi>
+    {(stock.question || decision) && <span dir="auto">{stock.question ?? decision?.note}</span>}
+  </span>;
+}
+
 export function TaskSources({ base, batches, practices, reviews, newTab }: {
   base: string; batches: WorldTask["batches"]; practices: WorldTask["practices"];
   reviews?: WorldTask["reviews"]; newTab?: boolean;
@@ -42,6 +61,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
               ? world("duePart", { count: `${format.number(batch.inbound.due)} ${batch.inbound.unit}` })
               : world("receivedStatus")}
           </span>}
+          {batch.stock && <StockProgress stock={batch.stock} />}
           {t(newTab ? "openInWorldTab" : "openInWorld")}</span>
         <ArrowUpRight size={16} aria-hidden />
       </a>

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
@@ -6,7 +6,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { batchPrefix, recentFollowUps } from "./task-origins";
+import { batchPrefix, recentFollowUps, taskOrigins } from "./task-origins";
 import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
@@ -73,27 +73,75 @@ function parseRecord<T>(result: { success: true; data: T } | { success: false })
   return result.data;
 }
 
+// Only the event opening the current version can explain a release or rework.
+// Never reuse a previous clearance after the stock moves or goes on hold again.
+function stockDecision(batchId: string, version: number, command: unknown) {
+  const move = worldOperationCommand.safeParse(command).data;
+  if (move?.kind === "resolve" && move.batchId === batchId && move.version + 1 === version && move.decision !== "reject") {
+    return { kind: move.decision, note: move.note };
+  }
+}
+
+type TaskStock = Pick<WorldBatch, "version" | "units" | "status" | "question"> & {
+  stage: string; unit: string; tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
+};
+
 async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, ids: string[]) {
   const viewer = await requireWorldAccess(tx, actor, workspaceId);
   if (viewer.access.actions === "none") return [];
   const rows = await tx.worldBatch.findMany({
     where: { workspaceId, id: { in: ids } },
-    select: { id: true, label: true, state: true, flow: { select: { definition: true } } },
+    select: { id: true, version: true, label: true, state: true, flow: { select: { definition: true } } },
+    orderBy: { id: "asc" },
   });
   const batches = rows.flatMap(row => {
     const flow = flowDefinition.safeParse(row.flow.definition);
     const state = batchState.safeParse(row.state);
     if (!flow.success || !state.success) return [];
-    const { supplier, delivery, status, units } = state.data;
+    const { supplier, delivery, status, units, question, stage } = state.data;
+    const current = flow.data.stages[stage];
+    if (!current) return [];
+    const stock: TaskStock | undefined = flow.data.finish === "complete" ? undefined : {
+      version: row.version, stage: current.name, units, unit: flow.data.unit, status, question,
+      tracked: delivery?.direction === "outbound", delivered: delivery?.direction === "outbound" && !!delivery.arrivedAt,
+    };
     // Partial stock and the final receipt keep their inbound trip. Only the
     // open order's units are still due from the supplier.
     const inbound = delivery?.direction === "inbound" ? {
       carrier: delivery.carrier, due: status === "incoming" ? units : 0, unit: flow.data.unit,
     } : undefined;
-    return [{ id: row.id, label: row.label, supplier, ...(inbound && { inbound }), stages: flow.data.stages }];
+    return [{ id: row.id, label: row.label, supplier, ...(inbound && { inbound }), ...(stock && { stock }), stages: flow.data.stages }];
   });
   const access = await permissions(tx, actor, workspaceId, viewer, batches.flatMap(b => b.stages));
   return batches.flatMap(({ stages, ...link }) => stages.every(access.readable) ? [link] : []);
+}
+
+// The admitted links are ordered by ID. An unrelated lot or a hidden stage
+// must not invalidate a result or disclose that something changed.
+export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks>>) {
+  const versions = links.flatMap(link => link.stock ? [[link.id, link.stock.version]] : []);
+  return versions.length ? createHash("sha256").update(JSON.stringify(versions)).digest("hex") : undefined;
+}
+
+// The caller has locked the assigned Action. Hold the matching stock rows
+// through completion so a concurrent inspection cannot slip past the check.
+export async function requireTaskBatchRevision(
+  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string,
+) {
+  let current: string | undefined;
+  if (worldEnabledForWorkspace(workspaceId)) {
+    const { batches } = await taskOrigins(workspaceId, actionId, actor, tx);
+    if (batches.length) {
+      await tx.$queryRaw`SELECT id FROM "WorldBatch"
+        WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;
+      try {
+        current = batchRevision(await visibleBatchLinks(tx, actor, workspaceId, batches));
+      } catch (error) {
+        if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
+      }
+    }
+  }
+  invariant(expected === current, 409, "SOURCE_CHANGED", "Check the current batch before completing the task.");
 }
 
 export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
@@ -106,8 +154,20 @@ export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: s
 export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[]) {
   if (!ids.length || !worldEnabledForWorkspace(workspaceId)) return [];
   try {
-    return await prisma.$transaction(tx => visibleBatchLinks(tx, actor, workspaceId, ids),
-      { isolationLevel: "RepeatableRead" });
+    return await prisma.$transaction(async tx => {
+      const links = await visibleBatchLinks(tx, actor, workspaceId, ids);
+      const active = links.flatMap(link => link.stock?.status === "active" ? [link.id] : []);
+      if (!active.length) return links;
+      const turns = await tx.$queryRaw<Pick<Turn, "batchId" | "command">[]>`
+        SELECT e."batchId", e.command FROM "WorldBatch" b JOIN "WorldFlowEvent" e
+          ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id AND e.version = b.version
+        WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${active}::text[]) AND e.command->>'kind' = 'resolve'`;
+      const latest = new Map(turns.map(t => [t.batchId, t.command]));
+      for (const { id, stock } of links) {
+        if (stock && latest.has(id)) stock.decision = stockDecision(id, stock.version, latest.get(id));
+      }
+      return links;
+    }, { isolationLevel: "RepeatableRead" });
   } catch (error) {
     if (error instanceof AppError && [403, 404].includes(error.status)) return [];
     throw error;
@@ -529,14 +589,9 @@ export async function readWorldOperations(
       }
       const version = records.get(t.batchId)!.version;
       if (t.version <= version - historyLimit) continue;
-      // Show only the decision that opened this version. A previous release
-      // must never look like clearance for a later hold or a different stage.
       if (command?.kind === "resolve" && t.version === version) {
-        const event = worldOperationCommand.safeParse(command);
-        const move = event.data;
-        if (move?.kind === "resolve" && move.batchId === t.batchId && move.version + 1 === version && move.decision !== "reject") {
-          decisions.set(t.batchId, { kind: move.decision, note: move.note });
-        }
+        const decision = stockDecision(t.batchId, version, command);
+        if (decision) decisions.set(t.batchId, decision);
       }
       const events = history.get(t.batchId) ?? [];
       const receipt = command?.kind === "arrive" && partialReceipt.safeParse(command);

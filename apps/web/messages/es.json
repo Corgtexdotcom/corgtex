@@ -410,6 +410,7 @@
     "failedTask": "Detalles no disponibles. Actualiza para volver a intentarlo.",
     "loadingTask": "Cargando detalles…",
     "steps": "{done} de {total} pasos completados",
+    "resultBatchChanged": "El lote cambió. Comprueba su estado actual y revisa tu resultado.",
     "resultTaskChanged": "La tarea cambió. Revisa los pasos y tu resultado antes de terminar.",
     "checkSteps": "Revisa los pasos actuales antes de continuar.",
     "stepDone": "Paso completado",

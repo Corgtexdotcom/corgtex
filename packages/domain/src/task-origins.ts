@@ -13,8 +13,8 @@ export const practicePrefix = "practice:";
 // may resolve it, and the checkpoint still needs its own current access check.
 export const reviewPrefix = (userId: string) => "agent-review:" + userId + ":";
 
-export async function taskOrigins(workspaceId: string, actionId: string, actor: AppActor) {
-  const rows = await prisma.actionCreationSource.findMany({
+export async function taskOrigins(workspaceId: string, actionId: string, actor: AppActor, db: Tx = prisma) {
+  const rows = await db.actionCreationSource.findMany({
     where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { not: null } },
     select: { sourceGroupId: true },
   });

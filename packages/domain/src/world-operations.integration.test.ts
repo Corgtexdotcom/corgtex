@@ -205,18 +205,25 @@ describe("World production operations", () => {
     const resolve = (version: number, decision: string, note: string) => command(owner.actor, workspaceId, {
       kind: "resolve", requestId: randomUUID(), batchId, version, decision, note,
     });
+    const stock = async () => (await taskBatchLinks(partner.actor, workspaceId, [batchId]))[0].stock;
     await hold(1);
+    expect(await stock()).toMatchObject({ status: "held", question: "Check seal", units: 100, stage: "Receiving" });
     await resolve(2, "release", "Seal verified");
+    expect(await stock()).toMatchObject({ status: "active", question: null, version: 3,
+      decision: { kind: "release", note: "Seal verified" } });
     expect(await selected(owner)).toMatchObject({ assignedStock: true, stage: 0,
       stockDecision: { kind: "release", note: "Seal verified" } });
     expect((await selected(partner))?.assignedStock).toBeUndefined();
     await command(owner.actor, workspaceId, advance(batchId, 3));
     expect((await selected(owner))?.stockDecision).toBeUndefined();
+    expect((await stock())?.decision).toBeUndefined();
     await hold(4);
     await resolve(5, "rework", "Replace damaged seal");
+    expect((await stock())?.decision).toEqual({ kind: "rework", note: "Replace damaged seal" });
     expect(await selected(owner)).toMatchObject({ assignedStock: true, stage: 0,
       stockDecision: { kind: "rework", note: "Replace damaged seal" } });
     await hold(6);
+    expect((await stock())?.decision).toBeUndefined();
     expect((await selected(owner))?.stockDecision).toBeUndefined();
     expect((await selected(owner))?.assignedStock).toBeUndefined();
   });
