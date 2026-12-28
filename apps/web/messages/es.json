@@ -342,6 +342,7 @@
     "loadingNote": "Comprobando el traspaso…",
     "noteUnavailable": "Esta nota ya no está disponible para esta tarea.",
     "noteFailed": "No se pudo cargar la nota privada.",
+    "editedAfterHandoff": "La tarea cambió después del traspaso. Revisa las instrucciones actuales antes de usar esta nota.",
     "noteAudience": "Esta nota es privada entre tú y quien te la envió.",
     "reviewPrivacy": "El enlace a tu revisión con el agente no se comparte. Añade las instrucciones necesarias a la nota de traspaso.",
     "privateMessage": "Mensaje privado",

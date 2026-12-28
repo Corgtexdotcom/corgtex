@@ -1,6 +1,7 @@
 import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
+import { TaskProposal } from "../TaskProposal";
 import { TaskSources } from "../TaskSources";
 import type { Data } from "./model";
 import { watchVisiblePage } from "./revalidate";
@@ -73,6 +74,7 @@ export function TaskPreview({ task, context, composing }: { task: Task; context:
   </div>;
   return <>
     {summary}
+    {context.base && current?.proposal && <TaskProposal base={context.base} proposal={current.proposal} newTab />}
     {context.base && current && <TaskSources base={context.base} practices={current.practices}
       batches={current.batches} reviews={current.reviews} newTab />}
     {composing && context.base && !!current?.reviews?.length && <small>{t("reviewPrivacy")}</small>}

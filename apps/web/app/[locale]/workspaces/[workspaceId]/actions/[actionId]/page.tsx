@@ -1,10 +1,11 @@
 import { adviceRequestUrl } from "@/lib/workspace-entity-url";
 import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
+import { TaskProposal } from "@/components/TaskProposal";
 import { TaskHandoff } from "@/components/TaskHandoff";
 import { TaskSources } from "@/components/TaskSources";
 import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
-import { AppError, canOpenWorld, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership } from "@corgtex/domain";
+import { AppError, canOpenWorld, getAction, getActionCommitmentThreadId, ArchiveMetadataReadRelease, getWorkspaceArchiveRecord, listActionChecklistItems, listAdviceRequestWindow, listDeliberationEntries, listExternalResourceAttachments, listHumanMembers, listWorkItemEvidence, listWorkItemVersions, requireWorkspaceMembership, resolveWorkspaceModuleAccess } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { requirePageActor } from "@/lib/auth";
 import { actionMembers } from "@/lib/action-members";
@@ -62,7 +63,7 @@ export default async function ActionDetailPage({
   const isDemo = (await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } }))?.slug === "jnj-demo";
   let action: Awaited<ReturnType<typeof getAction>>;
   try {
-    action = await getAction(actor, { workspaceId, actionId, includeArchived: true, includeTaskAgreement: true, includeTaskSources: true });
+    action = await getAction(actor, { workspaceId, actionId, includeArchived: true, includeTaskProposal: true, includeTaskAgreement: true, includeTaskSources: true });
   } catch (error) {
     if (error instanceof AppError && error.code === "NOT_FOUND") {
       const archiveRecord = await getWorkspaceArchiveRecord(actor, {
@@ -103,6 +104,9 @@ export default async function ActionDetailPage({
       : Promise.resolve(null),
     isArchived ? Promise.resolve([]) : listHumanMembers(workspaceId),
   ]);
+  const proposalAccess = action.proposal && membership && await resolveWorkspaceModuleAccess({
+    workspaceId, memberId: membership.id, role: membership.role,
+  });
   const agreement = action.taskAgreement;
   const base = `/${await getLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   const threadId = agreement && await getActionCommitmentThreadId(actor, workspaceId, action.id);
@@ -296,9 +300,10 @@ export default async function ActionDetailPage({
               <>v{action.version}</>
             )}
           </span>
-          {action.proposal && (
+          {action.proposal && (proposalAccess?.proposals ?? "none") !== "none" && (
             <span>
-              <Link href={`/workspaces/${workspaceId}/proposals/${action.proposal.id}`}>{t("metaLinkedToProposal", { title: action.proposal.title })}</Link>
+              {action.taskProposal ? <TaskProposal base={base} proposal={action.taskProposal} /> :
+                <Link href={`/workspaces/${workspaceId}/proposals/${action.proposal.id}`}>{t("metaLinkedToProposal", { title: action.proposal.title })}</Link>}
             </span>
           )}
         </div>

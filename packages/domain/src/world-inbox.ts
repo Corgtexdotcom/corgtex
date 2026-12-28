@@ -37,6 +37,7 @@ export type WorldInboxItem = {
   kind: WorldInboxCommand["kind"];
   body: string;
   acceptedNote?: { body: string; createdAt: string };
+  taskEdited?: true;
   offerId: string | null;
   actionId: string | null;
   actionTitle: string | null;
@@ -225,15 +226,50 @@ const currentParticipants = Prisma.sql`
   JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
   JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
 
+type Handoff = { offerId: string; offeredAt: Date; offeredVersion: number; actionId: string; version: number };
+
+// The assignment itself advances the task once. Checklist edits only touch
+// updatedAt, as do progress changes. Check the instruction events for the
+// remaining admitted notes in one query, without returning any checklist text.
+async function editedHandoffs(db: Tx, workspaceId: string, notes: Handoff[]) {
+  const changed = new Set<string>();
+  const check: Handoff[] = [];
+  for (const note of notes) {
+    if (note.version > note.offeredVersion + 1) changed.add(note.offerId);
+    else check.push(note);
+  }
+  if (!check.length) return changed;
+  // Acceptance requires the offer's exact version AND timestamp. Any intervening
+  // checklist mutation would have made the offer ineligible for acceptance.
+  const edits = await db.auditLog.groupBy({
+    by: ["entityId"], _max: { createdAt: true },
+    where: {
+      workspaceId, entityType: "Action", entityId: { in: [...new Set(check.map(n => n.actionId))] },
+      createdAt: { gt: new Date(Math.min(...check.map(n => n.offeredAt.getTime()))) },
+      OR: [
+        { action: { in: ["action.checklist_item.created", "action.checklist_item.deleted"] } },
+        { action: "action.checklist_item.updated", meta: { path: ["fields"], array_contains: ["title"] } },
+      ],
+    },
+  });
+  const latest = new Map(edits.map(e => [e.entityId, e._max.createdAt]));
+  for (const note of check) {
+    const at = latest.get(note.actionId);
+    if (at && at > note.offeredAt) changed.add(note.offerId);
+  }
+  return changed;
+}
+
 // ACCEPT records the pre-transfer version, just like the assignment change.
 // Editing the instructions can advance the task, but assigning it away and
 // back must never revive an earlier handoff (even if the new note is empty).
 async function assignedOffer(db: Tx, workspaceId: string, actionId: string, memberId: string, includeBody: boolean) {
   const [offer] = await db.$queryRaw<{
-    authorId: string; authorEpoch: number; viewerEpoch: number; version: number; createdAt: Date; body: string | null;
+    authorId: string; authorEpoch: number; viewerEpoch: number; body: string | null;
+    offerId: string; offeredVersion: number; version: number; createdAt: Date; updatedAt: Date;
   }[]>`
     SELECT o."senderId" AS "authorId", o."senderEpoch" AS "authorEpoch", o."recipientEpoch" AS "viewerEpoch",
-      a.version, o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
+      a.version, a."updatedAt", o.id AS "offerId", o."actionVersion" AS "offeredVersion", o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
     ${currentParticipants}
     JOIN "WorldInboxEvent" o ON ${matchingOffer}
     JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId" AND a."assigneeMemberId" = e."senderId"
@@ -277,7 +313,10 @@ export async function readAssignmentNote(actor: AppActor, workspaceId: string, a
   const directory = await readWorldDirectory(actor, workspaceId, { participants: ids, actionId });
   const task = directory.actions.find(a => a.id === actionId && a.assigneeId === viewer.id);
   const author = directory.people.find(p => p.id === offer.authorId);
-  if (!task || task.version !== offer.version || !author || directory.viewer.id !== viewer.id) return null;
+  if (!task || task.version !== offer.version || task.updatedAt !== offer.updatedAt.toISOString()
+    || !author || directory.viewer.id !== viewer.id) return null;
+  const edited = await editedHandoffs(prisma, workspaceId, [{ actionId, offerId: offer.offerId, offeredAt: offer.createdAt,
+    version: task.version, offeredVersion: offer.offeredVersion }]);
   const seats = await participants(prisma, workspaceId, ids);
   if (!seats.some(p => p.id === viewer.id && p.practiceEpoch === offer.viewerEpoch)
     || !seats.some(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch)) return null;
@@ -287,6 +326,7 @@ export async function readAssignmentNote(actor: AppActor, workspaceId: string, a
     actionId, version: task.version, updatedAt: task.updatedAt,
     author: author.name.endsWith(tag) ? author.name : `${author.name} ${tag}`,
     body: offer.body, createdAt: offer.createdAt.toISOString(),
+    taskEdited: edited.has(offer.offerId),
   };
 }
 
@@ -343,7 +383,20 @@ async function timeline(db: Tx, workspaceId: string, viewerId: string, options: 
     ? Prisma.sql`SELECT * FROM (${selection}) pins ORDER BY "createdAt" DESC, id DESC` : selection);
 }
 
-function project(row: Row, action: Action | undefined): WorldInboxItem {
+function handoffNotes(rows: Row[], actions: Map<string, Action>): Handoff[] {
+  return rows.flatMap(row => {
+    const action = row.actionId && actions.get(row.actionId);
+    if (!action || row.actionVersion === null) return [];
+    const task = { actionId: action.id, version: action.version, offeredVersion: row.actionVersion };
+    if (row.kind === "OFFER" && row.closing === "ACCEPT" && row.body) {
+      return [{ ...task, offerId: row.id, offeredAt: row.createdAt }];
+    }
+    return row.kind === "ACCEPT" && row.offerId && row.offerBody && row.offeredAt
+      ? [{ ...task, offerId: row.offerId, offeredAt: row.offeredAt }] : [];
+  });
+}
+
+function project(row: Row, action: Action | undefined, edited: Set<string>): WorldInboxItem {
   const { id, senderId, recipientId, kind, offerId, createdAt } = row;
   invariant(kind === "CHAT" || kind === "OFFER" || kind === "ACCEPT" || kind === "DECLINE" || kind === "WITHDRAW",
     409, "INVALID_STATE", "Conversation changed.");
@@ -351,6 +404,7 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
     : row.closing === "WITHDRAW" ? "withdrawn" : action && matchesOffer(action, row) ? "pending" : "stale";
   return {
     id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
+    ...(edited.has(offerId ?? id) && { taskEdited: true }),
     ...(kind === "ACCEPT" && action && row.offerBody && row.offeredAt && {
       acceptedNote: { body: row.offerBody, createdAt: row.offeredAt.toISOString() },
     }),
@@ -376,7 +430,8 @@ export async function readWorldInbox(actor: AppActor, workspaceId: string, filte
     const rows = Array.from(new Map([...history.slice(0, pageSize), ...pinned].map(row => [row.id, row])).values());
     if (!rows.length) return { member, items: [], nextBefore };
     const { visible, actions } = await admitInboxRows(release, workspaceId, rows);
-    const items = visible.reverse().map(row => project(row, row.actionId ? actions.get(row.actionId) : undefined));
+    const edited = await editedHandoffs(db, workspaceId, handoffNotes(visible, actions));
+    const items = visible.reverse().map(row => project(row, row.actionId ? actions.get(row.actionId) : undefined, edited));
     return { member, items, nextBefore };
   }, "Action");
   const latest = await requireViewer(prisma, actor, workspaceId);

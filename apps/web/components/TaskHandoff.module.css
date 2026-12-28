@@ -29,5 +29,6 @@
 .note { display: grid; gap: 8px; padding: 10px 12px 12px; line-height: 1.5; }
 .note small { color: var(--muted); font-size: 13px; }
 .note span { white-space: pre-wrap; }
+.changed { border-inline-start: 3px solid var(--accent); padding-inline-start: 9px; font-weight: 600; }
 .note button { justify-self: start; min-height: 44px; }
 @media print { .wrap { display: none; } }
