@@ -26,7 +26,7 @@
 .toggle svg { flex-shrink: 0; }
 .toggle svg:last-child { margin-inline-start: auto; }
 .toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
-.note { display: grid; gap: 8px; padding: 0 12px 12px; line-height: 1.5; }
+.note { display: grid; gap: 8px; padding: 10px 12px 12px; line-height: 1.5; }
 .note small { color: var(--muted); font-size: 13px; }
 .note span { white-space: pre-wrap; }
 .note button { justify-self: start; min-height: 44px; }
