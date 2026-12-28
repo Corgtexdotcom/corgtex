@@ -33,6 +33,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
   const [current, setCurrent] = useState<Response>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [text, setText] = useState("");
   const [review, setReview] = useState<ReturnType<typeof sourceChangeMessage> | "resultTaskChanged">();
   const task = current?.state === "open" ? current : undefined;
 
@@ -40,6 +41,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
     request.current++;
     setOpen(false);
     setCurrent(undefined);
+    setText("");
     setReview(undefined);
     setFailed(false);
     setBusy(false);
@@ -54,6 +56,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
       if (token !== request.current) return;
       if (latest.state === "saved") return close();
       setCurrent(latest);
+      if (latest.state !== "open") setText("");
       if (previous && latest.state === "open" && previous.stamp !== latest.stamp) {
         setReview(sourceChangeMessage(resultSources(previous), latest) ?? "resultTaskChanged");
       }
@@ -92,7 +95,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
             <button type="button" className="secondary" onClick={() => void check(task)}>{world("retry")}</button>
           </> : current?.state === "closed" ? <>
             {t("resultAlreadySaved")}
-            <a href={href + "#completion"}>{world("outcome")}</a>
+            <a href={href + "#completion"} target="_blank" rel="noopener noreferrer">{world("outcome")}</a>
           </> : current?.state === "unavailable" ? work("missing") : review && <strong>{work(review)}</strong>}
         </div>
         {task && <>
@@ -100,8 +103,11 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
           {task.proposal && <TaskProposal base={base} proposal={task.proposal} newTab />}
           <TaskSources base={base} batches={task.batches} practices={[]} newTab />
           <label htmlFor={id}>{t("completionNote")}</label>
-          <MarkdownEditor id={id} name="completedVia" placeholder={t("completionPlaceholder")} required rows={5}
-            textareaRef={field} onValueChange={() => field.current?.setCustomValidity("")}
+          <MarkdownEditor key={review ? "review" : "edit"} value={text} id={id} name="completedVia" placeholder={t("completionPlaceholder")} required rows={5}
+            textareaRef={field} onValueChange={value => {
+              field.current?.setCustomValidity("");
+              setText(value);
+            }}
             disabled={busy || failed || !!review} />
           <label>{t("evidence")}
             <input name="evidenceFile" type="file" disabled={busy || failed || !!review}

@@ -134,20 +134,20 @@ export async function updateActionAction(formData: FormData) {
 // Read only the selected Action when its dialog opens, including on the board.
 // This is collaborative work. Focus and World have separate assignment rules.
 export async function actionCompletionAction(workspaceId: string, actionId: string, formData?: FormData) {
-  const actor = await requirePageActor();
-  async function read() {
-    const action = await getAction(actor, { workspaceId, actionId, includeTaskProposal: true, includeTaskSources: true });
-    if (action.duplicateOfActionId) return { state: "unavailable" } as const;
-    if (action.status === "COMPLETED") return { state: "closed" } as const;
-    const member = action.taskProposal && await requireWorkspaceMembership({ actor, workspaceId });
-    const access = member && await resolveWorkspaceModuleAccess({ workspaceId, memberId: member.id, role: member.role });
-    const proposal = (access?.proposals ?? "none") === "none" ? null : action.taskProposal ?? null;
-    const { title, version, taskBatches: batches, taskBatchRevision: batchRevision } = action;
-    const updatedAt = action.updatedAt.toISOString();
-    const stamp = JSON.stringify([version, updatedAt, action.status, batchRevision, proposal?.revision]);
-    return { state: "open", title, version, updatedAt, batches, batchRevision, proposal, stamp } as const;
-  }
   try {
+    const actor = await requirePageActor();
+    async function read() {
+      const action = await getAction(actor, { workspaceId, actionId, includeTaskProposal: true, includeTaskSources: true });
+      if (action.duplicateOfActionId) return { state: "unavailable" } as const;
+      if (action.status === "COMPLETED") return { state: "closed" } as const;
+      const member = action.taskProposal && await requireWorkspaceMembership({ actor, workspaceId });
+      const access = member && await resolveWorkspaceModuleAccess({ workspaceId, memberId: member.id, role: member.role });
+      const proposal = (access?.proposals ?? "none") === "none" ? null : action.taskProposal ?? null;
+      const { title, version, taskBatches: batches, taskBatchRevision: batchRevision } = action;
+      const updatedAt = action.updatedAt.toISOString();
+      const stamp = JSON.stringify([version, updatedAt, action.status, batchRevision, proposal?.revision]);
+      return { state: "open", title, version, updatedAt, batches, batchRevision, proposal, stamp } as const;
+    }
     if (formData) await enforceDemoGuard(workspaceId);
     // Reject obsolete drafts before ingesting evidence. The domain checks the
     // same sources again under lock, including changes during an upload.

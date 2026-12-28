@@ -398,6 +398,14 @@ describe("action item server actions", () => {
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
+  it("withdraws the dialog when page membership expires before submission", async () => {
+    const { actionCompletionAction } = await import("./actions");
+    requirePageActor.mockRejectedValueOnce(new MockAppError(403, "NOT_A_MEMBER", "Workspace unavailable"));
+    expect(await actionCompletionAction("w", "a", new FormData())).toEqual({ state: "unavailable" });
+    expect(updateAction).not.toHaveBeenCalled();
+    expect(uploadWorkItemEvidenceDocument).not.toHaveBeenCalled();
+  });
+
   it("checks the opened sources before ingesting evidence and never overwrites another result", async () => {
     const { actionCompletionAction } = await import("./actions");
     const task = { title: "Pallet", status: "OPEN", updatedAt: new Date(), version: 3, taskBatchRevision: "hold" };

@@ -317,6 +317,7 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
     const field = dialog.locator("textarea");
     const file = dialog.locator("input[type=file]");
     await field.fill("Inspection still pending");
+    await dialog.getByRole("button", { name: "Review", exact: true }).click();
     await file.setInputFiles({ name: "inspection.txt", mimeType: "text/plain", buffer: Buffer.from("Inspection") });
     await dialog.getByRole("button", { name: "Complete", exact: true }).click();
     await dialog.getByText(/The batch changed/).waitFor();
