@@ -349,7 +349,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         {item.circleName && <p className={styles.circle}>{item.circleName}</p>}
         {current.detail.agreement && <TaskAgreement agreement={current.detail.agreement}
           historyHref={item.version > 1 ? taskHistoryHref(base, item.id) : undefined} />}
-        {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} />}
+        {current.detail.proposal && <TaskProposal base={base} proposal={current.detail.proposal} newTab={!!draft} />}
         <TaskSources base={base} batches={current.detail.batches} practices={current.detail.practices}
           reviews={current.detail.reviews} newTab={!!draft} />
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}

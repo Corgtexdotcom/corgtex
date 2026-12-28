@@ -72,6 +72,7 @@ function Disclosure({ workspaceId, actionId, version, updatedAt }: Task) {
         }}>{world("retry")}</button>
       </> : <>
         <small><bdi>{note.author}</bdi> · <time dateTime={note.createdAt}>{messageTime(note.createdAt, locale)}</time></small>
+        {note.taskEdited && <strong className={styles.changed}>{t("editedAfterHandoff")}</strong>}
         <span dir="auto">{note.body}</span>
         <small>{t("noteAudience")}</small>
       </>}

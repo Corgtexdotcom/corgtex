@@ -342,6 +342,7 @@
     "loadingNote": "Checking the handoff…",
     "noteUnavailable": "This note is no longer available for this task.",
     "noteFailed": "Couldn’t load the private note.",
+    "editedAfterHandoff": "The task changed after handoff. Check the current instructions before using this note.",
     "noteAudience": "Only you and the sender can see this note.",
     "reviewPrivacy": "Your agent review link stays private. Include any instructions your colleague needs in the handoff note.",
     "privateMessage": "Private message",

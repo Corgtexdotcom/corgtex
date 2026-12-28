@@ -166,11 +166,13 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
       <button className={s.link} disabled={busy || props.loadingInbox}
         onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
     {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
+    {item.body && item.taskEdited && <strong>{t("editedAfterHandoff")}</strong>}
     {item.body && <span className={s.copy}>{item.body}</span>}
     {item.acceptedNote && <div className={s.preview}>
       <small>{t("privateNote")} · {sent ? index.people.get(item.recipientId) : t("you")} ·{" "}
         <time dateTime={item.acceptedNote.createdAt}>{messageTime(item.acceptedNote.createdAt, locale)}</time>
       </small>
+      {item.taskEdited && <strong>{t("editedAfterHandoff")}</strong>}
       <span className={s.copy} dir="auto">{item.acceptedNote.body}</span>
     </div>}
     {item.status === "pending" && (sent ?

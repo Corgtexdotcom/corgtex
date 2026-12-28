@@ -37,6 +37,7 @@ export type WorldInboxItem = {
   kind: WorldInboxCommand["kind"];
   body: string;
   acceptedNote?: { body: string; createdAt: string };
+  taskEdited?: true;
   offerId: string | null;
   actionId: string | null;
   actionTitle: string | null;
@@ -225,15 +226,22 @@ const currentParticipants = Prisma.sql`
   JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
   JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
 
+// Acceptance itself increments the task version once for the new assignee.
+// Only later edits put the original instruction out of date. Status changes
+// alone do not advance the content version.
+function editedAfterHandoff(version: number, offeredVersion: number | null) {
+  return offeredVersion !== null && version > offeredVersion + 1;
+}
+
 // ACCEPT records the pre-transfer version, just like the assignment change.
 // Editing the instructions can advance the task, but assigning it away and
 // back must never revive an earlier handoff (even if the new note is empty).
 async function assignedOffer(db: Tx, workspaceId: string, actionId: string, memberId: string, includeBody: boolean) {
   const [offer] = await db.$queryRaw<{
-    authorId: string; authorEpoch: number; viewerEpoch: number; version: number; createdAt: Date; body: string | null;
+    authorId: string; authorEpoch: number; viewerEpoch: number; version: number; offeredVersion: number; createdAt: Date; body: string | null;
   }[]>`
     SELECT o."senderId" AS "authorId", o."senderEpoch" AS "authorEpoch", o."recipientEpoch" AS "viewerEpoch",
-      a.version, o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
+      a.version, o."actionVersion" AS "offeredVersion", o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
     ${currentParticipants}
     JOIN "WorldInboxEvent" o ON ${matchingOffer}
     JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId" AND a."assigneeMemberId" = e."senderId"
@@ -287,6 +295,7 @@ export async function readAssignmentNote(actor: AppActor, workspaceId: string, a
     actionId, version: task.version, updatedAt: task.updatedAt,
     author: author.name.endsWith(tag) ? author.name : `${author.name} ${tag}`,
     body: offer.body, createdAt: offer.createdAt.toISOString(),
+    taskEdited: editedAfterHandoff(task.version, offer.offeredVersion),
   };
 }
 
@@ -351,6 +360,8 @@ function project(row: Row, action: Action | undefined): WorldInboxItem {
     : row.closing === "WITHDRAW" ? "withdrawn" : action && matchesOffer(action, row) ? "pending" : "stale";
   return {
     id, senderId, recipientId, kind, offerId, createdAt: createdAt.toISOString(), status,
+    ...(action && (status === "accepted" || kind === "ACCEPT") && editedAfterHandoff(action.version, row.actionVersion)
+      && { taskEdited: true }),
     ...(kind === "ACCEPT" && action && row.offerBody && row.offeredAt && {
       acceptedNote: { body: row.offerBody, createdAt: row.offeredAt.toISOString() },
     }),

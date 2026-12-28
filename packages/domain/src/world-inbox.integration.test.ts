@@ -317,6 +317,11 @@ describe("direct conversations and consensual action handoffs", () => {
       ...task, expectedVersion: (await current()).version, assigneeMemberId,
     });
     await transfer(offer.body);
+    const history = async () => (await readWorldInbox(partner.actor, workspaceId, { peerId: owner.memberId })).items;
+    expect(await read()).toMatchObject({ taskEdited: false });
+    await updateAction(partner.actor, { ...task, status: "IN_PROGRESS" });
+    expect(await read()).toMatchObject({ taskEdited: false });
+    expect((await history()).some(row => row.taskEdited)).toBe(false);
     await updateAction(partner.actor, { ...task, expectedVersion: (await current()).version, bodyMd: "Updated quantity" });
     const summary = await readWorldTask(partner.actor, workspaceId, action.id);
     expect(summary.hasPrivateNote).toBe(true);
@@ -324,6 +329,10 @@ describe("direct conversations and consensual action handoffs", () => {
     expect((await getAction(partner.actor, task)).hasPrivateNote).toBeUndefined();
     const note = await read();
     expect(note).toMatchObject({ body: offer.body, actionId: action.id, version: summary.version, updatedAt: summary.updatedAt });
+    expect(note?.taskEdited).toBe(true);
+    const edited = await history();
+    expect(edited).toMatchObject([{ kind: "OFFER", taskEdited: true }, { kind: "ACCEPT", taskEdited: true }]);
+    expect(JSON.stringify(edited)).not.toContain("Updated quantity");
     expect(note?.author).toMatch(/ #[0-9a-f]{10}$/);
     for (const other of [owner, observer, admin]) {
       expect(await readAssignmentNote(other.actor, workspaceId, action.id)).toBeNull();
@@ -338,7 +347,7 @@ describe("direct conversations and consensual action handoffs", () => {
     expect(await read()).toBeNull();
     await assign(owner.memberId);
     await transfer("Only the newer offer");
-    expect((await read())?.body).toBe("Only the newer offer");
+    expect(await read()).toMatchObject({ body: "Only the newer offer", taskEdited: false });
     await updateAction(partner.actor, { ...task, status: "COMPLETED", completedVia: "The shipment was collected." });
     expect(await read()).toBeNull();
   });
