@@ -6,6 +6,7 @@ import { TaskProposal } from "@/components/TaskProposal";
 import { resultSources, sourceChangeMessage, TaskSources } from "@/components/TaskSources";
 import { Dialog } from "@/lib/components/Dialog";
 import { MarkdownEditor } from "@/lib/components/MarkdownEditor";
+import { useCloseMenuAfterDialog } from "@/lib/components/ui/ActionMenu";
 import type { actionCompletionAction } from "./actions";
 
 type Response = Awaited<ReturnType<typeof actionCompletionAction>>;
@@ -26,6 +27,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
   const base = `/${useLocale()}/workspaces/${encodeURIComponent(workspaceId)}`;
   const href = `${base}/actions/${encodeURIComponent(actionId)}`;
   const id = useId();
+  const closeMenu = useCloseMenuAfterDialog();
   const field = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const warning = useRef<HTMLDivElement>(null);
@@ -56,7 +58,11 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
     try {
       const latest = await action(workspaceId, actionId, data);
       if (token !== request.current) return;
-      if (latest.state === "saved") return close();
+      if (latest.state === "saved") {
+        close();
+        if (menuItem) closeMenu?.();
+        return;
+      }
       if (latest.state === "storage") {
         setIssue("storage");
         requestAnimationFrame(() => warning.current?.focus());

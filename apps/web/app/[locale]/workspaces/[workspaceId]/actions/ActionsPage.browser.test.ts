@@ -99,6 +99,7 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
         export const updateActionAction = capture("update");
         export async function actionCompletionAction(workspace, id, data) {
           if (data) await capture("result")(data);
+          if (data?.get("stamp") === "new") return { state: "saved" };
           return { state: "open", title: "Check the shipment", stamp: data ? "new" : "old", batchRevision: data ? "new" : "old" };
         }
         export const deleteActionAction = capture("delete");
@@ -327,6 +328,12 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
     await settled();
     expect(await focused("dialog[open] textarea")).toBe(true);
     expect(await file.inputValue()).toContain("inspection.txt");
+    await field.fill("Inspection now confirmed");
+    await dialog.getByRole("button", { name: "Complete", exact: true }).press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    await settled();
+    expect(await trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(await trigger().evaluate(node => document.activeElement === node)).toBe(true);
   });
   it("keeps menu form activation and cancelled archive confirmation working", async () => {
     await open(); await page.getByRole("menuitem", { name: "Archive", exact: true }).click();

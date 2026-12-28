@@ -22,6 +22,12 @@ interface ActionMenuProps {
   onOpen?: () => void;
 }
 
+const CloseMenuContext = React.createContext<(() => void) | null>(null);
+
+export function useCloseMenuAfterDialog() {
+  return React.useContext(CloseMenuContext);
+}
+
 const PANEL_MARGIN = 8;
 const VIEWPORT_PADDING = 12;
 
@@ -95,6 +101,13 @@ export function ActionMenu({
     }
   }, [open, pos]);
 
+  // The trigger is inert until the native modal has left the DOM.
+  const restoreAfterDialog = useRef(false);
+  const closeAfterDialog = useCallback(() => {
+    restoreAfterDialog.current = true;
+    setOpen(false);
+  }, []);
+
   const recompute = useCallback(() => {
     const trigger = triggerRef.current;
     const panel = panelRef.current;
@@ -139,6 +152,10 @@ export function ActionMenu({
 
   useLayoutEffect(() => {
     if (!open) {
+      if (restoreAfterDialog.current) {
+        restoreAfterDialog.current = false;
+        triggerRef.current?.focus();
+      }
       setPos(null);
       return;
     }
@@ -325,7 +342,9 @@ export function ActionMenu({
               items[next]?.focus();
             }}
           >
-            {typeof children === "function" ? children(close) : children}
+            <CloseMenuContext.Provider value={closeAfterDialog}>
+              {typeof children === "function" ? children(close) : children}
+            </CloseMenuContext.Provider>
           </div>,
           // Keep panels inside their modal/focus boundary. A body portal is
           // inert behind a native dialog and looks outside a parent menu on blur.
