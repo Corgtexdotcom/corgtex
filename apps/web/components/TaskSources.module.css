@@ -16,4 +16,5 @@ a.batch {
 }
 .batch span { flex: 1; min-width: 0; }
 .batch strong { display: block; color: var(--text); }
+.batch .inbound { display: block; color: var(--text); font-weight: 400; }
 .batch svg { flex-shrink: 0; }

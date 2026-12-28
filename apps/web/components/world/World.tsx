@@ -529,7 +529,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           ? work(code === "OFFER_CLOSED" ? "closed" : code === "OFFER_PENDING" ? "duplicate"
             : code === "HANDOFF_TASK_UNAVAILABLE" ? "handoffGone" : code === "VERSION_CONFLICT" ? "staleTask"
             : needsRefresh ? "access" : "failedSave")
-          : kind === "resolve" && locale === "es"
+          : (kind === "resolve" || (kind === "arrive" && needsRefresh)) && locale === "es"
           ? t(response.status === 403 ? "ownerOnly" : response.status === 404 ? "missingBatch"
             : response.status === 409 ? "changedBatch" : "verifyDecision")
           : result.error?.message;

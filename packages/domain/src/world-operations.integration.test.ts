@@ -4,7 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { commandWorldOperations as command, readWorldOperations as read } from "./world-operations";
+import { commandWorldOperations as command, readWorldOperations as read, taskBatchLinks } from "./world-operations";
 import { readRoleWork } from "./world-role-work";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -490,6 +490,7 @@ describe("World production operations", () => {
     const delivery = { destination: "Market", eta: new Date(Date.now() + 10_800_000).toISOString() };
     await command(partner.actor, workspaceId, { ...advance(batchId, 4, 98), delivery });
     const dispatch = await read(partner.actor, workspaceId, visible);
+    expect((await taskBatchLinks(owner.actor, workspaceId, [batchId]))[0].inbound).toBeUndefined();
     expect(dispatch.deliveries).toMatchObject([{
       id: batchId, status: "shipped", canAct: true, dispatchEta: delivery.eta, delivery: { ...delivery, direction: "outbound" },
     }]);
@@ -672,6 +673,30 @@ describe("World production operations", () => {
     expect([...earlier.items, ...later.items].map(r => r.label)).toEqual(
       Array.from({ length: 9 }, (_, i) => `Run 24 · ${i * 10 + 1}–${i * 10 + 10}`));
     await expect(view(0)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("distinguishes same-supplier task links and counts only the open balance as due", async () => {
+    const { workspaceId, admin, owner, partner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const order = (carrier: string) => command(owner.actor, workspaceId, {
+      ...receive(flowId), kind: "expect", eta: new Date(Date.now() + 3600000).toISOString(), carrier,
+    });
+    const { batchId } = await order("Local Freight");
+    const { batchId: other } = await order("City Freight");
+    if (!batchId || !other) throw new Error("Missing order");
+    await command(owner.actor, workspaceId, { kind: "arrive", requestId: randomUUID(), batchId, version: 1, units: 35 });
+    const { changes } = await readWorldUpdate(owner.actor, workspaceId, {
+      part: "operations", batchId, receiptPage: 1,
+    });
+    const stock = changes.selectedBatch!.receipts!.items[0].id;
+    const links = async () => new Map((await taskBatchLinks(partner.actor, workspaceId, [batchId, other, stock]))
+      .map(link => [link.id, link.inbound]));
+    const partial = await links();
+    expect(partial.get(batchId)).toEqual({ carrier: "Local Freight", due: 65, unit: "kits" });
+    expect(partial.get(other)).toEqual({ carrier: "City Freight", due: 100, unit: "kits" });
+    expect(partial.get(stock)).toEqual({ carrier: "Local Freight", due: 0, unit: "kits" });
+    await command(owner.actor, workspaceId, { kind: "arrive", requestId: randomUUID(), batchId, version: 2 });
+    expect((await links()).get(batchId)).toEqual(partial.get(stock));
   });
 
   it("pages the actual decisions across receipts, including the final lot, independently of receipt history", async () => {

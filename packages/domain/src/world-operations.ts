@@ -83,13 +83,17 @@ async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, i
   const batches = rows.flatMap(row => {
     const flow = flowDefinition.safeParse(row.flow.definition);
     const state = batchState.safeParse(row.state);
-    return flow.success && state.success
-      ? [{ id: row.id, label: row.label, supplier: state.data.supplier, stages: flow.data.stages }]
-      : [];
+    if (!flow.success || !state.success) return [];
+    const { supplier, delivery, status, units } = state.data;
+    // Partial stock and the final receipt keep their inbound trip. Only the
+    // open order's units are still due from the supplier.
+    const inbound = delivery?.direction === "inbound" ? {
+      carrier: delivery.carrier, due: status === "incoming" ? units : 0, unit: flow.data.unit,
+    } : undefined;
+    return [{ id: row.id, label: row.label, supplier, ...(inbound && { inbound }), stages: flow.data.stages }];
   });
   const access = await permissions(tx, actor, workspaceId, viewer, batches.flatMap(b => b.stages));
-  return batches.flatMap(({ id, label, supplier, stages }) =>
-    stages.every(access.readable) ? [{ id, label, supplier }] : []);
+  return batches.flatMap(({ stages, ...link }) => stages.every(access.readable) ? [link] : []);
 }
 
 export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {
