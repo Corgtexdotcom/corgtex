@@ -398,7 +398,7 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
         aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value })} />
     </label>
     <div id="world-result-info" className={s.stack}>
-      {review && <small className={s.warning} role="status">{t(changedTask ? "taskChanged" : "changed")}</small>}
+      {review && <small className={s.warning} role="status">{t(changedTask ? "resultTaskChanged" : "changed")}</small>}
       {current?.next && <small className={s.warning}>{t("unfinished")}</small>}
       <small>{t("visibleResult")}</small>
     </div>
