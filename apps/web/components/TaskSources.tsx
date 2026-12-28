@@ -1,6 +1,6 @@
 import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import styles from "./TaskSources.module.css";
 
 export function TaskSources({ base, batches, practices, reviews, newTab }: {
@@ -8,6 +8,8 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
   reviews?: WorldTask["reviews"]; newTab?: boolean;
 }) {
   const t = useTranslations("actions");
+  const world = useTranslations("world");
+  const format = useFormatter();
   const target = newTab ? { target: "_blank", rel: "noopener noreferrer" } : {};
   return <>
     {reviews?.map((review, index) => (
@@ -34,6 +36,12 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         {...target}>
         <MapPin size={17} aria-hidden />
         <span><strong dir="auto">{batch.label} · {batch.supplier}</strong>
+          {batch.inbound && <span className={styles.inbound}>
+            {batch.inbound.carrier && <><bdi>{batch.inbound.carrier}</bdi> · </>}
+            {batch.inbound.due > 0
+              ? world("duePart", { count: `${format.number(batch.inbound.due)} ${batch.inbound.unit}` })
+              : world("receivedStatus")}
+          </span>}
           {t(newTab ? "openInWorldTab" : "openInWorld")}</span>
         <ArrowUpRight size={16} aria-hidden />
       </a>
