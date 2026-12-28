@@ -1,6 +1,7 @@
 import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
+import { ClientReplyNotice } from "./world/ClientReplyNotice";
 import { holdQuestion } from "./world/hold";
 import styles from "./TaskSources.module.css";
 
@@ -53,7 +54,9 @@ function ServiceProgress({ service }: { service: Service }) {
       <strong>{day("handoffNoteLabel")}</strong>
       <bdi>{serviceUpdate?.note ?? day("missingHandoff")}</bdi>
     </span>}
-    {status === "shipped" && <span>{day("internalResult")}</span>}
+    {status === "shipped" && (service.clientReplyAt
+      ? <ClientReplyNotice recordedAt={service.clientReplyAt} version={service.version} />
+      : <span>{day("internalResult")}</span>)}
   </span>;
 }
 

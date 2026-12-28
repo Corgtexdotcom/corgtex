@@ -88,7 +88,7 @@ type TaskProgress = Pick<WorldBatch, "version" | "units" | "status" | "question"
 type TaskStock = TaskProgress & {
   tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
 };
-type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange"> & {
+type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange" | "clientReplyAt"> & {
   minYield?: number;
 };
 
@@ -444,24 +444,38 @@ export function serviceContext(id: string, history: ServiceHistory) {
   return { update, ...(previous?.kind === "returned" && { requestedChange: previous.note }) };
 }
 
+type ServiceContext = ReturnType<typeof serviceContext> & { clientReplyAt?: string };
+
 // The active handoff is shared with readers of the route. Only a reviewer
 // who can act at this stage sees the prior request beside a resubmission.
-function serviceNotes(context: ReturnType<typeof serviceContext> | undefined, canAct: boolean) {
+function serviceNotes(context: ServiceContext | undefined, canAct: boolean) {
   return {
+    ...(context?.clientReplyAt && { clientReplyAt: context.clientReplyAt }),
     ...(context?.update && { serviceUpdate: context.update }),
     ...(canAct && context?.requestedChange && { requestedChange: context.requestedChange }),
   };
 }
 
 async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
-  const updates = new Map<string, ReturnType<typeof serviceContext>>();
+  const updates = new Map<string, ServiceContext>();
   if (!ids.length) return updates;
-  const rows = await tx.$queryRaw<(ServiceHistory & { id: string })[]>`
-    SELECT b.id, opening.command, opening.version, prior.command AS "previousCommand", prior.version AS "previousVersion"
+  // Closed requests have no active handoff. Select only the public event
+  // time for the exact revision that task completion checks under lock.
+  const rows = await tx.$queryRaw<(ServiceHistory & { id: string; replyAt: Date | null })[]>`
+    SELECT b.id, opening.command, opening.version, prior.command AS "previousCommand", prior.version AS "previousVersion",
+      NULL::timestamp AS "replyAt"
     FROM "WorldBatch" b ${serviceReview}
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND NOT b.closed
-      AND opening.version IS NOT NULL`;
-  for (const row of rows) updates.set(row.id, serviceContext(row.id, row));
+      AND opening.version IS NOT NULL
+    UNION ALL
+    SELECT b.id, NULL, NULL, NULL, NULL, e."createdAt"
+    FROM "WorldBatch" b JOIN "WorldFlowEvent" e
+      ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id AND e.version = b.version
+    WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed
+      AND b.state->>'status' = 'shipped' AND e.command->>'kind' = 'recordClientReply'`;
+  for (const row of rows) updates.set(row.id, row.replyAt
+    ? { clientReplyAt: row.replyAt.toISOString(), update: undefined }
+    : serviceContext(row.id, row));
   return updates;
 }
 

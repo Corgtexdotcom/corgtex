@@ -99,6 +99,8 @@ export type WorldBatch = WorldBatchState & {
   assignedStock?: true;
   stockDecision?: { kind: "release" | "rework"; note: string };
   serviceUpdate?: ServiceUpdate;
+  // The time is visible in shared activity. The decision and note stay with the desk.
+  clientReplyAt?: string;
   // The change being checked on this resubmission, even without a handoff note.
   requestedChange?: string;
   // The last desk may separately record what the client said after completion.

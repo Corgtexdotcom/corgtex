@@ -298,6 +298,7 @@ describe("World production operations", () => {
     expect(closed?.serviceUpdate).toBeUndefined();
     expect(closed?.requestedChange).toBeUndefined();
     expect(closed).not.toHaveProperty("serviceResult");
+    expect(closed).not.toHaveProperty("clientReplyAt");
     expect(done?.serviceResult).toEqual({ completedAt: done?.events.at(-1)?.at, finalHandoff,
       correction: { requested: correction.note, handoff: response.note } });
     expect((await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup?.items)
@@ -310,6 +311,8 @@ describe("World production operations", () => {
       decision: "changes", note: "Gallery called to request a wider caption." };
     const savedReply = await command(admin.actor, workspaceId, changes);
     expect(savedReply).toEqual({ flowId, batchId, version: 8 });
+    const beforeAcceptance = await links(partner);
+    expect(beforeAcceptance[0].service).toMatchObject({ version: 8, clientReplyAt: expect.any(String) });
     expect((await selection())?.serviceResult?.clientReply).toMatchObject({ decision: "changes", note: changes.note });
     const acceptance = { ...changes, requestId: randomUUID(), decision: "accepted", note: "Gallery approved proof 8 by email." };
     await expect(command(owner.actor, workspaceId, acceptance)).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
@@ -326,7 +329,13 @@ describe("World production operations", () => {
     const followup = (await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup;
     expect(followup?.items).toMatchObject([{ id: batchId, completedAt: done?.serviceResult?.completedAt, clientDecision: "accepted" }]);
     const otherView = await readWorldUpdate(partner.actor, workspaceId, { part: "operations", batchId });
-    const summaries = JSON.stringify([otherView, await links(partner), followup, latest?.events]);
+    const volunteer = await links(partner);
+    expect(batchRevision(volunteer)).not.toBe(batchRevision(beforeAcceptance));
+    expect(volunteer[0].service).toEqual({ ...closed, version: 9, clientReplyAt: event.createdAt.toISOString() });
+    expect(otherView.changes.selectedBatch?.clientReplyAt).toBe(event.createdAt.toISOString());
+    expect(otherView.changes.selectedBatch?.serviceResult).toBeUndefined();
+    expect((await links(owner))[0].service).toEqual(volunteer[0].service);
+    const summaries = JSON.stringify([otherView, volunteer, beforeAcceptance, followup, latest?.events]);
     expect(summaries).not.toContain(changes.note);
     expect(summaries).not.toContain(acceptance.note);
   });

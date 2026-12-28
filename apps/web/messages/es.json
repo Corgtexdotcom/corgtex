@@ -472,6 +472,8 @@
     "finalHandoff": "Traspaso a {stage}",
     "clientAccepted": "El cliente aceptó",
     "clientChanges": "El cliente pidió cambios",
+    "requestVersion": "Solicitud v{version}",
+    "askClientDesk": "Pregunta al equipo responsable de la solicitud qué ha cambiado.",
     "clientReported": "Registrado por el equipo",
     "clientRecord": "Registrar respuesta del cliente",
     "clientAnother": "Registrar otra respuesta",
