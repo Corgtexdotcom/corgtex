@@ -8,8 +8,22 @@ type Link = NonNullable<WorldTask["batches"]>[number];
 type Stock = NonNullable<Link["stock"]>;
 type Service = NonNullable<Link["service"]>;
 
-export function sourceChangeMessage(batches: WorldTask["batches"]) {
-  return batches?.some(link => link.service) ? "resultRequestChanged" : "resultBatchChanged";
+type Sources = Partial<Pick<WorldTask, "batches" | "batchRevision" | "proposal">>;
+export type ResultSources = { expectedBatchRevision?: string; expectedProposalRevision?: string };
+
+// Save the same visible revisions on first input and on deliberate review.
+// Never replace them with the latest values at submission time.
+export function resultSources(task?: Sources): ResultSources {
+  return { expectedBatchRevision: task?.batchRevision, expectedProposalRevision: task?.proposal?.revision };
+}
+
+export function sourceChangeMessage(saved?: ResultSources, task?: Sources) {
+  const proposal = saved?.expectedProposalRevision !== task?.proposal?.revision;
+  if (saved?.expectedBatchRevision !== task?.batchRevision) {
+    if (proposal) return "resultSourcesChanged";
+    return task?.batches?.some(link => link.service) ? "resultRequestChanged" : "resultBatchChanged";
+  }
+  return proposal ? "resultProposalChanged" : undefined;
 }
 
 function ServiceProgress({ service }: { service: Service }) {

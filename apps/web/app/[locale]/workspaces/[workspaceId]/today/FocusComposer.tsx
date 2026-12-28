@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Ellipsis, Reply, Sparkles } from "lucide-react";
-import { sourceChangeMessage } from "@/components/TaskSources";
+import { resultSources, sourceChangeMessage } from "@/components/TaskSources";
 import { ReplyChoices } from "@/components/ReplyChoices";
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
@@ -71,10 +71,10 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
 
   const intent = preview ? preview.intent ?? "question" :
     draft.intent && options.includes(draft.intent) ? draft.intent : preparation.intent;
-  const changedBatch = !!draft.messages?.complete?.trim() && draft.resultBatchRevision !== detail.batchRevision;
+  const sourceChange = draft.messages?.complete?.trim() && sourceChangeMessage(draft.resultSources, detail);
   const reviewResult = intent === "complete" &&
-    (changedBatch || draft.taskChanged || (!!draft.resultRevision && draft.resultRevision !== detail.discussionRevision));
-  const reviewMessage = changedBatch ? work(sourceChangeMessage(detail.batches)) : draft.taskChanged ? t.taskChanged : t.resultChanged;
+    (!!sourceChange || draft.taskChanged || (!!draft.resultRevision && draft.resultRevision !== detail.discussionRevision));
+  const reviewMessage = sourceChange ? work(sourceChange) : draft.taskChanged ? t.taskChanged : t.resultChanged;
   const reviewReply = !preview && replyNeedsReview(draft, intent, detail.discussionRevision);
   const replying = replies.some(key => key === intent);
   const actions = options.filter(option => option !== intent && !replies.some(key => key === option));
@@ -97,7 +97,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
         replyRevisions: { ...draft.replyRevisions, [message]: detail.discussionRevision },
       }),
       ...(message === "complete" && {
-        resultRevision: draft.resultRevision ?? detail.discussionRevision, resultBatchRevision: detail.batchRevision,
+        resultRevision: draft.resultRevision ?? detail.discussionRevision, resultSources: resultSources(detail),
       }),
       ...(preparation.draft && message === preparation.intent && (message === "question" || message === "note") && {
         basis: detail.discussionRevision, prepared: { intent: message, original: preparation.draft },
@@ -139,7 +139,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       if (intent === "complete") return updateFocusTask(workspaceId, item.id, item.version, {
         status: "COMPLETED", completedVia: drafts.complete.trim(),
         expectedDiscussionRevision: draft.resultRevision ?? detail.discussionRevision,
-        expectedBatchRevision: draft.resultBatchRevision,
+        ...draft.resultSources,
       }, item.updatedAt);
       const basis = preview ? draft.basis : draft.replyRevisions?.[intent];
       return postFocusReply(workspaceId, item.id, intent, drafts[intent], item.version, item.updatedAt, basis ?? detail.discussionRevision);
@@ -199,7 +199,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
     </div>
     <div className={styles.actions}>
       {reviewResult ? <button key="result-review" type="button" data-review-result onClick={() => {
-        edit({ resultRevision: detail.discussionRevision, resultBatchRevision: detail.batchRevision, taskChanged: false });
+        edit({ resultRevision: detail.discussionRevision, resultSources: resultSources(detail), taskChanged: false });
         requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
       }}>{t.reviewResult}</button> : review || reviewReply ? <button key="draft-review" type="button" data-review-draft onClick={() => {
         if (review) edit({ preview: { ...preview, reviewed: true } });

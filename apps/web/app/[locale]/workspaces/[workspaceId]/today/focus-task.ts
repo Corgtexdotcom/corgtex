@@ -1,3 +1,4 @@
+import type { ResultSources } from "@/components/TaskSources";
 import type { WorldTask } from "@corgtex/domain";
 import { queueEndpoint } from "./focus-order";
 
@@ -23,10 +24,9 @@ export type FocusDetail = {
   discussion: { id: string; author: string | null; mine: boolean; body: string; kind: string; resolved: boolean; sinceEdit: boolean }[];
 };
 
-type Changes = {
+type Changes = ResultSources & {
   appendNote?: string;
   expectedDiscussionRevision?: string;
-  expectedBatchRevision?: string;
   checklistItemId?: string;
   status?: "IN_PROGRESS" | "COMPLETED";
   completedVia?: string;

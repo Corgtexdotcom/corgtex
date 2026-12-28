@@ -3,7 +3,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
 import { TaskHandoff } from "../TaskHandoff";
-import { sourceChangeMessage, TaskSources } from "../TaskSources";
+import { resultSources, sourceChangeMessage, TaskSources, type ResultSources } from "../TaskSources";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -342,11 +342,11 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
 
 function TaskCompletion({ current, stale, busy, finish, children }: {
   stale?: boolean;
-  current?: WorldTask; busy: boolean; finish: (outcome: string, discussionRevision: string, batchRevision?: string) => Promise<void>; children: ReactNode;
+  current?: WorldTask; busy: boolean; finish: (outcome: string, discussionRevision: string, sources: ResultSources) => Promise<void>; children: ReactNode;
 }) {
   const t = useTranslations("worldWork");
   const world = useTranslations("world");
-  const [draft, setDraft] = useState<{ text: string; revision: string; updatedAt: string; batchRevision?: string }>();
+  const [draft, setDraft] = useState<{ text: string; revision: string; updatedAt: string; sources: ResultSources }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const revision = current?.discussionRevision;
@@ -355,8 +355,8 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
   // assignment and discussion have both been confirmed again.
   if (stale || (draft && !revision)) return null;
   const changedTask = !!draft && draft.updatedAt !== current?.updatedAt;
-  const changedBatch = !!draft?.text.trim() && draft.batchRevision !== current?.batchRevision;
-  const review = changedBatch || changedTask || (!!draft && draft.revision !== revision);
+  const sourceChange = draft?.text.trim() ? sourceChangeMessage(draft.sources, current) : undefined;
+  const review = !!sourceChange || changedTask || (!!draft && draft.revision !== revision);
   const discussion = current && latest && <details key={revision} className={s.block} open={review}>
     <summary>{t("discussion")}{!review && latest.body && " · " + (latest.body.length > 120 ? latest.body.slice(0, 120) + "…" : latest.body)}</summary>
     {current.discussion.map(entry => <p key={entry.id} className={s.copy}>
@@ -365,7 +365,7 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
   </details>;
   function edit(text: string) {
     if (!current || !revision || busy) return;
-    setDraft({ text, revision, updatedAt: current.updatedAt, batchRevision: current.batchRevision });
+    setDraft({ text, revision, updatedAt: current.updatedAt, sources: resultSources(current) });
     requestAnimationFrame(() => {
       field.current?.focus({ preventScroll: true });
       field.current?.scrollIntoView({ block: "center" });
@@ -386,7 +386,7 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
   const disabled = busy || !revision || review || !outcome;
   return <form autoComplete="off" onSubmit={event => {
     event.preventDefault();
-    if (!disabled) void finish(outcome, draft.revision, draft.batchRevision);
+    if (!disabled) void finish(outcome, draft.revision, draft.sources);
   }} onKeyDown={event => {
     if (event.key === "Escape" && !event.nativeEvent.isComposing) {
       event.stopPropagation();
@@ -396,10 +396,10 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
     {discussion}
     <label>{t("question")}
       <textarea ref={field} required rows={3} maxLength={2000} value={draft.text} readOnly={busy || review || !revision}
-        aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value, batchRevision: current?.batchRevision })} />
+        aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value, sources: resultSources(current) })} />
     </label>
     <div id="world-result-info" className={s.stack}>
-      {review && <small className={s.warning} role="status">{t(changedBatch ? sourceChangeMessage(current?.batches) : changedTask ? "resultTaskChanged" : "changed")}</small>}
+      {review && <small className={s.warning} role="status">{t(sourceChange ?? (changedTask ? "resultTaskChanged" : "changed"))}</small>}
       {current?.next && <small className={s.warning}>{t("unfinished")}</small>}
       <small>{t("visibleResult")}</small>
     </div>
@@ -448,7 +448,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       <h2>{task.title}</h2>
       {current?.agreement && <TaskAgreement agreement={current.agreement}
         historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
-      {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
+      {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} newTab />}
       {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
       {current?.hasPrivateNote && <TaskHandoff workspaceId={data.workspace.id} actionId={current.id}
         version={current.version} updatedAt={current.updatedAt} />}
@@ -469,10 +469,10 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
       </div>
     </>}
     {task.canComplete && <TaskCompletion key={[task.id, task.version, data.accessRevision].join("/")}
-      current={current} stale={stale} busy={busy} finish={async (completedVia, expectedDiscussionRevision, expectedBatchRevision) => {
+      current={current} stale={stale} busy={busy} finish={async (completedVia, expectedDiscussionRevision, sources) => {
         setCompletion("attempted");
         if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia,
-          expectedDiscussionRevision, expectedBatchRevision }, day("taskCompleted"))) setCompletion("saved");
+          expectedDiscussionRevision, ...sources }, day("taskCompleted"))) setCompletion("saved");
       }}>
       <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
         <ArrowRightLeft size={15} />{choosing ? world("cancel") : t("handOver")}

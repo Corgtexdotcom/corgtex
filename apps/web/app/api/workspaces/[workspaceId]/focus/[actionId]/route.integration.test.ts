@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  createAction, createActionChecklistItem, createAdviceRequest, createProposal, getAction, listAdviceRequestWindow, listDeliberationEntries,
-  postDeliberationEntry, readWorldTask, resolveProposal, returnProposalToDraft, setActionFocus, submitCommitment, updateAction, updateDeliberationEntry,
+  commandWorld, createAction, createActionChecklistItem, createAdviceRequest, createProposal, getAction, listAdviceRequestWindow, listDeliberationEntries,
+  postDeliberationEntry, readWorldTask, reopenProposal, resolveProposal, returnProposalToDraft, setActionFocus, submitCommitment, updateAction, updateDeliberationEntry,
 } from "@corgtex/domain";
 import { env, prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "../../../../../../../../packages/domain/src/testing/commitment-fixtures";
@@ -119,7 +119,9 @@ it("shows the same published proposal in Focus and World and withdraws the link 
   const link = { workspaceId, proposalId: proposal.id };
   await updateAction(partner.actor, { ...link, actionId, expectedVersion: version });
   const check = async (state: string | null) => {
-    const expected = state ? { id: proposal.id, title: proposal.title, version: proposal.version, state } : null;
+    const expected = state ? {
+      id: proposal.id, title: proposal.title, version: proposal.version, state, revision: expect.stringMatching(/^[0-9a-f]{64}$/),
+    } : null;
     const task = await (await request("GET")).json();
     expect(task.proposal).toEqual(expected);
     expect((await readWorldTask(owner.actor, workspaceId, actionId)).proposal).toEqual(expected);
@@ -130,6 +132,38 @@ it("shows the same published proposal in Focus and World and withdraws the link 
   expect(await check("ADOPTED")).toBe(stamp);
   await returnProposalToDraft(partner.actor, link);
   expect(await check(null)).toBe(stamp);
+});
+
+it("checks a new decision on the same proposal text before accepting a task result", async () => {
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { workspaceId, actionId, owner, partner, request, version } = await fixture();
+  await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
+  const proposal = await createProposal(partner.actor, {
+    workspaceId, title: "Delivery access", bodyMd: "The driver needs a gate pass.", isPrivate: false,
+  });
+  const link = { workspaceId, proposalId: proposal.id };
+  const adopt = (decisionMd: string) => resolveProposal(partner.actor, { ...link, outcome: "ADOPTED", decisionMd });
+  await adopt("The dispatcher can issue a pass.");
+  await updateAction(partner.actor, { ...link, actionId, expectedVersion: version });
+  const before = await (await request("GET")).json();
+  const result = {
+    expectedVersion: before.version, expectedUpdatedAt: before.updatedAt, expectedDiscussionRevision: before.discussionRevision,
+    expectedProposalRevision: before.proposal.revision, completedVia: "Pass issued",
+  };
+  const complete = (expectedProposalRevision?: string) =>
+    request("PATCH", { ...result, status: "COMPLETED", expectedProposalRevision });
+  await reopenProposal(partner.actor, link);
+  expect((await complete(result.expectedProposalRevision)).status).toBe(409);
+  await adopt("Use only passes authorized by the gate attendant.");
+  const current = await readWorldTask(owner.actor, workspaceId, actionId);
+  expect(current).toMatchObject({ updatedAt: before.updatedAt, version: before.version, discussionRevision: before.discussionRevision,
+    proposal: { state: "ADOPTED", version: before.proposal.version } });
+  expect(current.proposal?.revision).not.toBe(result.expectedProposalRevision);
+  await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
+    kind: "COMPLETE", actionId, ...result,
+  } })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  expect((await complete()).status).toBe(409);
+  expect((await complete(current.proposal?.revision)).status).toBe(200);
 });
 
 it("works on one assigned action, with the same discussion, edits and completion note as Actions", async () => {

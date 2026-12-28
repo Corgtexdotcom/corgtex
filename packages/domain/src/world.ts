@@ -25,6 +25,7 @@ const taskRevision = z.strictObject({
 const stepCommand = taskRevision.extend({ kind: z.literal("STEP"), checklistItemId: id });
 const completion = taskRevision.extend({
   kind: z.literal("COMPLETE"), completedVia: z.string().trim().min(1).max(2000).optional(),
+  expectedProposalRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedBatchRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedDiscussionRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
