@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
+import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 
@@ -116,6 +116,23 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   } });
   await expect(readWorldUpdate(other.owner.actor, other.workspaceId, { ...selection, locateBatch: "1" }))
     .rejects.toMatchObject({ code: "NOT_FOUND" });
+  const before = await readWorldTask(owner.actor, workspaceId, actionId);
+  const hold = (batchId: string) => commandWorld(admin.actor, workspaceId, {
+    memberId: admin.memberId, command: { kind: "hold", batchId, version: 1, question: "Check the seal", requestId: randomUUID() },
+  });
+  const complete = (expectedBatchRevision?: string) => commandWorld(owner.actor, workspaceId, {
+    memberId: owner.memberId, command: { kind: "COMPLETE", actionId, expectedBatchRevision,
+      expectedUpdatedAt: before.updatedAt, expectedVersion: before.version, completedVia: "Checked" },
+  });
+  await hold(second.id);
+  expect((await readWorldTask(owner.actor, workspaceId, actionId)).batchRevision).toBe(before.batchRevision);
+  await hold(first.id);
+  const current = await readWorldTask(owner.actor, workspaceId, actionId);
+  expect(current.batchRevision).toBeTruthy();
+  expect(current.batchRevision).not.toBe(before.batchRevision);
+  expect(current.discussionRevision).toBe(before.discussionRevision);
+  await expect(complete(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  await expect(complete()).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   vi.stubEnv("CORGTEX_WORLD", "0");
   const detail = () => getAction(owner.actor, { workspaceId, actionId, includeTaskSources: true });
   expect((await detail()).taskBatches).toEqual([]);

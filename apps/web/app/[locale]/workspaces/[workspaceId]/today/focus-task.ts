@@ -8,6 +8,7 @@ export type FocusDetail = {
   body: string | null;
   proposal?: WorldTask["proposal"];
   batches?: WorldTask["batches"];
+  batchRevision?: string;
   practices?: WorldTask["practices"];
   reviews?: WorldTask["reviews"];
   agreement?: WorldTask["agreement"];
@@ -25,6 +26,7 @@ export type FocusDetail = {
 type Changes = {
   appendNote?: string;
   expectedDiscussionRevision?: string;
+  expectedBatchRevision?: string;
   checklistItemId?: string;
   status?: "IN_PROGRESS" | "COMPLETED";
   completedVia?: string;

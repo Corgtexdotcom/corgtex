@@ -14,6 +14,7 @@ export type FocusDraft = {
   messages?: Partial<Record<Message, string>>;
   replyRevisions?: Partial<Record<Reply, string>>;
   resultRevision?: string;
+  resultBatchRevision?: string;
   taskChanged?: boolean;
   preview?: Preview;
   basis?: string;
@@ -47,7 +48,7 @@ export function retainDrafts(previous: FocusDrafts, items: Assignment[], detail?
       const complete = draft.messages?.complete;
       if (!complete?.trim()) continue;
       draft = { scope: draft.scope, intent: "complete", messages: { complete },
-        resultRevision: draft.resultRevision, taskChanged: true };
+        resultRevision: draft.resultRevision, resultBatchRevision: draft.resultBatchRevision, taskChanged: true };
     }
     if (id === detail?.id) {
       const checked = reconcileDraft(draft, detail, submittedDiscussion);

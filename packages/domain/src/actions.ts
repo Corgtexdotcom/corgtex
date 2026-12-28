@@ -22,7 +22,7 @@ import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
 import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
-import { taskBatchLinks } from "./world-operations";
+import { batchRevision, taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
 import { createWorkItemEvidenceLinks } from "./work-item-evidence";
@@ -613,7 +613,7 @@ async function readAction(actor: AppActor, params: {
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskSources && { taskBatches, taskPractices, taskReviews, hasPrivateNote }),
+    ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskReviews, hasPrivateNote }),
   });
 }
 
