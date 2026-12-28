@@ -196,6 +196,7 @@ describe("World production operations", () => {
     const { workspaceId, admin, owner, partner, create, visible } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, create);
     const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    if (!batchId) throw new Error("Missing lot");
     const selected = async (viewer: typeof owner) =>
       (await read(viewer.actor, workspaceId, visible, { batchId })).selectedBatch;
     const hold = (version: number) => command(owner.actor, workspaceId, {
