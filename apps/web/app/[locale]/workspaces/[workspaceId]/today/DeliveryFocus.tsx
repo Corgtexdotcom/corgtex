@@ -180,7 +180,8 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
         </dl>
         {completed && <div className={styles.decision} data-service-result>
           <ServiceResultNotes result={completed.result} stage={completed.stage} />
-          <a href={worldLink(batchId)}>{t.viewActivity}<ChevronRight size={16} aria-hidden /></a>
+          <a href={worldLink(batchId)}>{day(completed.result.clientReply ? "clientView" : "clientRecord")}
+            <ChevronRight size={16} aria-hidden /></a>
         </div>}
         {holds && holds.units > 0 &&
           <HeldLots holds={holds} unit={delivery.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage}

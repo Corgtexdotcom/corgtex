@@ -165,7 +165,8 @@ describe("member views", () => {
     const item = { label: "Proof", flow: "Studio", unit: "guides", units: 2, received: 3, flowPage: 4, expiresAt: endsAt };
     day.followup = { items: [
       { ...item, id: "waiting", stage: "Edit", requester: "South", completedAt: null, change: "Update the hours" },
-      { ...item, id: "done", stage: "Publish", requester: "North", completedAt: now, change: undefined },
+      { ...item, id: "done", stage: "Publish", requester: "North", completedAt: now, change: undefined, clientDecision: "accepted" },
+      { ...item, id: "edits", stage: "Publish", requester: "East", completedAt: now, change: undefined, clientDecision: "changes" },
     ], more: true };
     const html = render(day, locale, true);
     expect(html).toContain(locale === "en" ? "Client follow-up" : "Seguimiento de clientes");
@@ -173,6 +174,8 @@ describe("member views", () => {
     expect(html).toContain("Update the hours");
     expect(html).toContain("today?focus=1&amp;batchId=done&amp;flowPage=4");
     expect(html).toContain(locale === "en" ? "2 of 3 guides completed" : "Se completaron 2 de 3 guides");
+    expect(html).toContain(locale === "en" ? "Client accepted" : "El cliente aceptó");
+    expect(html).toContain(locale === "en" ? "Client requested changes" : "El cliente pidió cambios");
     expect(html).toContain("requests=2&amp;followup=4#followup");
     expect(html).not.toContain("data-service-work");
     expect(nextDeadline(day)).toBe(Date.parse(endsAt));

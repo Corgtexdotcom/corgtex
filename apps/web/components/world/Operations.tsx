@@ -510,6 +510,65 @@ function UntrackedShipment(props: BatchProps) {
   </div>;
 }
 
+function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps) {
+  const day = useTranslations("memberDay");
+  const t = useTranslations("world");
+  const [version, setVersion] = useState<number>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLSelectElement>(null);
+  const changed = version !== batch.version;
+
+  function close() {
+    setVersion(undefined);
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+
+  useEffect(() => {
+    // The server verified this exact command after its response was lost.
+    if (version !== undefined && batch.confirmedVersion === version + 1) close();
+  }, [version, batch.confirmedVersion]);
+
+  if (version === undefined) return <>
+    {batch.serviceResult?.clientReply?.decision === "changes" && focusEnabled && base &&
+      <small>{day("clientNext")}</small>}
+    <button ref={trigger} disabled={busy} className={batch.serviceResult?.clientReply ? undefined : s.primary}
+      onClick={() => { setVersion(batch.version); requestAnimationFrame(() => field.current?.focus()); }}>
+      {day(batch.serviceResult?.clientReply ? "clientAnother" : "clientRecord")}
+    </button>
+  </>;
+
+  return <form className={s.decision} data-client-response onInput={e => validateText(e, t("required"))}
+    onSubmit={async event => {
+      event.preventDefault();
+      if (busy || changed) return;
+      const form = new FormData(event.currentTarget);
+      const result = await send({ kind: "recordClientReply", batchId: batch.id, version,
+        decision: form.get("decision"), note: form.get("note") }, day("clientSaved"));
+      if (result) close();
+    }}>
+    {changed && <div role="alert">{day("clientChanged")}</div>}
+    <label>{day("clientDecision", { client: batch.supplier })}
+      <select required name="decision" defaultValue="" disabled={busy || changed} ref={field}>
+        <option value="">{day("clientChoose")}</option>
+        <option value="accepted">{day("clientAccepted")}</option>
+        <option value="changes">{day("clientChanges")}</option>
+      </select>
+    </label>
+    <label>{day("clientNote")}
+      <textarea required name="note" rows={3} maxLength={400} disabled={busy || changed} placeholder={day("clientExample")} />
+    </label>
+    <small>{day("clientScope", { stage: flow.stages[batch.stage].name })}</small>
+    <div className={s.row}>
+      {changed ? <button key="review" type="button" className={s.primary} disabled={busy} onClick={() => {
+        setVersion(batch.version);
+        requestAnimationFrame(() => field.current?.focus());
+      }}>{day("clientReview")}</button> :
+        <button key="save" type="submit" className={s.primary} disabled={busy}>{day("clientSave")}</button>}
+      <button type="button" className={s.link} disabled={busy} onClick={close}>{t("cancel")}</button>
+    </div>
+  </form>;
+}
+
 function BatchFollowUps({ batch, base, data, focusEnabled }: BatchProps) {
   const t = useTranslations("world");
   if (!base || (!batch.followUps?.length && !focusEnabled)) return null;
@@ -708,6 +767,7 @@ export function Operations(props: PanelProps) {
     const closed = !inTransit(batch) && (batch.status === "shipped" || batch.status === "rejected");
     return <>
       <BatchDetails key={`${batch.id}-${batch.version}`} {...details} />
+      {batch.serviceResult && <ClientReply key={`reply-${batch.id}`} {...details} />}
       <BatchFollowUps key={batch.id} {...details} />
       <RecentActivity key={`history-${batch.id}`} {...details} open={closed} />
     </>;

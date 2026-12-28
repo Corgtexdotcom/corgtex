@@ -36,6 +36,7 @@ export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...change, kind: z.literal("reschedule"), eta: timestamp }),
   z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional(), note: text(400).optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
+  z.strictObject({ ...change, kind: z.literal("recordClientReply"), decision: z.enum(["accepted", "changes"]), note: text(400) }),
   z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]),
     note: text(400), delivery: shipment.optional() }),
 ]);
@@ -100,9 +101,10 @@ export type WorldBatch = WorldBatchState & {
   serviceUpdate?: ServiceUpdate;
   // The change being checked on this resubmission, even without a handoff note.
   requestedChange?: string;
-  // Only for the current last desk. This records internal completion, not client acceptance.
+  // The last desk may separately record what the client said after completion.
   serviceResult?: {
     completedAt: string;
+    clientReply?: { decision: "accepted" | "changes"; note: string; recordedAt: string };
     correction?: { requested: string; handoff?: string };
     // Omitted when there was no separate final handoff. Null means that move had no note.
     finalHandoff?: string | null;
@@ -182,6 +184,13 @@ export function nextWorldBatch(
       summary: flow.finish === "complete" && move.units === 1 ? `Request from ${move.supplier} opened at ${destination}.`
         : `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
     };
+  }
+
+  if (move.kind === "recordClientReply") {
+    invariant(flow.finish === "complete" && old?.status === "shipped" && !old.delivery
+      && old.stage === flow.stages.length - 1, 409, "INVALID_STATE", "Complete the service request first.");
+    // Public activity records that a reply was logged. Its contents stay at the desk.
+    return { state: old, summary: "Client reply recorded." };
   }
 
   if (move.kind === "arrive" || move.kind === "reschedule") {

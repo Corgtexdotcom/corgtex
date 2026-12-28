@@ -1,11 +1,12 @@
 import type { WorldSnapshot } from "@corgtex/domain";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 type Result = NonNullable<WorldSnapshot["batches"][number]["serviceResult"]>;
 
 export function ServiceResultNotes({ result, stage }: { result: Result; stage: string }) {
   const t = useTranslations("memberDay");
-  const { correction, finalHandoff } = result;
+  const locale = useLocale();
+  const { correction, finalHandoff, clientReply } = result;
   return <>
     {correction && <>
       <div><strong>{t("lastChange")}</strong><p dir="auto">{correction.requested}</p></div>
@@ -15,6 +16,12 @@ export function ServiceResultNotes({ result, stage }: { result: Result; stage: s
       <strong>{t("finalHandoff", { stage })}</strong>
       <p dir="auto">{finalHandoff ?? t("missingHandoff")}</p>
     </div>}
-    <small>{t("internalResult")}</small>
+    {clientReply ? <div data-client-reply={clientReply.decision}>
+      <strong>{t(clientReply.decision === "accepted" ? "clientAccepted" : "clientChanges")}</strong>
+      <p dir="auto">{clientReply.note}</p>
+      <small>{t("clientReported")} · <time dateTime={clientReply.recordedAt}>
+        {new Date(clientReply.recordedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}
+      </time></small>
+    </div> : <small>{t("internalResult")}</small>}
   </>;
 }
