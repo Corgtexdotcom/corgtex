@@ -1,4 +1,5 @@
 import type { Intent } from "./focus-copy";
+import type { FocusItem } from "./focus-order";
 import type { FocusDetail, Suggestion } from "./focus-task";
 
 export type Message = Exclude<Intent, "edit" | "start" | "wait" | "step">;
@@ -13,6 +14,7 @@ export type FocusDraft = {
   messages?: Partial<Record<Message, string>>;
   replyRevisions?: Partial<Record<Reply, string>>;
   resultRevision?: string;
+  taskChanged?: boolean;
   preview?: Preview;
   basis?: string;
   prepared?: Prepared;
@@ -29,9 +31,37 @@ export function replyNeedsReview(draft: FocusDraft, intent: Intent | undefined, 
   return !!basis && basis !== revision && !!draft.messages?.[intent]?.trim();
 }
 
-// Called only after the queue confirms the exact assignment version and timestamp.
+type Assignment = Pick<FocusItem, "id" | "version" | "updatedAt">;
+export type FocusDrafts = Record<string, { version: number; updatedAt: string; draft: FocusDraft }>;
+
+// Checklist progress changes the timestamp without changing the assignment
+// version. Only the member's own result can cross that boundary, for review.
+// Inactive drafts must also pass the member check when their task is opened.
+export function retainDrafts(previous: FocusDrafts, items: Assignment[], detail?: FocusDetail, submittedDiscussion?: string) {
+  const retained: FocusDrafts = {};
+  for (const { id, version, updatedAt } of items) {
+    const saved = previous[id];
+    if (!saved || saved.version !== version) continue;
+    let draft = saved.draft;
+    if (saved.updatedAt !== updatedAt) {
+      const complete = draft.messages?.complete;
+      if (!complete?.trim()) continue;
+      draft = { scope: draft.scope, intent: "complete", messages: { complete },
+        resultRevision: draft.resultRevision, taskChanged: true };
+    }
+    if (id === detail?.id) {
+      const checked = reconcileDraft(draft, detail, submittedDiscussion);
+      if (!checked) continue;
+      draft = checked;
+    }
+    retained[id] = { version, updatedAt, draft };
+  }
+  return retained;
+}
+
 export function reconcileDraft(saved: FocusDraft, detail: FocusDetail, submittedDiscussion?: string): FocusDraft | undefined {
   if (!detail.draftScope || saved.scope !== detail.draftScope || !detail.canDiscuss) return;
+  if (saved.taskChanged && !detail.canEdit) return;
   // A lost acknowledgement can follow a committed reply. Never offer it again.
   if (submittedDiscussion && submittedDiscussion !== detail.discussionRevision) return;
   const { preview, prepared } = saved;

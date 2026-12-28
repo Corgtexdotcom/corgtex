@@ -477,6 +477,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     setBusy(true);
     setNotice(undefined);
     const batchId = typeof command.batchId === "string" ? command.batchId : undefined;
+    const stepActionId = command.kind === "STEP" && typeof command.actionId === "string" ? command.actionId : undefined;
     const offerId = typeof command.offerId === "string" ? command.offerId : undefined;
     try {
       const kind = String(command.kind);
@@ -488,7 +489,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       const response = await fetch(api, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: me, command: input }),
-        signal: batchId ? AbortSignal.timeout(60_000) : offerId ? AbortSignal.timeout(20_000) : undefined,
+        signal: batchId ? AbortSignal.timeout(60_000) : offerId || stepActionId ? AbortSignal.timeout(20_000) : undefined,
       });
       if (response.status === 401) {
         setDenied(true);
@@ -513,7 +514,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           else recoverHandoff(offerId, text);
           return null;
         }
-        if ((completionId || batchId || offerId) && response.status >= 500) throw Error();
+        if ((completionId || stepActionId || batchId || offerId) && response.status >= 500) throw Error();
         // Replies do not change the directory's task revision. Re-read the
         // selected task immediately and keep its result draft for review.
         if (completionId && response.status === 409 && code === "SOURCE_CHANGED") {
@@ -524,6 +525,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
         if (completionId && needsRefresh && !refreshed) forgetTask(completionId);
+        if (stepActionId && needsRefresh && !refreshed) setTaskRefresh(previous => previous + 1);
+        if (stepActionId && response.status === 409) {
+          setNotice({ error: true, stale: true, text: work(refreshed ? "checkSteps" : "staleTask") });
+          return null;
+        }
         const workCommand = offerId || kind === "CHAT" || kind === "OFFER" || kind === "COMPLETE" || kind === "STEP";
         const errorMessage = workCommand && locale === "es"
           ? work(code === "OFFER_CLOSED" ? "closed" : code === "OFFER_PENDING" ? "duplicate"
@@ -552,6 +558,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           : errorMessage || "Couldn’t save. Refresh and check the current record." });
         return null;
       }
+      if (stepActionId && result?.id !== stepActionId) throw Error();
       if (completionId && (result?.id !== completionId || result.status !== "COMPLETED")) throw Error();
       if (batchId && (result?.batchId !== batchId || typeof command.version !== "number"
         || result.version !== command.version + 1)) throw Error();
@@ -565,6 +572,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         acceptance || ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
         ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part, acceptance);
+      if (stepActionId && !refreshed) setTaskRefresh(previous => previous + 1);
       if (completionId) {
         if (!refreshed) {
           forgetTask(completionId);
@@ -599,6 +607,14 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         if (!await refresh(pages, "operations")) {
           recoverBatch(batchId, t("unconfirmed"), index.company.records.get(batchId)?.label);
         }
+        return null;
+      }
+      if (stepActionId) {
+        // Never replay a step. Its response can disappear after the next
+        // instruction has already changed. Recheck before restoring controls.
+        const refreshed = await refresh(pages);
+        setTaskRefresh(previous => previous + 1);
+        setNotice({ error: true, stale: true, text: work(refreshed ? "checkSteps" : "verify") });
         return null;
       }
       if (command.kind === "COMPLETE") setTaskRefresh(previous => previous + 1);

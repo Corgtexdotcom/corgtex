@@ -410,6 +410,8 @@
     "failedTask": "Details unavailable. Refresh to try again.",
     "loadingTask": "Loading details…",
     "steps": "{done} of {total} steps complete",
+    "resultTaskChanged": "The task changed. Check the steps and your result before finishing.",
+    "checkSteps": "Check the latest steps before continuing.",
     "stepDone": "Step completed",
     "step": "Finish step",
     "focus": "Work through in Focus",

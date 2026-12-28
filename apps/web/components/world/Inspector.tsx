@@ -340,17 +340,22 @@ function RecipientPicker({ index, viewerId, status, choose, retry, cancel }: {
   </div>;
 }
 
-function TaskCompletion({ current, busy, finish, children }: {
+function TaskCompletion({ current, stale, busy, finish, children }: {
+  stale?: boolean;
   current?: WorldTask; busy: boolean; finish: (outcome: string, discussionRevision: string) => Promise<void>; children: ReactNode;
 }) {
   const t = useTranslations("worldWork");
   const world = useTranslations("world");
-  const [draft, setDraft] = useState<{ text: string; revision: string }>();
+  const [draft, setDraft] = useState<{ text: string; revision: string; updatedAt: string }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const revision = current?.discussionRevision;
   const latest = current?.discussion?.at(-1);
-  const review = !!draft && !!revision && draft.revision !== revision;
+  // Keep the in-memory result through a reread, but hide it until the
+  // assignment and discussion have both been confirmed again.
+  if (stale || (draft && !revision)) return null;
+  const changedTask = !!draft && draft.updatedAt !== current?.updatedAt;
+  const review = changedTask || (!!draft && draft.revision !== revision);
   const discussion = current && latest && <details key={revision} className={s.block} open={review}>
     <summary>{t("discussion")}{!review && latest.body && " · " + (latest.body.length > 120 ? latest.body.slice(0, 120) + "…" : latest.body)}</summary>
     {current.discussion.map(entry => <p key={entry.id} className={s.copy}>
@@ -358,8 +363,8 @@ function TaskCompletion({ current, busy, finish, children }: {
     </p>)}
   </details>;
   function edit(text: string) {
-    if (!revision || busy) return;
-    setDraft({ text, revision });
+    if (!current || !revision || busy) return;
+    setDraft({ text, revision, updatedAt: current.updatedAt });
     requestAnimationFrame(() => {
       field.current?.focus({ preventScroll: true });
       field.current?.scrollIntoView({ block: "center" });
@@ -393,7 +398,7 @@ function TaskCompletion({ current, busy, finish, children }: {
         aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value })} />
     </label>
     <div id="world-result-info" className={s.stack}>
-      {review && <small className={s.warning} role="status">{t("changed")}</small>}
+      {review && <small className={s.warning} role="status">{t(changedTask ? "resultTaskChanged" : "changed")}</small>}
       {current?.next && <small className={s.warning}>{t("unfinished")}</small>}
       <small>{t("visibleResult")}</small>
     </div>
@@ -434,48 +439,48 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     <p>{t("missing")}</p>
     {completion && <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id)} name={t("checkTask")} />}
   </>;
-  if (stale) return <p role="status">{t("staleTask")}</p>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
   return <>
-    <small className={s.eyebrow}>{t(task.status === "OPEN" ? "open" : "progress")}</small>
-    <h2>{task.title}</h2>
-    {current?.agreement && <TaskAgreement agreement={current.agreement}
-      historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
-    {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
-    {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
-    {current?.hasPrivateNote && <TaskHandoff workspaceId={data.workspace.id} actionId={current.id}
-      version={current.version} updatedAt={current.updatedAt} />}
-    {current?.body && <p className={s.copy}>{current.body}</p>}
-    {base && current && <TaskInvitations base={base} task={current} />}
-    {!current && <small>{t(failed ? "failedTask" : "loadingTask")}</small>}
-    {!!current?.total && <div className={s.block}>
-      <small>{t("steps", { done: current.done, total: current.total })}</small>
-      {current.next && <h3>{current.next.title}</h3>}
-      {task.canComplete && current.next && current.stepsEnabled &&
-        <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
-          checklistItemId: current.next!.id }, t("stepDone"))}><Check size={16} />{t("step")}</button>}
-    </div>}
-    {task.due && <p>{t("taskDue")} <time dateTime={task.due}>{taskDate(task.due, locale)}</time></p>}
-    <div className={s.row}>
-      {owner && <button onClick={() => go("person", task.assigneeId!)}>{day("assignedTo", { owner })}</button>}
-      {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
-    </div>
-    {task.canComplete && <>
-      <TaskCompletion key={task.version + "/" + task.updatedAt} current={current} busy={busy} finish={async (completedVia, expectedDiscussionRevision) => {
+    {stale ? <p role="status">{t("staleTask")}</p> : <>
+      <small className={s.eyebrow}>{t(task.status === "OPEN" ? "open" : "progress")}</small>
+      <h2>{task.title}</h2>
+      {current?.agreement && <TaskAgreement agreement={current.agreement}
+        historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
+      {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} />}
+      {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
+      {current?.hasPrivateNote && <TaskHandoff workspaceId={data.workspace.id} actionId={current.id}
+        version={current.version} updatedAt={current.updatedAt} />}
+      {current?.body && <p className={s.copy}>{current.body}</p>}
+      {base && current && <TaskInvitations base={base} task={current} />}
+      {!current && <small>{t(failed ? "failedTask" : "loadingTask")}</small>}
+      {!!current?.total && <div className={s.block}>
+        <small>{t("steps", { done: current.done, total: current.total })}</small>
+        {current.next && <h3>{current.next.title}</h3>}
+        {task.canComplete && current.next && current.stepsEnabled &&
+          <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
+            checklistItemId: current.next!.id }, t("stepDone"))}><Check size={16} />{t("step")}</button>}
+      </div>}
+      {task.due && <p>{t("taskDue")} <time dateTime={task.due}>{taskDate(task.due, locale)}</time></p>}
+      <div className={s.row}>
+        {owner && <button onClick={() => go("person", task.assigneeId!)}>{day("assignedTo", { owner })}</button>}
+        {circle && <button className={s.link} onClick={() => go("circle", circle.id)}>{circle.name}<ArrowRight size={14} /></button>}
+      </div>
+    </>}
+    {task.canComplete && <TaskCompletion key={[task.id, task.version, data.accessRevision].join("/")}
+      current={current} stale={stale} busy={busy} finish={async (completedVia, expectedDiscussionRevision) => {
         setCompletion("attempted");
         if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia, expectedDiscussionRevision }, day("taskCompleted"))) setCompletion("saved");
       }}>
-        <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
-          <ArrowRightLeft size={15} />{choosing ? world("cancel") : t("handOver")}
-        </button>
-        {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
-          choose={handOver} retry={() => chooseColleague(true)}
-          cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
-        {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name={t("focus")} />}
-      </TaskCompletion>
-    </>}
-    <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name={t("full")} />
+      <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
+        <ArrowRightLeft size={15} />{choosing ? world("cancel") : t("handOver")}
+      </button>
+      {choosing && <RecipientPicker index={index} viewerId={data.viewer.id} status={directoryStatus}
+        choose={handOver} retry={() => chooseColleague(true)}
+        cancel={() => { chooseColleague(false); toggle.current?.focus(); }} />}
+      {focusEnabled && <RecordLink base={base} path={"/today?action=" + encodeURIComponent(task.id)} name={t("focus")} />}
+    </TaskCompletion>}
+    {!stale && <RecordLink base={base} path={"/actions/" + encodeURIComponent(task.id)} name={t("full")} />}
   </>;
 }
 
