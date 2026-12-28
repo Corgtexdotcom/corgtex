@@ -245,6 +245,7 @@ export async function readWorldTask(actor: AppActor, workspaceId: string, action
     batches: current.taskBatches,
     practices: current.taskPractices,
     reviews: current.taskReviews,
+    hasPrivateNote: current.hasPrivateNote,
     invitations,
     discussionRevision: thread?.revision ?? null,
     discussion: thread?.recent.map(entry => ({

@@ -595,13 +595,17 @@ async function readAction(actor: AppActor, params: {
     && !visible.duplicateOfActionId && visible.status !== "DRAFT"
     && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
     ? await taskOrigins(params.workspaceId, visible.id, actor) : null;
-  const [taskBatches, taskPractices, taskReviews] = await Promise.all([
+  const [taskBatches, taskPractices, taskReviews, hasPrivateNote] = await Promise.all([
     taskBatchLinks(actor, params.workspaceId, origins?.batches ?? []),
     taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? []),
     // Ordinary Action reads should not load the agent runtime or model gateway.
     origins?.reviews.length
       ? import("./world-agents").then(({ taskReviewLinks }) => taskReviewLinks(actor, params.workspaceId, origins.reviews))
       : [],
+    origins && worldEnabledForWorkspace(params.workspaceId) && membership
+      && visible.assigneeMemberId === membership.id && visible.version > 1 && visible.status !== "COMPLETED"
+      ? import("./world-inbox").then(({ hasAssignmentNote }) => hasAssignmentNote(actor, params.workspaceId, visible.id, membership.id))
+      : false,
   ]);
   return release.finish({
     ...visible,
@@ -609,7 +613,7 @@ async function readAction(actor: AppActor, params: {
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskSources && { taskBatches, taskPractices, taskReviews }),
+    ...(params.includeTaskSources && { taskBatches, taskPractices, taskReviews, hasPrivateNote }),
   });
 }
 

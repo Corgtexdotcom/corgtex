@@ -1,5 +1,6 @@
 import { adviceRequestUrl } from "@/lib/workspace-entity-url";
 import { TaskAgreement, taskHistoryHref } from "@/components/TaskAgreement";
+import { TaskHandoff } from "@/components/TaskHandoff";
 import { TaskSources } from "@/components/TaskSources";
 import { AdviceRequestWindowNotice, adviceRequestSelection } from "@/lib/components/AdviceRequestWindowNotice";
 import Link from "next/link";
@@ -374,6 +375,8 @@ export default async function ActionDetailPage({
 
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
+        {action.hasPrivateNote && <TaskHandoff workspaceId={workspaceId} actionId={action.id}
+          version={action.version} updatedAt={action.updatedAt.toISOString()} />}
         <TaskSources base={base} batches={action.taskBatches} practices={action.taskPractices} reviews={action.taskReviews} />
         {(!!action.taskPractices?.length || !!action.taskReviews?.length) && action.assigneeMemberId === membership?.id
           && (action.status === "OPEN" || action.status === "IN_PROGRESS") && await canOpenWorld(actor, workspaceId) && (

@@ -12,6 +12,7 @@ export type FocusDetail = {
   reviews?: WorldTask["reviews"];
   agreement?: WorldTask["agreement"];
   invitations?: WorldTask["invitations"];
+  hasPrivateNote?: boolean;
   canEdit: boolean;
   canDiscuss: boolean;
   canSuggest: boolean;

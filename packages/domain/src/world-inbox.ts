@@ -4,6 +4,7 @@ import { z } from "zod";
 import { updateAction } from "./actions";
 import { captureReadableDigestInputs } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
+import { taggedMemberName } from "./member-roster";
 import { gatherModuleAccessContext } from "./module-access";
 import { getModuleByKey, resolveModuleAccess } from "./modules";
 import { practiceMemberWhere } from "./practices";
@@ -223,6 +224,71 @@ const currentParticipants = Prisma.sql`
   FROM "WorldInboxEvent" e
   JOIN "Member" s ON s.id = e."senderId" AND s."workspaceId" = e."workspaceId" AND s."isActive" AND s."practiceEpoch" = e."senderEpoch"
   JOIN "Member" r ON r.id = e."recipientId" AND r."workspaceId" = e."workspaceId" AND r."isActive" AND r."practiceEpoch" = e."recipientEpoch"`;
+
+// ACCEPT records the pre-transfer version, just like the assignment change.
+// Editing the instructions can advance the task, but assigning it away and
+// back must never revive an earlier handoff (even if the new note is empty).
+async function assignedOffer(db: Tx, workspaceId: string, actionId: string, memberId: string, includeBody: boolean) {
+  const [offer] = await db.$queryRaw<{
+    authorId: string; authorEpoch: number; viewerEpoch: number; version: number; createdAt: Date; body: string | null;
+  }[]>`
+    SELECT o."senderId" AS "authorId", o."senderEpoch" AS "authorEpoch", o."recipientEpoch" AS "viewerEpoch",
+      a.version, o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
+    ${currentParticipants}
+    JOIN "WorldInboxEvent" o ON ${matchingOffer}
+    JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId" AND a."assigneeMemberId" = e."senderId"
+    WHERE e."workspaceId" = ${workspaceId} AND e."senderId" = ${memberId} AND e."actionId" = ${actionId}
+      AND a.status IN ('OPEN', 'IN_PROGRESS') AND a."archivedAt" IS NULL AND a."duplicateOfActionId" IS NULL AND NOT a."isPrivate"
+      AND e.kind = 'ACCEPT' AND o.body <> ''
+      AND e."actionVersion" = (
+        SELECT version FROM "WorkItemVersion"
+        WHERE "workspaceId" = ${workspaceId} AND "entityType" = 'Action' AND "entityId" = ${actionId}
+          AND 'assigneeMemberId' = ANY("changedFields")
+        ORDER BY version DESC LIMIT 1
+      )
+    LIMIT 1`;
+  return offer;
+}
+
+// Only advertise a private note on the recipient's already admitted detail.
+// No conversation identifiers, sender or message enter task previews or drafts.
+export async function hasAssignmentNote(actor: AppActor, workspaceId: string, actionId: string, memberId: string) {
+  const offer = await assignedOffer(prisma, workspaceId, actionId, memberId, false);
+  if (!offer) return false;
+  try {
+    const viewer = await requireViewer(prisma, actor, workspaceId);
+    return viewer.id === memberId && viewer.practiceEpoch === offer.viewerEpoch
+      && (await participants(prisma, workspaceId, [offer.authorId])).some(p => p.practiceEpoch === offer.authorEpoch);
+  } catch (error) {
+    if (error instanceof AppError && [403, 404].includes(error.status)) return false;
+    throw error;
+  }
+}
+
+export async function readAssignmentNote(actor: AppActor, workspaceId: string, actionId: string) {
+  invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
+  const viewer = await requireViewer(prisma, actor, workspaceId);
+  const offer = await assignedOffer(prisma, workspaceId, actionId, viewer.id, true);
+  if (!offer?.body || offer.viewerEpoch !== viewer.practiceEpoch) return null;
+
+  // Use the conversation's directory projection to admit both profiles and
+  // the active task together, without loading unrelated members or chat.
+  const ids = [viewer.id, offer.authorId];
+  const directory = await readWorldDirectory(actor, workspaceId, { participants: ids, actionId });
+  const task = directory.actions.find(a => a.id === actionId && a.assigneeId === viewer.id);
+  const author = directory.people.find(p => p.id === offer.authorId);
+  if (!task || task.version !== offer.version || !author || directory.viewer.id !== viewer.id) return null;
+  const seats = await participants(prisma, workspaceId, ids);
+  if (!seats.some(p => p.id === viewer.id && p.practiceEpoch === offer.viewerEpoch)
+    || !seats.some(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch)) return null;
+  // A two-person roster does not know about namesakes in other conversations.
+  const tag = taggedMemberName(author.id, null);
+  return {
+    actionId, version: task.version, updatedAt: task.updatedAt,
+    author: author.name.endsWith(tag) ? author.name : `${author.name} ${tag}`,
+    body: offer.body, createdAt: offer.createdAt.toISOString(),
+  };
+}
 
 // A newer message in another thread can mask the disappearance of the open
 // conversation. Check one already-displayed event by primary key in the same
