@@ -469,6 +469,8 @@
     "stockAtStage": "Lotes en tu etapa",
     "sharedStage": "Compartido con tu círculo",
     "stockHeld": "En pausa · Decisión pendiente",
+    "stockReleased": "Pausa levantada",
+    "stockRework": "Devuelto para corrección",
     "stockReady": "Listo para procesar",
     "reviewFocus": "Revisar en Focus",
     "shiftChanges": "Cambios en tus turnos",

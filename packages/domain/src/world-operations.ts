@@ -259,18 +259,21 @@ async function readHolds(tx: Tx, workspaceId: string, source: DeliverySource, re
 
 // A child can be in Dispatch while its original order is off both visible pages.
 // Follow the recorded source within the admitted flow, never the supplier or label.
-async function sourceHolds(tx: Tx, workspaceId: string, batch: WorldBatch, page = 1) {
+async function sourceStock(tx: Tx, workspaceId: string, batch: WorldBatch, page = 1) {
   const source = batch.sourceBatchId ? await tx.worldBatch.findFirst({
     where: { id: batch.sourceBatchId, workspaceId, flowId: batch.flowId },
-    select: { id: true, flowId: true, version: true },
+    select: { id: true, flowId: true, version: true, state: true },
   }) : batch;
   if (!source) return;
+  const state = "state" in source ? parseRecord(batchState.safeParse(source.state)) : batch;
+  const sourceDue = state.status === "incoming" ? state.units : 0;
   const [held] = await tx.$queryRaw<{ total: bigint; units: bigint | null }[]>`
     SELECT COUNT(*) AS total, SUM((stock.state->>'units')::int) AS units
     ${deliveryLots(workspaceId, source)}
     WHERE stock.state->>'status' = 'held'`;
-  if (!held.total) return;
-  return { units: Number(held.units), ...await readHolds(tx, workspaceId, source, page, Number(held.total)) };
+  if (!held.total) return { sourceDue };
+  const holds = await readHolds(tx, workspaceId, source, page, Number(held.total));
+  return { sourceDue, sourceHolds: { ...holds, units: Number(held.units) } };
 }
 
 // Page the source ledger in arrival order. Later deliveries append to the
@@ -508,6 +511,7 @@ export async function readWorldOperations(
         )
       ORDER BY e.version` : [];
     const history = new Map<string, WorldBatch["events"]>();
+    const decisions = new Map<string, WorldBatch["stockDecision"]>();
     const updates = await serviceUpdates(tx, workspaceId, shown.filter(b => byId.get(b.flowId)?.finish === "complete")
       .map(b => b.id));
     const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId" | "dispatchEta">>();
@@ -523,7 +527,17 @@ export async function readWorldOperations(
         const sent = dispatch.safeParse(command);
         if (sent.success) origins.set(t.batchId, { ...origins.get(t.batchId), dispatchEta: sent.data.delivery.eta });
       }
-      if (t.version <= records.get(t.batchId)!.version - historyLimit) continue;
+      const version = records.get(t.batchId)!.version;
+      if (t.version <= version - historyLimit) continue;
+      // Show only the decision that opened this version. A previous release
+      // must never look like clearance for a later hold or a different stage.
+      if (command?.kind === "resolve" && t.version === version) {
+        const event = worldOperationCommand.safeParse(command);
+        const move = event.data;
+        if (move?.kind === "resolve" && move.batchId === t.batchId && move.version + 1 === version && move.decision !== "reject") {
+          decisions.set(t.batchId, { kind: move.decision, note: move.note });
+        }
+      }
       const events = history.get(t.batchId) ?? [];
       const receipt = command?.kind === "arrive" && partialReceipt.safeParse(command);
       events.push({ version: t.version, summary: t.summary, at: t.createdAt.toISOString(),
@@ -538,6 +552,7 @@ export async function readWorldOperations(
       invariant(current, 409, "INVALID_STATE", "Batch stage unavailable.");
       const access = rights.get(flowId)!;
       const canAct = !isWorldBatchClosed(data) && access.canAct(current);
+      const stock = flow.finish !== "complete" && data.status === "active";
       const dispatch = flow.finish !== "complete" && data.stage === flow.stages.length - 1
         && data.status === "shipped" && current.roleId && access.assigned(current);
       const events = history.get(id) ?? [];
@@ -547,6 +562,8 @@ export async function readWorldOperations(
       const { update, requestedChange } = updates.get(id) ?? {};
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...(update && { serviceUpdate: update }),
         ...(canAct && requestedChange && { requestedChange }),
+        ...(stock && access.assigned(current) && { assignedStock: true }),
+        ...(stock && decisions.has(id) && { stockDecision: decisions.get(id) }),
         ...(dispatch && data.delivery?.direction === "outbound" && data.delivery.arrivedAt && { canReviewDelivery: true }),
         ...(dispatch && data.delivery?.direction !== "outbound" && last?.version === version && { untrackedDispatchAt: last.at }),
         ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
@@ -576,7 +593,7 @@ export async function readWorldOperations(
       selectedBatch.receipts = await readReceiptPage(tx, workspaceId, selectedBatch, byId.get(selectedBatch.flowId)!, receiptPage, holdPage);
     } else if (selectedBatch && selectedBatch.status !== "held" &&
       (selectedBatch.sourceBatchId || selectedBatch.latestReceiptBatchId)) {
-      selectedBatch.sourceHolds = await sourceHolds(tx, workspaceId, selectedBatch, holdPage);
+      Object.assign(selectedBatch, await sourceStock(tx, workspaceId, selectedBatch, holdPage));
     }
     const moreBatches = rows.length > batchLimit;
     return {

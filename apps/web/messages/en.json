@@ -469,6 +469,8 @@
     "stockAtStage": "Batches at your stage",
     "sharedStage": "Shared with your circle",
     "stockHeld": "On hold · Decision needed",
+    "stockReleased": "Hold released",
+    "stockRework": "Returned for rework",
     "stockReady": "Ready to process",
     "reviewFocus": "Review in Focus",
     "shiftChanges": "Changes to your shifts",
