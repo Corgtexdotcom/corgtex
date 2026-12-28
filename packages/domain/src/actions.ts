@@ -602,9 +602,8 @@ async function readAction(actor: AppActor, params: {
     origins?.reviews.length
       ? import("./world-agents").then(({ taskReviewLinks }) => taskReviewLinks(actor, params.workspaceId, origins.reviews))
       : [],
-    params.includeTaskSources && worldEnabledForWorkspace(params.workspaceId) && membership
-      && visible.assigneeMemberId === membership.id && visible.version > 1 && !visible.isPrivate
-      && !visible.archivedAt && !visible.duplicateOfActionId && (visible.status === "OPEN" || visible.status === "IN_PROGRESS")
+    origins && worldEnabledForWorkspace(params.workspaceId) && membership
+      && visible.assigneeMemberId === membership.id && visible.version > 1 && visible.status !== "COMPLETED"
       ? import("./world-inbox").then(({ hasAssignmentNote }) => hasAssignmentNote(actor, params.workspaceId, visible.id, membership.id))
       : false,
   ]);

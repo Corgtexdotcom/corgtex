@@ -339,7 +339,7 @@ describe("direct conversations and consensual action handoffs", () => {
     await assign(owner.memberId);
     await transfer("Only the newer offer");
     expect((await read())?.body).toBe("Only the newer offer");
-    await updateAction(partner.actor, { ...task, status: "COMPLETED" });
+    await updateAction(partner.actor, { ...task, status: "COMPLETED", completedVia: "The shipment was collected." });
     expect(await read()).toBeNull();
   });
 

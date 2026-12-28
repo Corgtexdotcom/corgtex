@@ -230,13 +230,15 @@ const currentParticipants = Prisma.sql`
 // back must never revive an earlier handoff (even if the new note is empty).
 async function assignedOffer(db: Tx, workspaceId: string, actionId: string, memberId: string, includeBody: boolean) {
   const [offer] = await db.$queryRaw<{
-    authorId: string; authorEpoch: number; viewerEpoch: number; createdAt: Date; body: string | null;
+    authorId: string; authorEpoch: number; viewerEpoch: number; version: number; createdAt: Date; body: string | null;
   }[]>`
     SELECT o."senderId" AS "authorId", o."senderEpoch" AS "authorEpoch", o."recipientEpoch" AS "viewerEpoch",
-      o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
+      a.version, o."createdAt", ${includeBody ? Prisma.sql`o.body` : Prisma.sql`NULL`} AS body
     ${currentParticipants}
     JOIN "WorldInboxEvent" o ON ${matchingOffer}
+    JOIN "Action" a ON a.id = e."actionId" AND a."workspaceId" = e."workspaceId" AND a."assigneeMemberId" = e."senderId"
     WHERE e."workspaceId" = ${workspaceId} AND e."senderId" = ${memberId} AND e."actionId" = ${actionId}
+      AND a.status IN ('OPEN', 'IN_PROGRESS') AND a."archivedAt" IS NULL AND a."duplicateOfActionId" IS NULL AND NOT a."isPrivate"
       AND e.kind = 'ACCEPT' AND o.body <> ''
       AND e."actionVersion" = (
         SELECT version FROM "WorkItemVersion"
@@ -275,7 +277,7 @@ export async function readAssignmentNote(actor: AppActor, workspaceId: string, a
   const directory = await readWorldDirectory(actor, workspaceId, { participants: ids, actionId });
   const task = directory.actions.find(a => a.id === actionId && a.assigneeId === viewer.id);
   const author = directory.people.find(p => p.id === offer.authorId);
-  if (!task || !author || directory.viewer.id !== viewer.id) return null;
+  if (!task || task.version !== offer.version || !author || directory.viewer.id !== viewer.id) return null;
   const seats = await participants(prisma, workspaceId, ids);
   if (!seats.some(p => p.id === viewer.id && p.practiceEpoch === offer.viewerEpoch)
     || !seats.some(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch)) return null;
