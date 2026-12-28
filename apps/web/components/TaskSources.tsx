@@ -1,9 +1,43 @@
 import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
-import { useFormatter, useTranslations } from "next-intl";
+import { useFormatter, useLocale, useTranslations } from "next-intl";
+import { holdQuestion } from "./world/hold";
 import styles from "./TaskSources.module.css";
 
-type Stock = NonNullable<NonNullable<WorldTask["batches"]>[number]["stock"]>;
+type Link = NonNullable<WorldTask["batches"]>[number];
+type Stock = NonNullable<Link["stock"]>;
+type Service = NonNullable<Link["service"]>;
+
+export function sourceChangeMessage(batches: WorldTask["batches"]) {
+  return batches?.some(link => link.service) ? "resultRequestChanged" : "resultBatchChanged";
+}
+
+function ServiceProgress({ service }: { service: Service }) {
+  const world = useTranslations("world");
+  const day = useTranslations("memberDay");
+  const locale = useLocale();
+  const { status, stage, serviceUpdate, requestedChange } = service;
+  const returned = serviceUpdate?.kind === "returned";
+  const label = status === "held" ? world("paused") :
+    status === "rejected" ? world("rejected") :
+    status === "shipped" ? day("completedInternally") :
+    returned ? day("changesRequested") : world("inProgress");
+  return <span className={styles.progress} data-held={status === "held" || returned || undefined}>
+    <strong>{label}</strong>
+    <bdi>{stage}</bdi>
+    {service.question && <span dir="auto">{holdQuestion(locale, service)}</span>}
+    {requestedChange && <span><strong>{day("reviewChange")}</strong><bdi>{requestedChange}</bdi></span>}
+    {returned && <span dir="auto">
+      {status === "held" && <strong>{day("changesRequested")}</strong>}
+      {serviceUpdate.note}
+    </span>}
+    {!returned && (serviceUpdate || requestedChange) && <span>
+      <strong>{day("handoffNoteLabel")}</strong>
+      <bdi>{serviceUpdate?.note ?? day("missingHandoff")}</bdi>
+    </span>}
+    {status === "shipped" && <span>{day("internalResult")}</span>}
+  </span>;
+}
 
 function StockProgress({ stock }: { stock: Stock }) {
   const world = useTranslations("world");
@@ -15,7 +49,7 @@ function StockProgress({ stock }: { stock: Stock }) {
     stock.status === "rejected" ? world("rejected") :
     stock.status === "shipped" ? world(stock.delivered ? "delivered" : stock.tracked ? "transit" : "untracked") :
     decision ? day(decision.kind === "release" ? "stockReleased" : "stockRework") : world("inProgress");
-  return <span className={styles.stock} data-held={stock.status === "held" || undefined}>
+  return <span className={styles.progress} data-held={stock.status === "held" || undefined}>
     <strong>{status}{stock.units > 0 && <> · {format.number(stock.units)} <bdi>{stock.unit}</bdi></>}</strong>
     <bdi>{stock.stage}</bdi>
     {(stock.question || decision) && <span dir="auto">{stock.question ?? decision?.note}</span>}
@@ -61,6 +95,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
               ? world("duePart", { count: `${format.number(batch.inbound.due)} ${batch.inbound.unit}` })
               : world("receivedStatus")}
           </span>}
+          {batch.service && <ServiceProgress service={batch.service} />}
           {batch.stock && <StockProgress stock={batch.stock} />}
           {t(newTab ? "openInWorldTab" : "openInWorld")}</span>
         <ArrowUpRight size={16} aria-hidden />

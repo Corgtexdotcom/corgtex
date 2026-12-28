@@ -3,7 +3,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
 import { TaskHandoff } from "../TaskHandoff";
-import { TaskSources } from "../TaskSources";
+import { sourceChangeMessage, TaskSources } from "../TaskSources";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -399,7 +399,7 @@ function TaskCompletion({ current, stale, busy, finish, children }: {
         aria-describedby="world-result-info" onChange={event => setDraft({ ...draft, text: event.target.value, batchRevision: current?.batchRevision })} />
     </label>
     <div id="world-result-info" className={s.stack}>
-      {review && <small className={s.warning} role="status">{t(changedBatch ? "resultBatchChanged" : changedTask ? "resultTaskChanged" : "changed")}</small>}
+      {review && <small className={s.warning} role="status">{t(changedBatch ? sourceChangeMessage(current?.batches) : changedTask ? "resultTaskChanged" : "changed")}</small>}
       {current?.next && <small className={s.warning}>{t("unfinished")}</small>}
       <small>{t("visibleResult")}</small>
     </div>

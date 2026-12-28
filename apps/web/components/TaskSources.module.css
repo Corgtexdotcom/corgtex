@@ -17,7 +17,7 @@ a.batch {
 .batch span { flex: 1; min-width: 0; }
 .batch strong { display: block; color: var(--text); }
 .batch .inbound { display: block; color: var(--text); font-weight: 400; }
-.batch .stock {
+.batch .progress {
   display: block;
   margin-block: 8px;
   padding-inline-start: 10px;
@@ -25,6 +25,6 @@ a.batch {
   color: var(--text);
   font-weight: 400;
 }
-.stock[data-held] { border-color: var(--warning); }
-.stock span { display: block; margin-top: 4px; }
+.progress[data-held] { border-color: var(--warning); }
+.progress span { display: block; margin-top: 4px; }
 .batch svg { flex-shrink: 0; }
