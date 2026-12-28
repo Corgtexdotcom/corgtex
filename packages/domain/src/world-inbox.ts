@@ -265,31 +265,27 @@ export async function hasAssignmentNote(actor: AppActor, workspaceId: string, ac
 
 export async function readAssignmentNote(actor: AppActor, workspaceId: string, actionId: string) {
   invariant(id.safeParse(actionId).success, 400, "INVALID_INPUT", "Invalid task.");
-  const result = await readWorkItemListSnapshot(actor, workspaceId, async release => {
-    const viewer = await requireViewer(release.db, actor, workspaceId);
-    const task = await release.db.action.findFirst({
-      where: { workspaceId, id: actionId, assigneeMemberId: viewer.id, status: { in: ["OPEN", "IN_PROGRESS"] },
-        archivedAt: null, duplicateOfActionId: null, isPrivate: false },
-    });
-    if (!task || !(await release.admit("Action", [task])).length) return null;
-    const offer = await assignedOffer(release.db, workspaceId, actionId, viewer.id, true);
-    if (!offer?.body || offer.viewerEpoch !== viewer.practiceEpoch) return null;
-    const people = await participants(release.db, workspaceId, [viewer.id, offer.authorId]);
-    const admitted = (await release.capture("Member", people)).records;
-    const profiles = await release.capture("User", admitted.map(p => p.user));
-    const author = admitted.find(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch);
-    if (!author || admitted.length !== 2 || profiles.records.length !== 2) return null;
-    return { viewer, offer, note: {
-      actionId, version: task.version, updatedAt: task.updatedAt.toISOString(),
-      author: taggedMemberName(author.id, author.user.displayName), body: offer.body, createdAt: offer.createdAt.toISOString(),
-    } };
-  }, "Action");
-  if (!result) return null;
   const viewer = await requireViewer(prisma, actor, workspaceId);
-  const [peer] = await participants(prisma, workspaceId, [result.offer.authorId]);
-  if (viewer.id !== result.viewer.id || viewer.practiceEpoch !== result.offer.viewerEpoch
-    || peer?.practiceEpoch !== result.offer.authorEpoch) return null;
-  return result.note;
+  const offer = await assignedOffer(prisma, workspaceId, actionId, viewer.id, true);
+  if (!offer?.body || offer.viewerEpoch !== viewer.practiceEpoch) return null;
+
+  // Use the conversation's directory projection to admit both profiles and
+  // the active task together, without loading unrelated members or chat.
+  const ids = [viewer.id, offer.authorId];
+  const directory = await readWorldDirectory(actor, workspaceId, { participants: ids, actionId });
+  const task = directory.actions.find(a => a.id === actionId && a.assigneeId === viewer.id);
+  const author = directory.people.find(p => p.id === offer.authorId);
+  if (!task || !author || directory.viewer.id !== viewer.id) return null;
+  const seats = await participants(prisma, workspaceId, ids);
+  if (!seats.some(p => p.id === viewer.id && p.practiceEpoch === offer.viewerEpoch)
+    || !seats.some(p => p.id === offer.authorId && p.practiceEpoch === offer.authorEpoch)) return null;
+  // A two-person roster does not know about namesakes in other conversations.
+  const tag = taggedMemberName(author.id, null);
+  return {
+    actionId, version: task.version, updatedAt: task.updatedAt,
+    author: author.name.endsWith(tag) ? author.name : `${author.name} ${tag}`,
+    body: offer.body, createdAt: offer.createdAt.toISOString(),
+  };
 }
 
 // A newer message in another thread can mask the disappearance of the open

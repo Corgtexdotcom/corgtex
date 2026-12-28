@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAction, getAction, returnActionToDraft, updateAction } from "./actions";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
-import { readWorld, readWorldUpdate, worldInboxSignal } from "./world";
+import { readWorld, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
 import { commandWorldInbox, hasIncomingWorldHandoff, readAssignmentNote, readMemberHandoffs, readWorldInbox } from "./world-inbox";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
