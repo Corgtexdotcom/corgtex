@@ -54,7 +54,7 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
       if (token !== request.current) return;
       if (latest.state === "saved") return close();
       setCurrent(latest);
-      if (previous && latest.state === "open") {
+      if (previous && latest.state === "open" && previous.stamp !== latest.stamp) {
         setReview(sourceChangeMessage(resultSources(previous), latest) ?? "resultTaskChanged");
       }
       if (previous || latest.state !== "open") requestAnimationFrame(() => warning.current?.focus());
@@ -71,7 +71,8 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
     event.preventDefault();
     if (!task || busy || failed || review) return;
     if (!field.current?.value.trim()) {
-      field.current?.focus();
+      field.current?.setCustomValidity(t("completionNote"));
+      field.current?.reportValidity();
       return;
     }
     const data = new FormData(event.currentTarget);
@@ -97,10 +98,11 @@ export function ActionCompletionDialog({ action, workspaceId, actionId, classNam
         {task && <>
           <a href={href} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{task.title}</a>
           {task.proposal && <TaskProposal base={base} proposal={task.proposal} newTab />}
-          <TaskSources base={base} batches={task.batches} newTab />
+          <TaskSources base={base} batches={task.batches} practices={[]} newTab />
           <label htmlFor={id}>{t("completionNote")}</label>
           <MarkdownEditor id={id} name="completedVia" placeholder={t("completionPlaceholder")} required rows={5}
-            textareaRef={field} disabled={busy || failed || !!review} />
+            textareaRef={field} onValueChange={() => field.current?.setCustomValidity("")}
+            disabled={busy || failed || !!review} />
           <label>{t("evidence")}
             <input name="evidenceFile" type="file" disabled={busy || failed || !!review}
               accept=".txt,.md,.csv,.json,.pdf,.docx,.png,.jpg,.jpeg,.webp" />

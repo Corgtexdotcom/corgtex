@@ -197,11 +197,14 @@ export function ActionMenu({
   // (the `submit` event only fires once required fields / patterns are satisfied).
   const handlePanelClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (isInsideChildDialog(event.currentTarget, target)) return;
     if (target.closest(".action-menu-panel") === event.currentTarget && target.closest("a[href]")) {
       requestAnimationFrame(close);
     }
   };
   const handlePanelSubmit = (event: React.FormEvent<HTMLDivElement>) => {
+    // A dialog can keep its draft open while the server checks a submission.
+    if (event.defaultPrevented && isInsideChildDialog(event.currentTarget, event.target)) return;
     if ((event.target as HTMLElement).closest(".action-menu-panel") === event.currentTarget) {
       requestAnimationFrame(close);
     }
@@ -267,6 +270,8 @@ export function ActionMenu({
             onClick={handlePanelClick}
             onSubmit={handlePanelSubmit}
             onBlur={(event) => {
+              // Disabling a pending submit button can blur to null inside a modal.
+              if (isInsideChildDialog(event.currentTarget, event.target)) return;
               const next = event.relatedTarget as Node | null;
               if (
                 !event.currentTarget.contains(next) &&

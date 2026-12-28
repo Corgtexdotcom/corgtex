@@ -66,7 +66,7 @@ describe.runIf(process.env.SHARED_INTERACTIONS_BROWSER_QA === "1")("Actions card
           const items = status && status !== "OPEN" ? [] : [{ ...actions[0], id: "synthetic-tension", upvotes: [], raisedByMember: member }];
           return { items, total: items.length };
         }
-        export async function listProposals() { return { items: [{ ...actions[0], id: "synthetic-proposal", ownerMemberId: member.id, ownerMember: member }] }; }
+        export async function listProposals() { return { items: [{ ...actions[0], id: "synthetic-proposal", updatedAt: new Date("2026-10-16T12:00:00Z"), ownerMemberId: member.id, ownerMember: member }] }; }
         export async function listAdviceRequestWindow() { return { items: [], complete: true, nextCursor: null }; }
         export async function listDeliberationEntriesForParents() { return new Map(); }
         export async function listProposalDecisionStates() { return new Map(); }

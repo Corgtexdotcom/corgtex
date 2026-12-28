@@ -1851,7 +1851,7 @@
     "circle": "Circle",
     "circleScope": "Circle",
     "resultUnconfirmed": "We couldn’t confirm the latest result. Check again before sending anything.",
-    "resultAlreadySaved": "This action already has a result. Your draft hasn’t replaced it.",
+    "resultAlreadySaved": "This action is complete. Check the saved result.",
     "completeActionTitle": "Complete action",
     "completionEvidence": "Completion evidence",
     "completionNote": "How was this completed?",
