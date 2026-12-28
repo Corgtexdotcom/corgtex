@@ -234,6 +234,9 @@ function ClientFollowup({ day, base }: Pick<SectionProps, "day" | "base">) {
                 <b className={styles.requestState}>{t("completedInternally")}</b>
                 {item.received > 1 && <span>{t("completedUnits", { done: item.units, total: item.received, unit: item.unit })}</span>}
                 <time dateTime={item.completedAt}>{time.format(new Date(item.completedAt))} UTC</time>
+                {item.clientDecision && <b className={styles.requestState}>
+                  {t(item.clientDecision === "accepted" ? "clientAccepted" : "clientChanges")}
+                </b>}
               </> : <>
                 <b className={styles.requestState}>{t("changesRequested")}</b>
                 <span dir="auto" className={styles.requestNote}>{item.change}</span>

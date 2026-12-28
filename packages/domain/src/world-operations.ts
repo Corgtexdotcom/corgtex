@@ -465,18 +465,35 @@ async function serviceUpdates(tx: Tx, workspaceId: string, ids: string[]) {
   return updates;
 }
 
+// For the most recent event e, recover the original completion even after
+// multiple client replies. Both the desk queue and the receipt use this clock.
+export const serviceCompletion = Prisma.sql`
+  LEFT JOIN LATERAL (
+    SELECT c.version, c."createdAt" FROM "WorldFlowEvent" c
+    WHERE e.command->>'kind' = 'recordClientReply' AND c."workspaceId" = e."workspaceId"
+      AND c."flowId" = e."flowId" AND c."batchId" = e."batchId" AND c.version < e.version
+      AND c.command->>'kind' IN ('advance', 'resolve')
+    ORDER BY c.version DESC LIMIT 1
+  ) completion ON true`;
+
 // The response to a correction and the file handed to the last desk can differ.
 // Both can predate recent activity. Look them up only for admitted results.
 async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
-  const ids = [...visible.values()].filter(b => b.serviceResult && (b.stage > 0 || b.reworks > 0)).map(b => b.id);
+  const ids = [...visible.values()].filter(b => b.serviceResult).map(b => b.id);
   if (!ids.length) return;
   const rows = await tx.$queryRaw<{
     id: string; command: Prisma.JsonValue; version: number | null; reply: Prisma.JsonValue; next: number | null;
     incoming: Prisma.JsonValue; incomingVersion: number | null;
+    client: Prisma.JsonValue; completedAt: Date | null;
   }[]>`
     SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next,
-      desk.command AS incoming, desk.version AS "incomingVersion"
+      desk.command AS incoming, desk.version AS "incomingVersion",
+      CASE WHEN e.command->>'kind' = 'recordClientReply' THEN e.command END AS client,
+      completion."createdAt" AS "completedAt"
     FROM "WorldBatch" b
+    JOIN "WorldFlowEvent" e ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId"
+      AND e."batchId" = b.id AND e.version = b.version
+    ${serviceCompletion}
     LEFT JOIN LATERAL (
       SELECT e.command, e.version FROM "WorldFlowEvent" e
       WHERE b.state->>'reworks' <> '0'
@@ -487,7 +504,7 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
     LEFT JOIN LATERAL (
       SELECT e.command, e.version FROM "WorldFlowEvent" e
       WHERE e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id
-        AND e.version > change.version AND e.version < b.version AND e.command->>'kind' = 'advance'
+        AND e.version > change.version AND e.version < COALESCE(completion.version, b.version) AND e.command->>'kind' = 'advance'
       ORDER BY e.version LIMIT 1
     ) sent ON true
     LEFT JOIN LATERAL (
@@ -500,9 +517,16 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
       ORDER BY e.version DESC LIMIT 1 OFFSET 1
     ) desk ON true
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed`;
-  for (const { id, command, version, reply, next, incoming, incomingVersion } of rows) {
+  for (const { id, command, version, reply, next, incoming, incomingVersion, client, completedAt } of rows) {
     const result = visible.get(id)?.serviceResult;
     if (!result) continue;
+    if (client) {
+      const record = parseRecord(worldOperationCommand.safeParse(client));
+      invariant(record.kind === "recordClientReply" && record.batchId === id && completedAt,
+        409, "INVALID_STATE", "Check the client reply and original completion.");
+      result.clientReply = { decision: record.decision, note: record.note, recordedAt: result.completedAt };
+      result.completedAt = completedAt.toISOString();
+    }
     const change = version === null ? undefined : serviceUpdate(command, id, version);
     if (change?.kind === "returned") {
       const note = next === null ? undefined : serviceUpdate(reply, id, next);
@@ -730,7 +754,9 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
       const original = partial.success ? { ...move, receiptBatchId: partial.data.receiptBatchId } : move;
       invariant(prior.actorMemberId === actorMemberId && isDeepStrictEqual(prior.command, original),
         409, "IDEMPOTENCY_CONFLICT", "Request was already used.");
-      return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
+      if (move.kind !== "recordClientReply") {
+        return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
+      }
     }
     const event = { workspaceId, actorMemberId, requestId, command: move };
     if (move.kind === "createFlow") {
@@ -756,11 +782,15 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     invariant(flow, 404, "NOT_FOUND", "Flow or batch unavailable.");
     const definition = parseRecord(flowDefinition.safeParse(flow.definition));
     await lockStageAuthority(tx, workspaceId, actorMemberId, definition.stages);
-    const access = await permissions(tx, actor, workspaceId, viewer, definition.stages);
+    // An administrator override cannot sign for the client desk. Load the
+    // caller’s live assignment under the same locks, including on a retry.
+    const reply = move.kind === "recordClientReply";
+    const access = await permissions(tx, actor, workspaceId, reply ? { ...viewer, admin: false } : viewer, definition.stages);
     invariant(definition.stages.every(access.readable), 404, "NOT_FOUND", "Flow or batch unavailable.");
     const old = row ? parseRecord(batchState.safeParse(row.state)) : null;
     const stage = definition.stages[old?.stage ?? 0];
     invariant(stage && access.canAct(stage), 403, "FORBIDDEN", "Only the current stage owner can act here.");
+    if (prior) return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
     invariant(!("version" in move) || move.version === row?.version, 409, "VERSION_CONFLICT",
       "Review the latest change before acting.");
     const { state, summary, portion } = nextWorldBatch(definition, old, move);
@@ -774,7 +804,7 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
       batchId = batch.id;
     } else {
       const updated = await tx.worldBatch.updateMany({
-        where: { workspaceId, flowId, id: move.batchId, version: move.version, closed: false },
+        where: { workspaceId, flowId, id: move.batchId, version: move.version, closed: reply },
         data: { version, state, closed },
       });
       invariant(updated.count === 1, 409, "VERSION_CONFLICT", "The batch has changed.");

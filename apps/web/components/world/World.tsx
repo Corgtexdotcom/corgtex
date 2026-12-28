@@ -535,7 +535,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           ? work(code === "OFFER_CLOSED" ? "closed" : code === "OFFER_PENDING" ? "duplicate"
             : code === "HANDOFF_TASK_UNAVAILABLE" ? "handoffGone" : code === "VERSION_CONFLICT" ? "staleTask"
             : needsRefresh ? "access" : "failedSave")
-          : (kind === "resolve" || (kind === "arrive" && needsRefresh)) && locale === "es"
+          : (kind === "resolve" || kind === "recordClientReply" || (kind === "arrive" && needsRefresh)) && locale === "es"
           ? t(response.status === 403 ? "ownerOnly" : response.status === 404 ? "missingBatch"
             : response.status === 409 ? "changedBatch" : "verifyDecision")
           : result.error?.message;
@@ -570,7 +570,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         ? { offerId: offer.id, receiptId: result.id, task } : undefined;
       const part = kind.startsWith("AGENT_") ? "agents" :
         acceptance || ["CHAT", "OFFER", "DECLINE", "WITHDRAW"].includes(kind) ? "inbox" :
-        ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve"].includes(kind) ? "operations" : undefined;
+        ["createFlow", "receive", "expect", "arrive", "reschedule", "advance", "hold", "resolve", "recordClientReply"].includes(kind) ? "operations" : undefined;
       const refreshed = await refresh(next, part, acceptance);
       if (stepActionId && !refreshed) setTaskRefresh(previous => previous + 1);
       if (completionId) {

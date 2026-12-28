@@ -303,6 +303,76 @@ describe("World production operations", () => {
     expect((await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup?.items)
       .toMatchObject([{ id: batchId, requester: "North Gallery", completedAt: done?.events.at(-1)?.at }]);
     expect((await readRoleWork(partner.actor, workspaceId, partner.memberId))?.followup).toBeNull();
+
+    // The administrator also holds Publish. Another holder can record a later
+    // response without replacing the proof, correction or original completion.
+    const changes = { kind: "recordClientReply", batchId, version: 7, requestId: randomUUID(),
+      decision: "changes", note: "Gallery called to request a wider caption." };
+    const savedReply = await command(admin.actor, workspaceId, changes);
+    expect(savedReply).toEqual({ flowId, batchId, version: 8 });
+    expect((await selection())?.serviceResult?.clientReply).toMatchObject({ decision: "changes", note: changes.note });
+    const acceptance = { ...changes, requestId: randomUUID(), decision: "accepted", note: "Gallery approved proof 8 by email." };
+    await expect(command(owner.actor, workspaceId, acceptance)).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    await command(owner.actor, workspaceId, { ...acceptance, version: 8 });
+    expect(await command(admin.actor, workspaceId, changes)).toEqual(savedReply);
+    const event = await prisma.worldFlowEvent.findUniqueOrThrow({
+      where: { workspaceId_requestId: { workspaceId, requestId: acceptance.requestId } },
+    });
+    expect(event.actorMemberId).toBe(owner.memberId);
+    const latest = await selection();
+    expect(latest?.version).toBe(9);
+    expect(latest?.serviceResult).toEqual({ ...done?.serviceResult,
+      clientReply: { decision: "accepted", note: acceptance.note, recordedAt: event.createdAt.toISOString() } });
+    const followup = (await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup;
+    expect(followup?.items).toMatchObject([{ id: batchId, completedAt: done?.serviceResult?.completedAt, clientDecision: "accepted" }]);
+    const otherView = await readWorldUpdate(partner.actor, workspaceId, { part: "operations", batchId });
+    const summaries = JSON.stringify([otherView, await links(partner), followup, latest?.events]);
+    expect(summaries).not.toContain(changes.note);
+    expect(summaries).not.toContain(acceptance.note);
+  });
+
+  it("limits responses to the active last desk on completed service work, including partial results", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const desk = create.stages[2];
+    const route = { ...create, stages: [desk] };
+    const { flowId } = await command(admin.actor, workspaceId, { ...route, finish: "complete" });
+    const { batchId } = await command(partner.actor, workspaceId, { ...receive(flowId), units: 4 });
+    if (!batchId) throw new Error("Missing request");
+    const reply = (version: number) => ({ kind: "recordClientReply", batchId, version, requestId: randomUUID(),
+      decision: "accepted", note: "Client accepted the three finished guides in writing." });
+    const submit = (move: object) => command(partner.actor, workspaceId, move);
+    await expect(submit(reply(1))).rejects.toMatchObject({ status: 409 });
+    await submit(advance(batchId, 1, 3));
+    await expect(submit(reply(2))).rejects.toMatchObject({ status: 409 });
+    await submit({ kind: "resolve", batchId, version: 2, decision: "release", note: "Three usable.", requestId: randomUUID() });
+    await expect(submit({ ...reply(3), note: " " })).rejects.toMatchObject({ status: 400 });
+    await expect(command(admin.actor, workspaceId, reply(3))).rejects.toMatchObject({ status: 403 });
+    const accepted = reply(3);
+    const [first, retry] = await Promise.all([submit(accepted), submit(accepted)]);
+    expect(retry).toEqual(first);
+    expect(await prisma.worldFlowEvent.count({ where: { workspaceId, batchId } })).toBe(4);
+    expect(await prisma.worldBatch.findUniqueOrThrow({ where: { id: batchId } })).toMatchObject({
+      closed: true, version: 4, state: { units: 3, received: 4, scrap: 1, status: "shipped" },
+    });
+    const result = async (person: typeof owner) =>
+      (await read(person.actor, workspaceId, visible, { batchId })).selectedBatch?.serviceResult;
+    const transfer = await reassignRole(admin.actor, { workspaceId, roleId: desk.roleId!,
+      fromMemberId: partner.memberId, toMemberId: owner.memberId });
+    expect(await result(partner)).toBeUndefined();
+    await expect(submit(reply(4))).rejects.toMatchObject({ status: 403 });
+    expect((await result(owner))?.clientReply?.note).toBe(accepted.note);
+    await prisma.roleAssignment.update({ where: { id: transfer.assignedAssignmentId }, data: { expiresAt: new Date(0) } });
+    expect(await result(owner)).toBeUndefined();
+    await expect(command(owner.actor, workspaceId, reply(4))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("does not let a shipment stand in for a completed service request", async () => {
+    const { workspaceId, admin, owner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [create.stages[0]] });
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    await command(owner.actor, workspaceId, advance(batchId, 1));
+    await expect(command(owner.actor, workspaceId, { kind: "recordClientReply", batchId, version: 2,
+      requestId: randomUUID(), decision: "accepted", note: "Delivery confirmed." })).rejects.toMatchObject({ status: 409 });
   });
 
   it("follows another desk’s correction through completion without inheriting earlier notes or write access", async () => {
