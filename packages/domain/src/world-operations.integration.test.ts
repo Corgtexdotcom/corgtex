@@ -192,6 +192,34 @@ describe("World production operations", () => {
     expect((await stock(owner))?.items).toHaveLength(3);
   });
 
+  it("shows the current physical hold decision at the receiving stage and retires it on the next move", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    const selected = async (viewer: typeof owner) =>
+      (await read(viewer.actor, workspaceId, visible, { batchId })).selectedBatch;
+    const hold = (version: number) => command(owner.actor, workspaceId, {
+      kind: "hold", requestId: randomUUID(), batchId, version, question: "Check seal",
+    });
+    const resolve = (version: number, decision: string, note: string) => command(owner.actor, workspaceId, {
+      kind: "resolve", requestId: randomUUID(), batchId, version, decision, note,
+    });
+    await hold(1);
+    await resolve(2, "release", "Seal verified");
+    expect(await selected(owner)).toMatchObject({ assignedStock: true, stage: 0,
+      stockDecision: { kind: "release", note: "Seal verified" } });
+    expect((await selected(partner))?.assignedStock).toBeUndefined();
+    await command(owner.actor, workspaceId, advance(batchId, 3));
+    expect((await selected(owner))?.stockDecision).toBeUndefined();
+    await hold(4);
+    await resolve(5, "rework", "Replace damaged seal");
+    expect(await selected(owner)).toMatchObject({ assignedStock: true, stage: 0,
+      stockDecision: { kind: "rework", note: "Replace damaged seal" } });
+    await hold(6);
+    expect((await selected(owner))?.stockDecision).toBeUndefined();
+    expect((await selected(owner))?.assignedStock).toBeUndefined();
+  });
+
   it("carries corrections and responses between the current service roles until completion", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, {
@@ -577,6 +605,8 @@ describe("World production operations", () => {
       sourceBatchId: batchId, status: "active", received: 60, units: 60, canAct: true, label: "Run 24 · 1–60",
     });
     expect((await read(owner.actor, workspaceId, visible.slice(0, 1), { batchId: stockId })).selectedBatch).toBeNull();
+    const stock = async () => (await read(owner.actor, workspaceId, visible, { batchId: stockId })).selectedBatch;
+    expect(await stock()).toMatchObject({ assignedStock: true, sourceDue: 40 });
     await submit(advance(stockId, 1, 60));
 
     // Make both the original order and the first receipt older than the visible history.
@@ -605,6 +635,7 @@ describe("World production operations", () => {
     expect(final.deliveries).toEqual([]);
     expect(final.selectedBatch).toMatchObject({ status: "active", received: 25, units: 25, expectedUnits: 100 });
     expect(final.batches).toHaveLength(3);
+    expect(await stock()).toMatchObject({ assignedStock: true, sourceDue: 0 });
     expect(final.flows[0].totals).toMatchObject({ received: 100, inProgress: 100, scrap: 0 });
     expect(final.flows[0].totals.stages.slice(0, 2)).toEqual([
       { active: 2, held: 0, units: 40 }, { active: 1, held: 0, units: 60 },

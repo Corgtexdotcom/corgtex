@@ -53,7 +53,7 @@ describe("Focus delivery", () => {
     });
   });
 
-  it("follows the inspector's assigned lot even without a trip, and clears it on transfer or resolution", async () => {
+  it("follows the inspector's assigned lot even without a trip, and clears it on transfer or an inconsistent proposal", async () => {
     const held = { ...batch, delivery: undefined, status: "held", sourceBatchId: "source",
       question: "Inspect the grain.", proposedUnits: 9, received: 12 };
     const fetch = vi.fn();
@@ -67,6 +67,29 @@ describe("Focus delivery", () => {
     select({ delivery: { ...delivery, arrivedAt: delivery.eta }, sourceBatchId: undefined, proposedUnits: null });
     expect(await read()).toMatchObject({ direction: "held", proposedUnits: null });
     for (const change of [{ canAct: false }, { status: "active", question: null }, { id: "other" }]) {
+      select(change);
+      expect(await read()).toBeNull();
+    }
+  });
+
+  it("keeps released stock separate from the supplier balance and the sibling still on hold", async () => {
+    const decision = { kind: "release", note: "Pallet A seal verified." };
+    const sibling = { id: "second", label: "Oak 13–24", units: 12, stage: 0, question: "Inspect pallet B." };
+    const active = { ...batch, status: "active", assignedStock: true, question: null, proposedUnits: null,
+      received: 12, scrap: 0, delivery: undefined, stockDecision: decision };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const select = (change: object) => fetch.mockResolvedValueOnce(Response.json({
+      ...result, changes: { flows, selectedBatch: { ...active, ...change } },
+    }));
+    select({ sourceBatchId: "source", sourceDue: 8, sourceHolds: { units: 12, items: [sibling], page: 1, pages: 1 } });
+    expect(await read()).toMatchObject({ direction: "stock", supplier: "Forest", stage: "Intake", units: 12,
+      decision, remaining: 8, sourceBatchId: "source", holds: { units: 12, items: [{ ...sibling, stage: "Intake" }] } });
+    select({ delivery: { ...delivery, arrivedAt: delivery.eta }, stockDecision: undefined,
+      receipts: { balance: { due: 0, holds: [] }, holds: { page: 1, pages: 1, items: [] } } });
+    expect(await read()).toMatchObject({ direction: "stock", remaining: 0, decision: undefined });
+    for (const change of [{ assignedStock: undefined }, { canAct: false }, { proposedUnits: 8 }, { delivery },
+      { delivery: { ...delivery, direction: "outbound", arrivedAt: delivery.eta } }]) {
       select(change);
       expect(await read()).toBeNull();
     }

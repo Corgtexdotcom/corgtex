@@ -471,6 +471,8 @@ function ReceiptLinks(props: BatchProps) {
   const { batch, flow, base, flowPage = 1 } = props;
   const link = (id: string) => `${base}/world?batchId=${encodeURIComponent(id)}&flowPage=${flowPage}`;
   if (batch.sourceBatchId && base) return <>
+    {batch.status === "active" && batch.sourceDue !== undefined &&
+      <small>{t("due")} · {count(batch.sourceDue)} {flow.unit}</small>}
     <a href={link(batch.sourceBatchId)}>{t("source")}</a>
     {props.changeReceipts && <PartialReceipts {...props} link={link} />}
   </>;
@@ -554,6 +556,11 @@ function BatchDetails(props: BatchProps) {
     {batch.scrap > 0 && <small className={s.muted}>
       {t(service ? "incomplete" : "loss", { units: count(batch.scrap), unit: flow.unit })}
     </small>}
+    {batch.stockDecision && <div className={s.block}>
+      <h3>{day(batch.stockDecision.kind === "release" ? "stockReleased" : "stockRework")}</h3>
+      <p dir="auto">{batch.stockDecision.note}</p>
+    </div>}
+    {batch.assignedStock && <BatchFocusLink {...props} />}
     {service && batch.serviceResult && <div className={s.block} data-service-result>
       <h3>{day("completedInternally")}</h3>
       <time dateTime={batch.serviceResult.completedAt}>

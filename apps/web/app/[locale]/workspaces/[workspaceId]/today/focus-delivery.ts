@@ -56,14 +56,21 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
     return { ...work, direction: "held", supplier: batch.supplier, units: batch.units, question: batch.question,
       proposedUnits: batch.proposedUnits, minYield: stage.minYield, sourceBatchId: batch.sourceBatchId } as const;
   }
-  if (!batch.delivery || (arrivedAt && !confirmed) || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
-  const { direction, eta, destination, carrier } = batch.delivery;
   const related = deliveryHolds(batch);
   const holds = related && {
     ...related, items: related.items.map(lot => ({
       ...lot, stage: flow.stages[lot.stage].name, minYield: flow.stages[lot.stage].minYield,
     })),
   };
+  if (batch.status === "active" && batch.assignedStock && batch.units > 0 && batch.question === null
+    && batch.proposedUnits === null && (!batch.delivery || (batch.delivery.direction === "inbound"
+      && arrivedAt && Number.isFinite(Date.parse(arrivedAt))))) {
+    return { ...work, direction: "stock", units: batch.units, received: batch.received, scrap: batch.scrap,
+      supplier: batch.supplier, sourceBatchId: batch.sourceBatchId, remaining: batch.sourceDue ?? batch.receipts?.balance.due,
+      decision: batch.stockDecision, holds } as const;
+  }
+  if (!batch.delivery || (arrivedAt && !confirmed) || !Number.isFinite(Date.parse(batch.delivery.eta))) return null;
+  const { direction, eta, destination, carrier } = batch.delivery;
   const route = { ...work, eta, etaPassed: Date.now() >= Date.parse(eta), carrier, holds };
   if (direction === "outbound" && batch.status === "shipped" && destination) {
     const receipt = confirmed ? { arrivedAt, received: batch.received, scrap: batch.scrap } : undefined;

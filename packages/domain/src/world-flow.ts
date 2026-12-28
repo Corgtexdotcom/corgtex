@@ -94,6 +94,9 @@ export type WorldBatch = WorldBatchState & {
   canReviewDelivery?: true;
   // The current dispatch role can follow up without reopening a closed lot.
   untrackedDispatchAt?: string;
+  // A World override alone does not put active stock in personal Focus.
+  assignedStock?: true;
+  stockDecision?: { kind: "release" | "rework"; note: string };
   serviceUpdate?: ServiceUpdate;
   // The change being checked on this resubmission, even without a handoff note.
   requestedChange?: string;
@@ -110,6 +113,7 @@ export type WorldBatch = WorldBatchState & {
   latestReceiptBatchId?: string;
   receipts?: ReceiptPage;
   // Only for a selected split delivery or portion, outside the full receipt ledger.
+  sourceDue?: number;
   sourceHolds?: ReceiptPage["holds"] & { units: number };
   dispatchEta?: string;
   // Only on an explicitly selected batch, for this viewer's requested receipt.

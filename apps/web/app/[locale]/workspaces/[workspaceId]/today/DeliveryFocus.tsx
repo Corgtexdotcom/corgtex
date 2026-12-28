@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useLocale } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { holdQuestion } from "@/components/world/hold";
 import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
@@ -22,9 +22,9 @@ function Estimate({ label, value }: { label: string; value: string }) {
 
 type Trip = Extract<Delivery, { direction: "inbound" | "outbound" }>;
 
-function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
+function HeldLots({ holds, unit, worldLink, focusLink, paged, siblings }: {
   holds: NonNullable<Trip["holds"]>; unit: string; worldLink: (id: string) => string; focusLink: string; paged: boolean;
-  outbound: boolean;
+  siblings: boolean;
 }) {
   const locale = useLocale();
   const t = focusCopy(locale).delivery;
@@ -37,8 +37,8 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
     }
   }, [paged]);
   return <section className={styles.holds} aria-labelledby="held-lots">
-    <h2 id="held-lots" tabIndex={-1} ref={heading}>{outbound ? t.otherHolds : t.onHold} · {holds.units.toLocaleString(locale)} {unit}</h2>
-    {outbound && <p>{t.sameDelivery}</p>}
+    <h2 id="held-lots" tabIndex={-1} ref={heading}>{siblings ? t.otherHolds : t.onHold} · {holds.units.toLocaleString(locale)} {unit}</h2>
+    {siblings && <p>{t.sameDelivery}</p>}
     {holds.items.map(lot => <a key={lot.id} className={styles.lot} href={worldLink(lot.id)}>
       <span>
         <strong dir="auto">{lot.label}</strong>
@@ -57,6 +57,7 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, outbound }: {
 
 export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: requestedPage, holdPage }: DeliverySelection & { base: string }) {
   const locale = useLocale();
+  const day = useTranslations("memberDay");
   const { delivery: t, mine } = focusCopy(locale);
   const [delivery, setDelivery] = useState<Delivery | "error">();
   const flowPage = delivery && delivery !== "error" ? delivery.flowPage : requestedPage;
@@ -70,8 +71,10 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
   const review = held ?? service;
   const receipt = trip?.direction === "outbound" ? trip.receipt : undefined;
   const untracked = delivery && delivery !== "error" && delivery.direction === "untracked" ? delivery : null;
-  const lot = receipt ?? untracked;
-  const source = trip?.direction === "outbound" ? trip : untracked;
+  const stock = delivery && delivery !== "error" && delivery.direction === "stock" ? delivery : null;
+  const lot = receipt ?? untracked ?? stock;
+  const source = trip?.direction === "outbound" ? trip : untracked ?? stock;
+  const holds = trip?.holds ?? stock?.holds;
   useEffect(() => watchVisiblePage(async signal => {
     try {
       const current = await loadFocusDelivery({ workspaceId, memberId, batchId, flowPage: requestedPage, holdPage }, signal);
@@ -98,6 +101,14 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
         {untracked && <div className={styles.decision} data-untracked-detail>
           <p>{t.noReceipt}</p>
           <a href={worldLink(batchId)}>{t.findDispatch}<ChevronRight size={16} aria-hidden /></a>
+        </div>}
+        {stock && <div className={styles.decision}>
+          <strong>{stock.units.toLocaleString(locale)} {stock.unit} · {stock.stage}</strong>
+          {stock.decision && <div>
+            <strong>{day(stock.decision.kind === "release" ? "stockReleased" : "stockRework")}</strong>
+            <p dir="auto">{stock.decision.note}</p>
+          </div>}
+          <a href={worldLink(batchId)}>{t.review}<ChevronRight size={16} aria-hidden /></a>
         </div>}
         {review && <div className={styles.decision}>
           <strong>{(!service || review.units > 1) && `${review.units.toLocaleString(locale)} ${review.unit} · `}{review.stage}</strong>
@@ -133,9 +144,12 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
             {delivery.received !== undefined &&
               <div><dt>{t.received}</dt><dd>{delivery.received.toLocaleString(locale)} {delivery.unit}</dd></div>}
           </>}
-          {trip?.holds && trip.holds.units > 0 && <div>
-            <dt>{trip.direction === "outbound" ? t.otherHolds : t.onHold}</dt>
-            <dd><a href="#held-lots">{trip.holds.units.toLocaleString(locale)} {trip.unit}
+          {stock && stock.remaining !== undefined && <div>
+            <dt>{t.remaining}</dt><dd>{stock.remaining.toLocaleString(locale)} {stock.unit}</dd>
+          </div>}
+          {holds && holds.units > 0 && <div>
+            <dt>{source ? t.otherHolds : t.onHold}</dt>
+            <dd><a href="#held-lots">{holds.units.toLocaleString(locale)} {delivery.unit}
               <ChevronRight size={16} aria-hidden /></a></dd>
           </div>}
           {(service || completed) && <div><dt>{t.requester}</dt><dd dir="auto">{(service ?? completed)?.requester}</dd></div>}
@@ -168,9 +182,9 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
           <ServiceResultNotes result={completed.result} stage={completed.stage} />
           <a href={worldLink(batchId)}>{t.viewActivity}<ChevronRight size={16} aria-hidden /></a>
         </div>}
-        {trip?.holds && trip.holds.units > 0 &&
-          <HeldLots holds={trip.holds} unit={trip.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage}
-            outbound={trip.direction === "outbound"} />}
+        {holds && holds.units > 0 &&
+          <HeldLots holds={holds} unit={delivery.unit} worldLink={worldLink} focusLink={focusLink} paged={!!holdPage}
+            siblings={!!source} />}
       </>}
     </section>
     {delivery && delivery !== "error" && !!delivery.followUps?.length &&
