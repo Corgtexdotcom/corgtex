@@ -159,11 +159,17 @@ it("checks a new decision on the same proposal text before accepting a task resu
   expect(current).toMatchObject({ updatedAt: before.updatedAt, version: before.version, discussionRevision: before.discussionRevision,
     proposal: { state: "ADOPTED", version: before.proposal.version } });
   expect(current.proposal?.revision).not.toBe(result.expectedProposalRevision);
+  const saveDialog = (proposalRevision?: string) => updateAction(partner.actor, {
+    workspaceId, actionId, status: "COMPLETED", completedVia: "Old result", expectedVersion: before.version,
+    completionReview: { updatedAt: before.updatedAt, proposalRevision },
+  });
+  await expect(saveDialog(result.expectedProposalRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   await expect(commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
     kind: "COMPLETE", actionId, ...result,
   } })).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   expect((await complete()).status).toBe(409);
   expect((await complete(current.proposal?.revision)).status).toBe(200);
+  await expect(saveDialog(current.proposal?.revision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
 });
 
 it("works on one assigned action, with the same discussion, edits and completion note as Actions", async () => {

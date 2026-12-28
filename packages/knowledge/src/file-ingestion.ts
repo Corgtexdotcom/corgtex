@@ -524,7 +524,10 @@ export async function ingestFile(actor: AppActor, params: ProducerLineageParams 
   documentMetadata?: Record<string, unknown>;
   ingestionGuidanceMd?: string;
   duplicateGuard?: DuplicateGuardOptions | null;
-}) {
+}, attach?: (tx: Prisma.TransactionClient, insert: () => Promise<string>) => Promise<void>) {
+  if (attach && params.duplicateGuard) {
+    throw new AppError(400, "INVALID_INPUT", "An atomic attachment requires a new upload.");
+  }
   params = { ...params, documentMetadata: params.documentMetadata ? structuredClone(params.documentMetadata) : undefined,
     lineageInputs: params.lineageInputs?.map(input => ({ ...input })), lineageRoots: params.lineageRoots?.map(root => ({ ...root })) };
   const membership = await requireWorkspaceMembership({
@@ -641,8 +644,7 @@ export async function ingestFile(actor: AppActor, params: ProducerLineageParams 
   await defaultStorage.put(storageKey, fileBuffer, { contentType: params.mimeType });
 
   try {
-    return await prisma.$transaction(async (tx) => {
-      await lockAndAssertTrialStorageCapacity(tx, params.workspaceId, size);
+    const persist = async (tx: Prisma.TransactionClient) => {
       // 3. Create Document mapping
       const documentReceipt = await prepareProducerLineage({ tx, actor, workspaceId: params.workspaceId, capture: params });
       if (documentReceipt.mode === "UNKNOWN") throw new AppError(409, "UNKNOWN_LINEAGE", "File inputs need a complete producer receipt.");
@@ -746,6 +748,20 @@ export async function ingestFile(actor: AppActor, params: ProducerLineageParams 
       ]);
 
       return { document, source: brainSource };
+    };
+    return await prisma.$transaction(async tx => {
+      await lockAndAssertTrialStorageCapacity(tx, params.workspaceId, size);
+      if (!attach) return persist(tx);
+      // Let the parent acquire its locks and check the observed revisions
+      // before inserting either record. A conflict rolls back both and
+      // follows the same unique-blob cleanup path as any failed ingestion.
+      let saved: Awaited<ReturnType<typeof persist>> | undefined;
+      await attach(tx, async () => {
+        saved = await persist(tx);
+        return saved.document.id;
+      });
+      if (!saved) throw new AppError(409, "INVALID_STATE", "Upload was not attached.");
+      return saved;
     });
   } catch (error) {
     await defaultStorage.delete(storageKey).catch(() => undefined);

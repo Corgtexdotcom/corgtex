@@ -6,6 +6,9 @@ import { asString, asOptional, asOptionalInt, duplicateGuardFromFormData, refres
 import {
   AppError,
   actionRequestSource,
+  getAction,
+  requireWorkspaceMembership,
+  resolveWorkspaceModuleAccess,
   createAction,
   createActionChecklistItem,
   createAdviceRequest,
@@ -20,7 +23,7 @@ import {
   updateDeliberationEntry,
   upsertWorkspaceExternalResourceFromUrl
 } from "@corgtex/domain";
-import type { AdviceRequestAudienceType, AdviceRequestPreferredChannel } from "@prisma/client";
+import type { AdviceRequestAudienceType, AdviceRequestPreferredChannel, Prisma } from "@prisma/client";
 import type { WorkItemEditActionState } from "@/lib/components/WorkItemEditForm";
 import { uploadWorkItemEvidenceDocument } from "../work-item-evidence-upload";
 import { redirect } from "next/navigation";
@@ -65,11 +68,6 @@ function expectedVersionFromForm(formData: FormData) {
   return expectedVersion;
 }
 
-function hasEvidenceFile(formData: FormData) {
-  const evidenceFile = formData.get("evidenceFile");
-  return evidenceFile instanceof File && evidenceFile.size > 0;
-}
-
 export async function createActionAction(formData: FormData) {
   const _demoGuardWsId = formData.get("workspaceId") as string;
   if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
@@ -103,8 +101,8 @@ export async function createActionAction(formData: FormData) {
 export async function updateActionAction(formData: FormData) {
   const expectedVersion = actionContentExpectedVersion(formData);
   const status = asOptional(formData, "status") as "DRAFT" | "OPEN" | "IN_PROGRESS" | "COMPLETED" | null;
-  if (expectedVersion !== undefined && status === "COMPLETED" && hasEvidenceFile(formData)) {
-    throw new AppError(400, "INVALID_INPUT", "Submit content edits and completion evidence separately.");
+  if (status === "COMPLETED" || formData.has("completedVia")) {
+    throw new AppError(400, "INVALID_INPUT", "Use the Action completion dialog to record a result.");
   }
   const _demoGuardWsId = formData.get("workspaceId") as string;
   if (_demoGuardWsId) await enforceDemoGuard(_demoGuardWsId);
@@ -112,15 +110,6 @@ export async function updateActionAction(formData: FormData) {
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
   const actionId = asString(formData, "actionId");
-  const evidenceDocumentIds = status === "COMPLETED"
-    ? await uploadWorkItemEvidenceDocument(actor, {
-      workspaceId,
-      formData,
-      entityType: "Action",
-      entityId: actionId,
-      purpose: "completion_evidence",
-    })
-    : [];
   try {
     await updateAction(actor, {
       workspaceId,
@@ -132,8 +121,6 @@ export async function updateActionAction(formData: FormData) {
       dueAt: formData.has("dueAt") ? asOptionalDate(formData, "dueAt") : undefined,
       priority: formData.has("priority") ? (asOptionalInt(formData, "priority") ?? 0) : undefined,
       status: status ?? undefined,
-      completedVia: asOptional(formData, "completedVia") ?? undefined,
-      evidenceDocumentIds,
     });
   } catch (error) {
     if (expectedVersion !== undefined && error instanceof AppError && error.code === "VERSION_CONFLICT") {
@@ -142,6 +129,61 @@ export async function updateActionAction(formData: FormData) {
     throw error;
   }
   refresh(workspaceId);
+}
+
+// Read only the selected Action when its dialog opens, including on the board.
+// This is collaborative work. Focus and World have separate assignment rules.
+export async function actionCompletionAction(workspaceId: string, actionId: string, formData?: FormData) {
+  try {
+    const actor = await requirePageActor();
+    async function read() {
+      const action = await getAction(actor, { workspaceId, actionId, includeTaskProposal: true, includeTaskSources: true });
+      if (action.duplicateOfActionId) return { state: "unavailable" } as const;
+      if (action.status === "COMPLETED") return { state: "closed" } as const;
+      const member = action.taskProposal && await requireWorkspaceMembership({ actor, workspaceId });
+      const access = member && await resolveWorkspaceModuleAccess({ workspaceId, memberId: member.id, role: member.role });
+      const proposal = (access?.proposals ?? "none") === "none" ? null : action.taskProposal ?? null;
+      const { title, version, taskBatches: batches, taskBatchRevision: batchRevision } = action;
+      const { taskPractices: practices, taskPracticeRevision: practiceRevision } = action;
+      const updatedAt = action.updatedAt.toISOString();
+      const stamp = JSON.stringify([version, updatedAt, action.status, batchRevision, proposal?.revision, practiceRevision]);
+      return { state: "open", title, version, updatedAt, batches, batchRevision, proposal, practices, practiceRevision, stamp } as const;
+    }
+    if (formData) await enforceDemoGuard(workspaceId);
+    // Reject obsolete drafts before ingesting evidence. The domain checks the
+    // same sources again under lock, including changes during an upload.
+    const current = await read();
+    if (!formData || current.state !== "open" || current.stamp !== formData.get("stamp")) return current;
+    const completedVia = asOptional(formData, "completedVia");
+    if (!completedVia) throw new AppError(400, "INVALID_INPUT", "A result is required.");
+    const save = async (tx?: Prisma.TransactionClient, insertEvidence?: () => Promise<string>) => {
+      await updateAction(actor, {
+        workspaceId, actionId, status: "COMPLETED", completedVia, _tx: tx,
+        expectedVersion: current.version,
+        completionReview: {
+          updatedAt: current.updatedAt, batchRevision: current.batchRevision, proposalRevision: current.proposal?.revision,
+          practiceRevision: current.practiceRevision, insertEvidence,
+        },
+      });
+    };
+    try {
+      const documents = await uploadWorkItemEvidenceDocument(actor, {
+        workspaceId, formData, entityType: "Action", entityId: actionId, purpose: "completion_evidence", attach: save,
+      });
+      if (!documents.length) await save();
+    } catch (error) {
+      if (error instanceof AppError && error.status === 409 && ["VERSION_CONFLICT", "SOURCE_CHANGED"].includes(error.code)) return await read();
+      throw error;
+    }
+    refresh(workspaceId);
+    return { state: "saved" } as const;
+  } catch (error) {
+    if (error instanceof AppError && ["STORAGE_LIMIT_EXCEEDED", "TRIAL_STORAGE_LIMIT_EXCEEDED"].includes(error.code)) {
+      return { state: "storage" } as const;
+    }
+    if (error instanceof AppError && [403, 404].includes(error.status)) return { state: "unavailable" } as const;
+    throw error;
+  }
 }
 
 export async function editActionAction(

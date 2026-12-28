@@ -140,11 +140,11 @@ export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks
 // The caller has locked the assigned Action. Hold its sources through
 // completion so a concurrent review cannot slip past the check.
 export async function requireTaskBatchRevision(
-  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string,
+  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string, linked?: string[],
 ) {
   let current: string | undefined;
   if (worldEnabledForWorkspace(workspaceId)) {
-    const { batches } = await taskOrigins(workspaceId, actionId, actor, tx);
+    const batches = linked ?? (await taskOrigins(workspaceId, actionId, actor, tx)).batches;
     if (batches.length) {
       await tx.$queryRaw`SELECT id FROM "WorldBatch"
         WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;

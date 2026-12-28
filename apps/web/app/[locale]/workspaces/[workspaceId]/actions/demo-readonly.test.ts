@@ -60,7 +60,7 @@ vi.mock("@/lib/components/MarkdownEditor", () => ({
   MarkdownEditor: ({ name }: { name: string }) => React.createElement("textarea", { name }),
 }));
 vi.mock("../actions", () => ({
-  createActionAction: vi.fn(), updateActionAction: vi.fn(), deleteActionAction: vi.fn(),
+  actionCompletionAction: vi.fn(), createActionAction: vi.fn(), updateActionAction: vi.fn(), deleteActionAction: vi.fn(),
   publishActionAction: vi.fn(), returnActionToDraftAction: vi.fn(),
   editActionAction: vi.fn(), attachActionExternalResourceAction: vi.fn(),
   createActionChecklistItemAction: vi.fn(), deleteActionChecklistItemAction: vi.fn(),

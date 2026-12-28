@@ -20,9 +20,10 @@ import { requireDraftManager, requireCreationInputRoots } from "./draft-permissi
 import { requireCollaborativeWorkItemEditor } from "./collaborative-permissions";
 import { resolveWorkspaceProposalLink } from "./proposal-links";
 import { taskOrigins } from "./task-origins";
-import { decisionWorkEnabled, taskPracticeLinks } from "./practices";
+import { decisionWorkEnabled, practiceRevision, taskPracticeLinks } from "./practices";
 import { worldEnabledForWorkspace } from "./world-directory";
-import { batchRevision, taskBatchLinks } from "./world-operations";
+import { resolveWorkspaceModuleAccess } from "./module-access";
+import { batchRevision, requireTaskBatchRevision, taskBatchLinks } from "./world-operations";
 import { captureImmutableArtifactInputProof, readableArtifactIds } from "./source-lineage";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
 import { createWorkItemEvidenceLinks } from "./work-item-evidence";
@@ -634,7 +635,7 @@ async function readAction(actor: AppActor, params: {
     proposal: proposal ? { id: proposal.id, title: proposal.title } : null,
     ...(params.includeTaskProposal && { taskProposal: taskProposalLink(params.workspaceId, proposal) }),
     ...(params.includeTaskAgreement && { taskAgreement }),
-    ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskReviews, hasPrivateNote }),
+    ...(params.includeTaskSources && { taskBatches, taskBatchRevision: batchRevision(taskBatches), taskPractices, taskPracticeRevision: practiceRevision(taskPractices), taskReviews, hasPrivateNote }),
   });
 }
 
@@ -1129,6 +1130,13 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
   isPrivate?: boolean;
   completedVia?: string | null;
   evidenceDocumentIds?: string[] | null;
+  completionReview?: {
+    updatedAt: string;
+    batchRevision?: string;
+    proposalRevision?: string;
+    practiceRevision?: string;
+    insertEvidence?: () => Promise<string>;
+  };
   expectedVersion?: number;
   _membership?: import("@corgtex/shared").MembershipSummary | null;
   _tx?: Prisma.TransactionClient;
@@ -1137,10 +1145,16 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
     actor,
     workspaceId: params.workspaceId,
     resolvedMembership: params._membership,
+    tx: params._tx,
   });
 
   const run = async (tx: Prisma.TransactionClient) => {
     await acquireWorkItemAdvisoryLock(tx, "Action", params.actionId);
+    const review = params.completionReview;
+    if (review) {
+      // Checklist changes can touch updatedAt without taking the advisory lock.
+      await tx.$queryRaw`SELECT id FROM "Action" WHERE id = ${params.actionId} AND "workspaceId" = ${params.workspaceId} FOR UPDATE`;
+    }
     const action = await tx.action.findUnique({
       where: { id: params.actionId },
     });
@@ -1150,6 +1164,24 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
       404, "NOT_FOUND", "Action not found.");
 
     invariant(!action.archivedAt && !action.duplicateOfActionId, 400, "INVALID_STATE", "Archived or resolved duplicate actions cannot be edited.");
+
+    if (review) {
+      invariant(params.status === "COMPLETED" && action.status !== "COMPLETED" &&
+        action.updatedAt.toISOString() === review.updatedAt && action.version === params.expectedVersion,
+      409, "SOURCE_CHANGED", "Check the current Action before completing it.");
+      const current = await requireWorkspaceOperation({ actor, workspaceId: params.workspaceId, operation: "update_action", tx });
+      const shared = !action.isPrivate && action.status !== "DRAFT";
+      const origins = shared && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
+        ? await taskOrigins(params.workspaceId, action.id, actor, tx) : null;
+      await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision, origins?.batches ?? []);
+      const practices = await taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? [], tx);
+      invariant(practiceRevision(practices) === review.practiceRevision, 409, "SOURCE_CHANGED", "Review the current decision.");
+      const access = action.proposalId && current ? await resolveWorkspaceModuleAccess({
+        workspaceId: params.workspaceId, memberId: current.id, role: current.role, db: tx,
+      }) : null;
+      await requireTaskProposalRevision(tx, actor, params.workspaceId,
+        (access?.proposals ?? "none") === "none" ? null : action.proposalId, review.proposalRevision);
+    }
 
     const data: Record<string, unknown> = {};
     const editsContent = params.title !== undefined
@@ -1292,7 +1324,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
         workspaceId: params.workspaceId,
         entityType: "Action",
         entityId: updated.id,
-        documentIds: params.evidenceDocumentIds,
+        documentIds: review?.insertEvidence ? [await review.insertEvidence()] : params.evidenceDocumentIds,
         purpose: "completion_evidence",
       })
       : [];

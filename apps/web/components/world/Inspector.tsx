@@ -422,23 +422,26 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
   const choosing = offer === focus.id;
   const toggle = useRef<HTMLButtonElement>(null);
   const task = data.actions.find(a => a.id === focus.id);
-  const [completion, setCompletion] = useState<"attempted" | "saved">();
+  const [saved, setSaved] = useState(false);
   const receipt = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (completion === "saved") {
+    if (saved) {
       receipt.current?.focus({ preventScroll: true });
       receipt.current?.scrollIntoView({ block: "center" });
     }
-  }, [completion]);
+  }, [saved]);
   const { current, stale, failed } = useTaskDetail(task, { api, data, taskRefresh, invalidateTask });
-  if (!task && completion === "saved") return <>
+  if (!task && saved) return <>
     <h2 ref={receipt} tabIndex={-1}>{day("taskCompleted")}</h2>
     <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id) + "#completion"} name={world("outcome")} />
     <button onClick={() => go("home")}>{t("myTasks")}</button>
   </>;
   if (!task) return <>
     <p>{t("missing")}</p>
-    {completion && <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id)} name={t("checkTask")} />}
+    {/* A reload keeps the task URL but loses the acknowledgement. Only the
+        Action itself can confirm access and whether a result was recorded. */}
+    {/^[a-zA-Z0-9_-]{1,191}$/.test(focus.id) &&
+      <RecordLink base={base} path={"/actions/" + encodeURIComponent(focus.id) + "#completion"} name={t("checkTask")} />}
   </>;
   const owner = task.assigneeId && index.people.get(task.assigneeId);
   const circle = index.circles.find(c => c.id === task.circleId);
@@ -470,9 +473,9 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
     </>}
     {task.canComplete && <TaskCompletion key={[task.id, task.version, data.accessRevision].join("/")}
       current={current} stale={stale} busy={busy} finish={async (completedVia, expectedDiscussionRevision, sources) => {
-        setCompletion("attempted");
+        setSaved(false);
         if (await send({ kind: "COMPLETE", ...actionRevision(task), completedVia,
-          expectedDiscussionRevision, ...sources }, day("taskCompleted"))) setCompletion("saved");
+          expectedDiscussionRevision, ...sources }, day("taskCompleted"))) setSaved(true);
       }}>
       <button ref={toggle} aria-expanded={choosing} onClick={() => chooseColleague(!choosing)}>
         <ArrowRightLeft size={15} />{choosing ? world("cancel") : t("handOver")}

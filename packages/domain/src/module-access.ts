@@ -145,6 +145,7 @@ export async function gatherModuleAccessContext(params: {
 
 /** Resolve effective access for every registered module for a member. */
 export async function resolveWorkspaceModuleAccess(params: {
+  db?: Prisma.TransactionClient;
   workspaceId: string;
   memberId: string | null;
   role: MemberRoleKey | null;

@@ -48,6 +48,6 @@ describe("uploadWorkItemEvidenceDocument", () => {
         purpose: "completion_evidence",
         size: 8,
       },
-    }));
+    }), undefined);
   });
 });

@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   AppError, completeFocusStep, focusDiscussion, getAction, isFocusSuggestionAvailable, listActionChecklistItems,
   listDeliberationEntries, postDeliberationEntry, readTaskInvitations, requireFocusDiscussion, requireFocusMember, requireFocusedActionForWrite,
-  requireTaskBatchRevision, requireTaskProposalRevision, updateAction,
+  updateAction,
 } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { validateBody } from "@/lib/http";
@@ -54,7 +54,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     proposal: latest.canReadProposals ? current.taskProposal ?? null : null,
     agreement: current.taskAgreement ?? null,
     batches: current.taskBatches, batchRevision: current.taskBatchRevision,
-    practices: current.taskPractices,
+    practices: current.taskPractices, practiceRevision: current.taskPracticeRevision,
     reviews: current.taskReviews,
     hasPrivateNote: current.hasPrivateNote,
     invitations: latest.canWrite ? invitations : null,
@@ -73,7 +73,8 @@ const changes = z.union([
   z.strictObject({ ...revision, checklistItemId: z.string().trim().min(1) }),
   z.strictObject({ ...revision, status: z.literal("IN_PROGRESS") }),
   z.strictObject({ ...revision, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
-    expectedDiscussionRevision: thread.optional(), expectedBatchRevision: thread.optional(), expectedProposalRevision: thread.optional() }),
+    expectedDiscussionRevision: thread.optional(), expectedBatchRevision: thread.optional(), expectedProposalRevision: thread.optional(),
+    expectedPracticeRevision: thread.optional() }),
   z.strictObject({
     ...revision,
     title: z.string().trim().min(1).optional(),
@@ -97,12 +98,12 @@ export const PATCH = withWorkspaceRoute(async (req, { actor, workspaceId, params
       return;
     }
     if ("status" in input && input.status === "COMPLETED") {
-      const { expectedDiscussionRevision, expectedBatchRevision, expectedProposalRevision, ...completion } = input;
+      const { expectedDiscussionRevision, expectedBatchRevision, expectedProposalRevision, expectedPracticeRevision, ...completion } = input;
       await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, expectedDiscussionRevision);
-      await requireTaskBatchRevision(tx, actor, workspaceId, actionId, expectedBatchRevision);
-      await requireTaskProposalRevision(tx, actor, workspaceId, member.canReadProposals ? action.proposalId : null,
-        expectedProposalRevision);
-      await updateAction(actor, { ...completion, workspaceId, actionId, _tx: tx });
+      await updateAction(actor, { ...completion, workspaceId, actionId, _tx: tx, completionReview: {
+        updatedAt: expectedUpdatedAt, batchRevision: expectedBatchRevision,
+        proposalRevision: expectedProposalRevision, practiceRevision: expectedPracticeRevision,
+      } });
       return;
     }
     const data = "status" in input ? input : {

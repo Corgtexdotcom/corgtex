@@ -22,6 +22,12 @@ interface ActionMenuProps {
   onOpen?: () => void;
 }
 
+const CloseMenuContext = React.createContext<(() => void) | null>(null);
+
+export function useCloseMenuAfterDialog() {
+  return React.useContext(CloseMenuContext);
+}
+
 const PANEL_MARGIN = 8;
 const VIEWPORT_PADDING = 12;
 
@@ -95,6 +101,13 @@ export function ActionMenu({
     }
   }, [open, pos]);
 
+  // The trigger is inert until the native modal has left the DOM.
+  const restoreAfterDialog = useRef(false);
+  const closeAfterDialog = useCallback(() => {
+    restoreAfterDialog.current = true;
+    setOpen(false);
+  }, []);
+
   const recompute = useCallback(() => {
     const trigger = triggerRef.current;
     const panel = panelRef.current;
@@ -139,6 +152,10 @@ export function ActionMenu({
 
   useLayoutEffect(() => {
     if (!open) {
+      if (restoreAfterDialog.current) {
+        restoreAfterDialog.current = false;
+        triggerRef.current?.focus();
+      }
       setPos(null);
       return;
     }
@@ -197,11 +214,14 @@ export function ActionMenu({
   // (the `submit` event only fires once required fields / patterns are satisfied).
   const handlePanelClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (isInsideChildDialog(event.currentTarget, target)) return;
     if (target.closest(".action-menu-panel") === event.currentTarget && target.closest("a[href]")) {
       requestAnimationFrame(close);
     }
   };
   const handlePanelSubmit = (event: React.FormEvent<HTMLDivElement>) => {
+    // A dialog can keep its draft open while the server checks a submission.
+    if (event.defaultPrevented && isInsideChildDialog(event.currentTarget, event.target)) return;
     if ((event.target as HTMLElement).closest(".action-menu-panel") === event.currentTarget) {
       requestAnimationFrame(close);
     }
@@ -267,6 +287,8 @@ export function ActionMenu({
             onClick={handlePanelClick}
             onSubmit={handlePanelSubmit}
             onBlur={(event) => {
+              // Disabling a pending submit button can blur to null inside a modal.
+              if (isInsideChildDialog(event.currentTarget, event.target)) return;
               const next = event.relatedTarget as Node | null;
               if (
                 !event.currentTarget.contains(next) &&
@@ -320,7 +342,9 @@ export function ActionMenu({
               items[next]?.focus();
             }}
           >
-            {typeof children === "function" ? children(close) : children}
+            <CloseMenuContext.Provider value={closeAfterDialog}>
+              {typeof children === "function" ? children(close) : children}
+            </CloseMenuContext.Provider>
           </div>,
           // Keep panels inside their modal/focus boundary. A body portal is
           // inert behind a native dialog and looks outside a parent menu on blur.
