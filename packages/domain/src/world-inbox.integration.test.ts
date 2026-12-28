@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAction, getAction, returnActionToDraft, updateAction } from "./actions";
+import {
+  createAction, createActionChecklistItem, deleteActionChecklistItem, getAction, returnActionToDraft, updateAction, updateActionChecklistItem,
+} from "./actions";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
@@ -300,6 +302,42 @@ describe("direct conversations and consensual action handoffs", () => {
     await expect(readWorldInbox(owner.actor, workspaceId)).rejects.toMatchObject({ status: 404 });
     await expect(commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", sent.id)))
       .rejects.toMatchObject({ status: 404 });
+  });
+
+  it("distinguishes checklist instructions from progress across multiple accepted handoffs", async () => {
+    const { owner, partner, workspaceId } = await fixture();
+    const ids = new Map<string, boolean>();
+    for (const edit of ["add", "rename", "delete", "progress"]) {
+      const action = await createAction(owner.actor, {
+        workspaceId, assigneeMemberId: owner.memberId, title: "Review the proof", isPrivate: false,
+      });
+      const actionId = action.id;
+      const add = (title: string) => createActionChecklistItem(owner.actor, { workspaceId, actionId, title });
+      const item = await add("Check the first proof");
+      const current = await getAction(owner.actor, { workspaceId, actionId });
+      const offer = await commandWorldInbox(owner.actor, workspaceId, {
+        requestId: randomUUID(), kind: "OFFER", actionId, expectedVersion: current.version, recipientId: partner.memberId,
+        expectedUpdatedAt: current.updatedAt.toISOString(), body: "Please check before noon.",
+      });
+      await commandWorldInbox(partner.actor, workspaceId, reply("ACCEPT", offer.id));
+      const note = () => readAssignmentNote(partner.actor, workspaceId, actionId);
+      expect((await note())?.taskEdited).toBe(false);
+      const target = { workspaceId, checklistItemId: item.id };
+      if (edit === "add") await add("Check the second proof");
+      if (edit === "rename") await updateActionChecklistItem(owner.actor, { ...target, title: "Check the revised proof" });
+      if (edit === "delete") await deleteActionChecklistItem(owner.actor, target);
+      if (edit === "progress") {
+        await updateActionChecklistItem(partner.actor, { ...target, completed: true });
+        await updateActionChecklistItem(owner.actor, { ...target, title: item.title });
+      }
+      const changed = edit !== "progress";
+      expect((await note())?.taskEdited).toBe(changed);
+      ids.set(actionId, changed);
+    }
+    const { items } = await readWorldInbox(owner.actor, workspaceId, { peerId: partner.memberId });
+    expect(items).toHaveLength(8);
+    for (const item of items) expect(!!item.taskEdited).toBe(ids.get(item.actionId!));
+    expect(JSON.stringify(items)).not.toContain("Check the ");
   });
 
   it("recovers only the current assignment's note after edits and reassignment", async () => {

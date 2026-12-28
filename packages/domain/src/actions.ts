@@ -759,7 +759,7 @@ export async function updateActionChecklistItem(actor: AppActor, params: Produce
       meta: {
         checklistItemId: existing.id,
         fields: [
-          ...(params.title !== undefined ? ["title"] : []),
+          ...(updated.title !== existing.title ? ["title"] : []),
           ...(params.completed !== undefined ? ["completed"] : []),
         ],
       },
