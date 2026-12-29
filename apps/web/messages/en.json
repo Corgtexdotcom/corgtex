@@ -66,6 +66,9 @@
     "authority": "An administrator can record a new rule. You can still find existing agreements and take part when you’re eligible."
   },
   "agentReview": {
+    "archive": "Feedback history",
+    "backHistory": "Back to feedback history",
+    "emptyPage": "No feedback is available on this page.",
     "work": "Tasks from this review",
     "workHint": "Write a task for yourself, then offer it to a teammate. The draft stays separate and the agent receives no feedback.",
     "createTask": "Create shared task",
@@ -467,6 +470,9 @@
     "reload": "Refresh to see the latest records."
   },
   "memberDay": {
+    "feedbackHistory": "Feedback history",
+    "olderFeedback": "Older feedback",
+    "newerFeedback": "Newer feedback",
     "world": "World",
     "handoffTitle": "You’ve been offered a task",
     "handoffNote": "Check who’s asking and what’s due. The sender stays responsible until you accept.",

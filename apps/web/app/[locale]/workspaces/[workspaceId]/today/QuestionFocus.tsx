@@ -8,7 +8,7 @@ import { OwnWork } from "@/components/OwnWork";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import styles from "./focus.module.css";
 
-type Props = { workspaceId: string; memberId: string; stepId: string; base: string };
+type Props = { workspaceId: string; memberId: string; stepId: string; base: string; history?: string };
 type ResponseData = Awaited<ReturnType<typeof readWorldQuestion>>;
 type Item = NonNullable<ResponseData["item"]>;
 type Revision = NonNullable<ResponseData["revision"]>;
@@ -91,7 +91,9 @@ export function QuestionFocus(props: Props) {
   }
 
   return <div className={styles.root} data-question-focus>
-    <header><a href={base + "/today"}><ArrowLeft size={16} aria-hidden />{t("back")}</a></header>
+    <header><a href={base + "/today" + (props.history ? props.history + "#reviews" : "")}>
+      <ArrowLeft size={16} aria-hidden />{t(props.history ? "backHistory" : "back")}
+    </a></header>
     <section className={styles.surface}>
       {typeof view === "string" ? <>
         <h1>{t("title")}</h1>
@@ -111,7 +113,7 @@ export function QuestionFocus(props: Props) {
           {t(`progress.${view.revision.status}`)}
         </p>
         {view.revision.status === "ready" && view.revision.nextStepId &&
-          <a href={base + "/today?focus=1&question=" + encodeURIComponent(view.revision.nextStepId)}>
+          <a href={base + "/today" + (props.history ? props.history + "&" : "?") + "focus=1&question=" + encodeURIComponent(view.revision.nextStepId)}>
             {t("next")}
           </a>}
         <h2>{t("recorded")}</h2>

@@ -31,6 +31,32 @@ async function fixture() {
   return { workspaceId, actor, member, circle, ask, reply, agentId, recorderId, read, question };
 }
 
+async function eveningReview(actor: AppActor, workspaceId: string) {
+  if (actor.kind !== "user") throw new Error("Expected a human reviewer");
+  const agentKey = "proposal-drafting";
+  const prompt = "Private evening request";
+  const proposalDraft = { title: "Evening route", bodyMd: "Call the night shift." };
+  const question = "Review the new route.";
+  const detail = { prompt, proposalDraft };
+  return prisma.$transaction(async tx => {
+    const input = await tx.agentRequestInput.create({ data: { workspaceId, agentKey, userId: actor.user.id, prompt } });
+    const run = await tx.agentRun.create({ data: {
+      workspaceId, agentKey, triggerType: "MANUAL", goal: prompt, status: "WAITING_APPROVAL", approvalRequired: true,
+      resultJson: { ...detail, approvalCheckpoint: { summary: question, detail } },
+    } });
+    const step = await tx.agentStep.create({ data: {
+      agentRunId: run.id, name: "approval-checkpoint", status: "PENDING", inputJson: detail, outputJson: { question },
+    } });
+    for (const [kind, row] of [["AgentRun", run], ["AgentStep", step]] as const) {
+      await recordArtifactInputLineage({
+        tx, actor, workspaceId, artifact: { kind, id: row.id }, content: row, origin: "DERIVED",
+        inputs: [{ kind: "AgentRequestInput", id: input.id }],
+      });
+    }
+    return { run, step, prompt };
+  });
+}
+
 describe("world agents and the native inbox", () => {
   it("shares the original review, queues a single advisory response and can request a new draft", async () => {
     const f = await fixture();
@@ -145,31 +171,40 @@ describe("world agents and the native inbox", () => {
     expect(closed?.revised).toBeUndefined();
   });
 
+  it("keeps the six current receipts and opens older feedback only for the author", async () => {
+    const { actor, workspaceId, reply, member, read } = await fixture();
+    if (actor.kind !== "user") throw new Error("Expected a human reviewer");
+    const { id } = await prisma.member.findFirstOrThrow({ where: { workspaceId, userId: actor.user.id } });
+    const answer = async (command: typeof reply) => {
+      const { jobId } = await commandWorldAgent(actor, workspaceId, command);
+      await prisma.workflowJob.update({ where: { id: jobId }, data: { status: "COMPLETED", completedAt: new Date() } });
+    };
+    await answer(reply);
+    for (let i = 0; i < 6; i++) {
+      const { run, step } = await eveningReview(actor, workspaceId);
+      await answer({ ...reply, runId: run.id, stepId: step.id });
+    }
+    const recent = await readAgentQuestions(actor, workspaceId, id);
+    expect(recent?.revisions).toHaveLength(6);
+    expect(recent?.moreRevisions).toBe(true);
+    expect(JSON.stringify(recent)).not.toContain(reply.stepId);
+    const page = await readAgentQuestions(actor, workspaceId, id, 2);
+    expect(page?.revisions).toEqual(recent?.revisions);
+    expect(page?.moreRevisions).toBeUndefined();
+    expect(page?.earlier).toEqual([{ stepId: reply.stepId, name: "Mira", title: "Late deliveries",
+      submittedAt: expect.any(String), status: "unavailable" }]);
+    expect((await readWorldQuestion(actor, workspaceId, reply.stepId)).revision?.feedback).toBe(reply.text);
+    expect((await readAgentQuestions(actor, workspaceId, id, 3))?.earlier).toEqual([]);
+    expect((await read()).find(a => a.id === reply.agentId)?.moreRevisions).toBe(true);
+    const other = await member("ADMIN");
+    if (other.kind !== "user") throw new Error("Expected a human reviewer");
+    const peer = await prisma.member.findFirstOrThrow({ where: { workspaceId, userId: other.user.id } });
+    expect(await readAgentQuestions(other, workspaceId, peer.id, 2)).toBeNull();
+  });
+
   it("keeps simultaneous reviews separate and admits a reply to an older live checkpoint", async () => {
     const { actor, workspaceId, agentId, reply, read } = await fixture();
-    if (actor.kind !== "user") throw new Error("Expected a human reviewer");
-    const agentKey = "proposal-drafting";
-    const prompt = "Private evening request";
-    const proposalDraft = { title: "Evening route", bodyMd: "Call the night shift." };
-    const question = "Review the new route.";
-    const detail = { prompt, proposalDraft };
-    const { run, step } = await prisma.$transaction(async tx => {
-      const input = await tx.agentRequestInput.create({ data: { workspaceId, agentKey, userId: actor.user.id, prompt } });
-      const run = await tx.agentRun.create({ data: {
-        workspaceId, agentKey, triggerType: "MANUAL", goal: prompt, status: "WAITING_APPROVAL", approvalRequired: true,
-        resultJson: { ...detail, approvalCheckpoint: { summary: question, detail } },
-      } });
-      const step = await tx.agentStep.create({ data: {
-        agentRunId: run.id, name: "approval-checkpoint", status: "PENDING", inputJson: detail, outputJson: { question },
-      } });
-      for (const [kind, row] of [["AgentRun", run], ["AgentStep", step]] as const) {
-        await recordArtifactInputLineage({
-          tx, actor, workspaceId, artifact: { kind, id: row.id }, content: row, origin: "DERIVED",
-          inputs: [{ kind: "AgentRequestInput", id: input.id }],
-        });
-      }
-      return { run, step };
-    });
+    const { run, step, prompt } = await eveningReview(actor, workspaceId);
     const view = async () => (await read()).find(a => a.id === agentId)!;
     const both = await view();
     expect(both).toMatchObject({ runId: run.id, stepId: step.id, otherReviews: [

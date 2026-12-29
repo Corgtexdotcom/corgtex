@@ -524,10 +524,11 @@ function AgentEditor({ agent, review, text, busy, send, edit, submitted }: {
 
 function RevisionLinks({ agent, base, newTab }: { agent: Colleague; base: string; newTab: boolean }) {
   const t = useTranslations("agentReview");
-  const history = agent.revisions?.filter(item => !item.nextStepId);
-  if (!history?.length) return null;
+  const day = useTranslations("memberDay");
+  const history = agent.revisions?.filter(item => !item.nextStepId) ?? [];
+  if (!history.length && !agent.moreRevisions) return null;
   return <div className={s.reviews} data-agent-revisions role="group" aria-label={t("history")}>
-    <h3>{t("history")}</h3>
+    <h3>{t(agent.moreRevisions ? "archive" : "history")}</h3>
     {history.map((item, i) => (
       <a key={item.stepId} className={s.item} data-revision={item.stepId} data-revision-status={item.status} {...(newTab && separateTab)}
         href={base + "/today?focus=1&question=" + encodeURIComponent(item.stepId)}>
@@ -537,6 +538,11 @@ function RevisionLinks({ agent, base, newTab }: { agent: Colleague; base: string
         <ArrowRight size={16} aria-hidden />
       </a>
     ))}
+    {agent.moreRevisions && <a className={s.item} {...(newTab && separateTab)}
+      href={base + "/today?reviews=2#reviews"}>
+      <span className={s.grow}>{day("olderFeedback")}{newTab && ` (${t("newTab")})`}</span>
+      <ArrowRight size={16} aria-hidden />
+    </a>}
   </div>;
 }
 
@@ -596,7 +602,7 @@ function Agent({ agent, data, base, send, busy, focusEnabled }: Props & { agent:
       {...(newTab && separateTab)}>
       {t("inFocus")}{newTab && ` (${t("newTab")})`}<ArrowUpRight size={14} aria-hidden />
     </a>}
-    {focusEnabled && base && !!agent.revisions?.length && <RevisionLinks agent={agent} base={base} newTab={newTab} />}
+    {focusEnabled && base && <RevisionLinks agent={agent} base={base} newTab={newTab} />}
     {data.canManageAgents && <RecordLink base={base} path={inspect ? "/agents?tab=observability&agentRunId=" + encodeURIComponent(inspect)
       : "/agents?tab=registry"} name={inspect ? "Inspect run" : "Agent settings"} />}
   </>;

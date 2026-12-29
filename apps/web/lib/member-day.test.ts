@@ -126,6 +126,9 @@ describe("member day combined reads", () => {
     mocks.questions.mockResolvedValueOnce({ items: [{ stepId: "checkpoint" }], more: false });
     const waiting = await read();
     expect(waiting.questions?.items[0].stepId).toBe("checkpoint");
+    await readMemberDay(actor, "studio", "today", dayPages(null, null, { reviews: "2" }));
+    expect(mocks.questions).toHaveBeenLastCalledWith(actor, "studio", "member", 2);
+    expect(() => dayPages(null, null, { reviews: "100001" })).toThrow();
     expect((await read()).revision).not.toBe(waiting.revision);
   });
 

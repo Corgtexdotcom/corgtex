@@ -66,6 +66,9 @@
     "authority": "Un administrador puede registrar una nueva regla. Puedes buscar los acuerdos existentes y participar cuando te corresponda."
   },
   "agentReview": {
+    "archive": "Historial de indicaciones",
+    "backHistory": "Volver al historial de indicaciones",
+    "emptyPage": "No hay indicaciones disponibles en esta página.",
     "work": "Tareas de esta revisión",
     "workHint": "Crea una tarea para ti y luego ofrécela a un compañero. El borrador queda aparte y el agente no recibe comentarios.",
     "createTask": "Crear tarea compartida",
@@ -467,6 +470,9 @@
     "reload": "Actualiza la vista para ver los últimos cambios."
   },
   "memberDay": {
+    "feedbackHistory": "Historial de indicaciones",
+    "olderFeedback": "Indicaciones anteriores",
+    "newerFeedback": "Indicaciones más recientes",
     "world": "Mundo",
     "handoffTitle": "Te han ofrecido una tarea",
     "handoffNote": "Revisa quién te la ofrece y el plazo. La responsabilidad sigue siendo de quien la ofrece hasta que aceptes.",
