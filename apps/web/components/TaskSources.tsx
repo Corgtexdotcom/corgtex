@@ -1,6 +1,7 @@
 import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
+import { hasNewerReply } from "./world/client-reply";
 import { ClientReplyNotice } from "./world/ClientReplyNotice";
 import { LotReference } from "./world/LotReference";
 import { holdQuestion } from "./world/hold";
@@ -32,7 +33,7 @@ export function sourceChangeMessage(saved?: ResultSources, task?: Sources) {
   return proposal ? "resultProposalChanged" : undefined;
 }
 
-function ServiceProgress({ service }: { service: Service }) {
+function ServiceProgress({ service, newer }: { service: Service; newer: boolean }) {
   const world = useTranslations("world");
   const day = useTranslations("memberDay");
   const locale = useLocale();
@@ -42,7 +43,7 @@ function ServiceProgress({ service }: { service: Service }) {
     status === "rejected" ? world("rejected") :
     status === "shipped" ? day("completedInternally") :
     returned ? day("changesRequested") : world("inProgress");
-  return <span className={styles.progress} data-held={status === "held" || returned || undefined}>
+  return <span className={styles.progress} data-held={status === "held" || returned || undefined} data-newer-reply={newer || undefined}>
     <strong>{label}</strong>
     <bdi>{stage}</bdi>
     {service.question && <span dir="auto">{holdQuestion(locale, service)}</span>}
@@ -56,7 +57,7 @@ function ServiceProgress({ service }: { service: Service }) {
       <bdi>{serviceUpdate?.note ?? day("missingHandoff")}</bdi>
     </span>}
     {status === "shipped" && (service.clientReplyAt
-      ? <ClientReplyNotice recordedAt={service.clientReplyAt} version={service.version} />
+      ? <ClientReplyNotice recordedAt={service.clientReplyAt} version={service.version} newer={newer} />
       : <span>{day("internalResult")}</span>)}
   </span>;
 }
@@ -107,8 +108,9 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         <ArrowUpRight size={16} aria-hidden />
       </a>
     ))}
-    {batches?.flatMap(batch => (batch.service?.replyVersions ?? [undefined]).map(version => (
-      <a key={batch.id + ":" + version} data-task-batch={batch.id} data-task-reply={version} className={styles.batch}
+    {batches?.flatMap(batch => (batch.service?.replyVersions ?? [undefined]).map(version => {
+      const newer = hasNewerReply(batch.service, version);
+      return <a key={batch.id + ":" + version} data-task-batch={batch.id} data-task-reply={version} className={styles.batch}
         href={base + "/world?batchId=" + encodeURIComponent(batch.id) + (version ? "&replyVersion=" + version : "")}
         {...target}>
         <MapPin size={17} aria-hidden />
@@ -121,11 +123,11 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
               ? world("duePart", { count: `${format.number(batch.inbound.due)} ${batch.inbound.unit}` })
               : world("receivedStatus")}
           </span>}
-          {batch.service && <ServiceProgress service={batch.service} />}
+          {batch.service && <ServiceProgress service={batch.service} newer={newer} />}
           {batch.stock && <StockProgress stock={batch.stock} />}
-          {t(newTab ? "openInWorldTab" : "openInWorld")}</span>
+          {newer ? t(newTab ? "checkWithTeamTab" : "checkWithTeam") : t(newTab ? "openInWorldTab" : "openInWorld")}</span>
         <ArrowUpRight size={16} aria-hidden />
-      </a>
-    )))}
+      </a>;
+    }))}
   </>;
 }

@@ -370,7 +370,7 @@ export default async function ActionDetailPage({
 
       <section className="ws-section" style={{ marginBottom: 48 }}>
         <h2 className="nr-section-header">{t("sectionNotes")}</h2>
-        {action.hasPrivateNote && <TaskHandoff workspaceId={workspaceId} actionId={action.id}
+        {action.hasPrivateNote && <TaskHandoff batches={action.taskBatches} workspaceId={workspaceId} actionId={action.id}
           version={action.version} updatedAt={action.updatedAt.toISOString()} />}
         <TaskSources base={base} batches={action.taskBatches} practices={action.taskPractices} reviews={action.taskReviews} />
         {(!!action.taskPractices?.length || !!action.taskReviews?.length) && action.assigneeMemberId === membership?.id

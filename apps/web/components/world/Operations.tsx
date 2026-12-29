@@ -691,7 +691,7 @@ function BatchDetails(props: BatchProps) {
         workspaceId={props.data.workspace.id} memberId={props.data.viewer.id} batchId={batch.id} />
       <BatchFocusLink {...props} />
     </div>}
-    {service && batch.clientReplyAt && !batch.serviceResult && <div className={s.block} data-client-desk>
+    {service && batch.clientReplyAt && !batch.serviceResult && <div className={s.block} data-client-desk tabIndex={-1}>
       <ClientReplyNotice recordedAt={batch.clientReplyAt} version={batch.version} />
       <p>{day("askClientDesk")}</p>
       <Responsibility {...props} stage={stage} />

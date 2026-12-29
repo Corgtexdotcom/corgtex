@@ -25,6 +25,6 @@ a.batch {
   color: var(--text);
   font-weight: 400;
 }
-.progress[data-held] { border-color: var(--warning); }
+.progress[data-held], .progress[data-newer-reply] { border-color: var(--warning); }
 .progress span { display: block; margin-top: 4px; }
 .batch svg { flex-shrink: 0; }

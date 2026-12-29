@@ -161,7 +161,8 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
       {circle}{circle && due && " · "}
       {due && item.actionDue && <strong>{dateLabel} <time dateTime={item.actionDue}>{due}</time></strong>}
     </small>}
-    {selected && task && item.status === "pending" && <TaskPreview task={task} context={props} />}
+    {selected && task && item.status === "pending" && <TaskPreview task={task} context={props}
+      noteAt={item.body ? item.createdAt : undefined} />}
     {!selected && !sent && !props.history && task && item.status === "pending" &&
       <button className={s.link} disabled={busy || props.loadingInbox}
         onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
@@ -453,7 +454,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
         historyHref={base && task.version > 1 ? taskHistoryHref(base, task.id) : undefined} />}
       {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} newTab />}
       {base && current && <TaskSources base={base} batches={current.batches} practices={current.practices} reviews={current.reviews} newTab />}
-      {current?.hasPrivateNote && <TaskHandoff workspaceId={data.workspace.id} actionId={current.id}
+      {current?.hasPrivateNote && <TaskHandoff batches={current.batches} workspaceId={data.workspace.id} actionId={current.id}
         version={current.version} updatedAt={current.updatedAt} />}
       {current?.body && <p className={s.copy}>{current.body}</p>}
       {base && current && <TaskInvitations base={base} task={current} />}
