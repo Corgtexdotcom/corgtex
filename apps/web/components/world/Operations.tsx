@@ -7,6 +7,7 @@ import { OwnWork } from "@/components/OwnWork";
 import { ShipmentShortage } from "./ShipmentShortage";
 import { BatchWorkLinks } from "./BatchWorkLinks";
 import { ClientReplyNotice } from "./ClientReplyNotice";
+import { ReplyFollowUp } from "./ReplyFollowUp";
 import { ServiceResultNotes } from "./ServiceResultNotes";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
@@ -623,6 +624,8 @@ function BatchFollowUps({ batch, base, data, focusEnabled, flow }: BatchProps) {
     <ShipmentShortage base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id}
       label={batch.label} unit={flow.unit} shipped={canInvestigate ? batch.units : undefined} investigations={batch.shortages} />
     {!!batch.followUps?.length && <BatchWorkLinks base={base} items={batch.followUps} heading="h3" />}
+    {focusEnabled && batch.serviceResult?.clientReply && <ReplyFollowUp base={base} workspaceId={data.workspace.id}
+      memberId={data.viewer.id} batchId={batch.id} replyVersion={batch.serviceResult.clientReply.version} />}
     {focusEnabled && <details>
       <summary>{t("followUp")}</summary>
       <OwnWork base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id} />

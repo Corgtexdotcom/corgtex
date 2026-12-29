@@ -82,6 +82,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
   reviews?: WorldTask["reviews"]; newTab?: boolean;
 }) {
   const t = useTranslations("actions");
+  const day = useTranslations("memberDay");
   const world = useTranslations("world");
   const phase = useTranslations("practices.phase");
   const format = useFormatter();
@@ -105,12 +106,13 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         <ArrowUpRight size={16} aria-hidden />
       </a>
     ))}
-    {batches?.map(batch => (
-      <a key={batch.id} data-task-batch={batch.id} className={styles.batch}
-        href={base + "/world?batchId=" + encodeURIComponent(batch.id)}
+    {batches?.flatMap(batch => (batch.service?.replyVersions ?? [undefined]).map(version => (
+      <a key={batch.id + ":" + version} data-task-batch={batch.id} data-task-reply={version} className={styles.batch}
+        href={base + "/world?batchId=" + encodeURIComponent(batch.id) + (version ? "&replyVersion=" + version : "")}
         {...target}>
         <MapPin size={17} aria-hidden />
         <span><strong dir="auto">{batch.label} · {batch.supplier}</strong>
+          {version && <strong>{day("linkedReply", { version })}</strong>}
           {batch.inbound && <span className={styles.inbound}>
             {batch.inbound.carrier && <><bdi>{batch.inbound.carrier}</bdi> · </>}
             {batch.inbound.due > 0
@@ -122,6 +124,6 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
           {t(newTab ? "openInWorldTab" : "openInWorld")}</span>
         <ArrowUpRight size={16} aria-hidden />
       </a>
-    ))}
+    )))}
   </>;
 }

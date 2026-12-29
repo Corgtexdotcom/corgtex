@@ -6,6 +6,7 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import { holdQuestion } from "@/components/world/hold";
 import { ShipmentShortage } from "@/components/world/ShipmentShortage";
 import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
+import { ReplyFollowUp } from "@/components/world/ReplyFollowUp";
 import { ServiceResultNotes } from "@/components/world/ServiceResultNotes";
 import { watchVisiblePage } from "@/components/world/revalidate";
 import { focusCopy } from "./focus-copy";
@@ -199,11 +200,13 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
             siblings={!!source} />}
       </>}
     </section>
-    {delivery && delivery !== "error" && (!!delivery.followUps?.length || shipped !== undefined) &&
+    {delivery && delivery !== "error" && (!!delivery.followUps?.length || shipped !== undefined || completed?.result.clientReply) &&
       <section className={styles.reviewWork} data-batch-follow-ups>
         <ShipmentShortage key={batchId} {...{ base, workspaceId, memberId, batchId, shipped }}
           label={delivery.label} unit={delivery.unit} investigations={delivery.shortages} />
         {!!delivery.followUps?.length && <BatchWorkLinks base={base} items={delivery.followUps} heading="h2" />}
+        {completed?.result.clientReply && <ReplyFollowUp key={batchId + "-reply"} {...{ base, workspaceId, memberId, batchId }}
+          replyVersion={completed.result.clientReply.version} />}
       </section>}
   </div>;
 }

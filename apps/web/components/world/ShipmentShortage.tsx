@@ -16,7 +16,7 @@ export function ShipmentShortage({ base, workspaceId, memberId, batchId, label, 
     {investigations?.map(({ id, title }) => <a key={id} data-shortage-link href={base + "/world?action=" + encodeURIComponent(id)}>
       <span>{t("shortageOpen")} · <bdi>{title}</bdi></span>
     </a>)}
-    {shipped !== undefined && (!investigations?.length || editing) && <details className={styles.shortage} data-shortage
+    {shipped !== undefined && (!investigations?.length || editing) && <details className={styles.linked} data-shortage
       onToggle={event => setEditing(event.currentTarget.open)}>
       <summary>{t("reportShortage")}</summary>
       <p><bdi>{label}</bdi> · {shipped} <bdi>{unit}</bdi></p>

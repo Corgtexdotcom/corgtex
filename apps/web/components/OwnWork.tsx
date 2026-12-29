@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocale } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "@/lib/own-work";
 import { shortageTitle } from "@/lib/shortage-title";
 import styles from "./own-work.module.css";
@@ -69,12 +69,14 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId, shipped }: {
+export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId, shipped, replyVersion }: {
   workspaceId: string; base: string; memberId: string; batchId?: string; practice?: OwnWorkInput["practice"];
-  reviewStepId?: string; shipped?: number;
+  reviewStepId?: string; shipped?: number; replyVersion?: number;
 }) {
   const locale = useLocale() === "es" ? "es" : "en";
   const t = copy[locale];
+  const day = useTranslations("memberDay");
+  const [sourceVersion, setSourceVersion] = useState(replyVersion);
   const [received, setReceived] = useState("");
   const count = Number(received);
   const shortage = shipped !== undefined && received && Number.isInteger(count) && count >= 0 && count < shipped
@@ -85,13 +87,14 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
   const [error, setError] = useState<Exclude<OwnWorkResult["status"], "saved">>();
   const sending = useRef(false);
   const uncertain = useRef<OwnWorkInput | null>(null);
+  const changed = replyVersion !== sourceVersion && !pending && error !== "failed" && error !== "unavailable";
   const stopped = error === "conflict" || error === "unavailable";
 
   useEffect(() => { setReady(true); }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || sending.current || stopped || (shipped !== undefined && !shortage)) return;
+    if (!ready || sending.current || stopped || changed || (shipped !== undefined && !shortage)) return;
     sending.current = true;
     setPending(true);
     setError(undefined);
@@ -102,7 +105,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
         uncertain.current = {
           workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
           ...(practice && { practice }), ...(reviewStepId && { reviewStepId }),
-          ...(shortage && { shortage }),
+          ...(shortage && { shortage }), ...(sourceVersion && { replyVersion: sourceVersion }),
           title: shortage ? shortageTitle(shortage) : String(fields.get("title")),
           bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
@@ -142,8 +145,14 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
           <input name="dueAt" type="date" max="9999-12-31" />
         </label>
       </fieldset>
-      <p>{t.audience}{batchId && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
-      {error && <div className="form-message form-message-error" role="alert">
+      <p>{t.audience}{batchId && !replyVersion && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
+      {changed && replyVersion && sourceVersion && <div role="alert">
+        <p>{day("replyChanged", { version: sourceVersion })}</p>
+        <button type="button" onClick={() => { setSourceVersion(replyVersion); setError(undefined); }}>
+          {day("useReply", { version: replyVersion })}
+        </button>
+      </div>}
+      {error && !changed && <div className="form-message form-message-error" role="alert">
         {error === "conflict" && shipped !== undefined && batchId ?
           <a className="nr-link" href={base + "/world?batchId=" + encodeURIComponent(batchId)}>{t.reviewShipment}</a>
           : stopped && reviewStepId ? <>{t.checkReview} <a className="nr-link"
@@ -152,7 +161,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
           href={base + "/practices?case=" + encodeURIComponent(practice.caseId)}>{t.review}</a></>
           : <>{t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}</>}
       </div>}
-      <button type="submit" disabled={!ready || pending || stopped}>
+      <button type="submit" disabled={!ready || pending || stopped || changed}>
         {pending ? t.saving : error === "failed" ? t.retry : shipped !== undefined ? t.investigate : t.publish}
       </button>
     </form>

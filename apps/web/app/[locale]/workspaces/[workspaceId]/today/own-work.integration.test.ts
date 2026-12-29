@@ -158,6 +158,60 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   expect((await detail()).taskBatches).toEqual([]);
 });
 
+it("keeps the exact reply that prompted shared work as the client conversation moves on", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const [{ workspaceId, admin, owner }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+  const { role } = await prisma.roleAssignment.findFirstOrThrow({
+    where: { memberId: owner.memberId, role: { circle: { workspaceId } } }, include: { role: true },
+  });
+  const desk = { name: "Client desk", circleId: role.circleId, roleId: role.id };
+  const flow = await prisma.worldFlow.create({ data: { workspaceId, createdByMemberId: admin.memberId,
+    title: "Preview", definition: { finish: "complete", unit: "proofs", output: "Proof", stages: [desk] } } });
+  const submit = (command: object) => commandWorld(owner.actor, workspaceId, {
+    memberId: owner.memberId, command: { requestId: randomUUID(), ...command },
+  });
+  await submit({ kind: "receive", flowId: flow.id, label: "Catalogue", supplier: "Gallery", units: 1 });
+  const { id: batchId } = await prisma.worldBatch.findFirstOrThrow({ where: { workspaceId, flowId: flow.id } });
+  await submit({ kind: "advance", batchId, units: 1, version: 1 });
+  const request = { workspaceId, memberId: owner.memberId, batchId, requestId: randomUUID(), replyVersion: 3,
+    title: "Check availability", bodyMd: "Report capacity to the desk.", dueAt: "" };
+  auth.mockResolvedValue(owner.actor);
+  expect(await publishOwnWork({ ...request, batchId: undefined })).toEqual({ status: "invalid" });
+  expect(await publishOwnWork({ ...request, replyVersion: 2 })).toEqual({ status: "conflict" });
+  const note = "Keep the preview private until Friday.";
+  await submit({ kind: "recordClientReply", batchId, version: 2, decision: "update", note });
+  auth.mockResolvedValue(other.owner.actor);
+  expect(await publishOwnWork({ ...request, workspaceId: other.workspaceId, memberId: other.owner.memberId }))
+    .toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(owner.actor);
+  const saved = await publishOwnWork(request);
+  if (saved.status !== "saved") throw new Error("Missing clarification");
+  const task = () => readWorldTask(owner.actor, workspaceId, saved.actionId);
+  const before = await task();
+  await submit({ kind: "recordClientReply", batchId, version: 3, decision: "accepted", note: "Approved the proof." });
+  expect(await publishOwnWork(request)).toEqual(saved);
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...request, replyVersion: 4 })).toEqual({ status: "conflict" });
+  const current = await task();
+  expect(current.batches).toMatchObject([{ id: batchId, service: { version: 4, replyVersions: [3] } }]);
+  expect(current.batchRevision).not.toEqual(before.batchRevision);
+  expect(JSON.stringify(current)).not.toContain(note);
+  const open = await readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 });
+  expect(open.selectedBatch?.followUps).toEqual([{ id: saved.actionId, title: request.title, completed: false }]);
+  // Two creation receipts on a merged task can point at different replies on one request.
+  const second = await publishOwnWork({ ...request, replyVersion: 4, requestId: randomUUID(), title: "Check signoff" });
+  if (second.status !== "saved") throw new Error("Missing signoff task");
+  await prisma.actionCreationSource.updateMany({ where: { workspaceId, actionId: second.actionId },
+    data: { actionId: saved.actionId } });
+  const merged = await task();
+  expect(merged.batches).toMatchObject([{ id: batchId, service: { version: 4, replyVersions: [4, 3] } }]);
+  expect(merged.batchRevision).not.toEqual(current.batchRevision);
+  await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
+  expect(await publishOwnWork(request)).toEqual({ status: "unavailable" });
+});
+
 it("opens one shared shortage investigation against the shipped count and preserves dispatch proof", async () => {
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
   vi.stubEnv("CORGTEX_WORLD", "1");

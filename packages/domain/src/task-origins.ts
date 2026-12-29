@@ -7,6 +7,7 @@ type Tx = Prisma.TransactionClient;
 // Keep explicit origins on the Action's creation receipts. Merged Actions
 // may have several. The caller must admit the task and each source separately.
 export const batchPrefix = "world-batch:";
+export const replyPrefix = "world-reply:";
 export const shortagePrefix = "world-shortage:";
 export const practicePrefix = "practice:";
 
@@ -21,8 +22,19 @@ export async function taskOrigins(workspaceId: string, actionId: string, actor: 
   });
   const ids = (prefix: string) => rows.flatMap(({ sourceGroupId }) =>
     sourceGroupId?.startsWith(prefix) ? [sourceGroupId.slice(prefix.length)] : []);
+  // A merged task may refer to different replies on the same request.
+  const versions = new Map<string, Set<number>>();
+  for (const value of ids(replyPrefix)) {
+    const [batchId, version] = value.split(":");
+    if (!Number.isSafeInteger(Number(version)) || Number(version) < 1) continue;
+    const group = versions.get(batchId) ?? new Set<number>();
+    group.add(Number(version));
+    versions.set(batchId, group);
+  }
+  const replyVersions = new Map([...versions].map(([id, group]) => [id, [...group].sort((a, b) => b - a)]));
   return {
-    batches: [...new Set([...ids(batchPrefix), ...ids(shortagePrefix)])], practices: ids(practicePrefix),
+    batches: [...new Set([...ids(batchPrefix), ...ids(shortagePrefix), ...replyVersions.keys()])],
+    replyVersions, practices: ids(practicePrefix),
     reviews: actor.kind === "user" ? ids(reviewPrefix(actor.user.id)) : [],
   };
 }
@@ -53,13 +65,14 @@ export async function openShortages(tx: Tx, actor: AppActor, workspaceId: string
 }
 
 export async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, groupId: string) {
-  const origin = (sourceGroupId: string) => ({
+  const origin = (sourceGroupId: string | { startsWith: string }) => ({
     creationSources: { some: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId } },
   });
   const actions = await tx.action.findMany({
     where: {
       workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null, status: { not: "DRAFT" },
       OR: groupId.startsWith(batchPrefix) ? [origin(groupId),
+        origin({ startsWith: replyPrefix + groupId.slice(batchPrefix.length) + ":" }),
         { ...origin(shortagePrefix + groupId.slice(batchPrefix.length)), status: "COMPLETED" },
       ] : [origin(groupId)],
     },
