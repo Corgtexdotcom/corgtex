@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
+import { LotReference } from "@/components/world/LotReference";
 import { holdQuestion } from "@/components/world/hold";
 import { ShipmentShortage } from "@/components/world/ShipmentShortage";
 import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
@@ -44,6 +45,7 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, siblings }: {
     {holds.items.map(lot => <a key={lot.id} className={styles.lot} href={worldLink(lot.id)}>
       <span>
         <strong dir="auto">{lot.label}</strong>
+        <LotReference batchId={lot.id} />
         <span>{lot.units.toLocaleString(locale)} {unit} · {lot.stage}</span>
         <span dir="auto">{holdQuestion(locale, { ...lot, unit })}</span>
       </span>
@@ -103,6 +105,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
       </> : <>
         <p className={styles.info}>{untracked?.proofRecordedAt ? world("documented") : receipt ? t.confirmed : t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
+        {!service && !completed && <LotReference batchId={batchId} />}
         {untracked && <div className={styles.decision} data-untracked-detail>
           {untracked.proofRecordedAt ? <>
             <strong>{world("proofSaved")}</strong>

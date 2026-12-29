@@ -215,6 +215,8 @@
     "track": "Seguimiento del envío",
     "destination": "Destino",
     "customer": "Cliente o lugar",
+    "lotReference": "Ref. de lote",
+    "packingSlip": "Añade esta referencia de lote al albarán",
     "noTracking": "El envío sin seguimiento cierra el lote. Activa el seguimiento para ver el trayecto y confirmar la llegada.",
     "documented": "Entregado · comprobante registrado por envíos",
     "receiptPending": "Recepción del cliente sin confirmar",

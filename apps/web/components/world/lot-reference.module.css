@@ -1,0 +1,14 @@
+.reference {
+  display: block;
+  font-size: .875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.reference bdi {
+  display: inline-block;
+  max-width: 100%;
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+  user-select: all;
+}

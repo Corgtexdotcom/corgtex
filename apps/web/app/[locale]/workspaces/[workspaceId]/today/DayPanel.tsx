@@ -9,6 +9,7 @@ import type { DayPages, MemberDay } from "@/lib/member-day";
 import { AgentReviewPair } from "@/components/AgentReviewPair";
 import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
 import { printVerifiedHandoff } from "@/lib/verified-print";
+import { LotReference } from "@/components/world/LotReference";
 import { holdQuestion } from "@/components/world/hold";
 import styles from "./day.module.css";
 
@@ -366,6 +367,7 @@ function Stock({ day, base }: Pick<SectionProps, "day" | "base">) {
               href={`${base}${target}batchId=${encodeURIComponent(lot.id)}&flowPage=${lot.flowPage}`}>
               <span className={styles.sub}>{lot.flow} · {lot.stage}{lot.shared && " · " + t("sharedStage")}</span>
               <strong dir="auto">{lot.label}</strong>
+              <LotReference batchId={lot.id} />
               <span>{lot.units.toLocaleString(locale)} {lot.unit} · {lot.supplier}</span>
               <b className={styles.requestState}>{t(lot.question ? "stockHeld" : "stockReady")}</b>
               {lot.question && <span dir="auto" className={styles.requestNote}>{holdQuestion(locale, lot)}</span>}
@@ -401,6 +403,7 @@ function Deliveries({ day, base, checked }: SectionProps) {
               <strong dir="auto">{t(trip.direction, { party: trip.party })}</strong>
               <span>{trip.units.toLocaleString(locale)} {trip.unit}{trip.carrier && " · " + trip.carrier}</span>
               <span dir="auto">{trip.label}</span>
+              <LotReference batchId={trip.id} />
               {trip.direction === "outbound" && <span dir="auto">{t("inbound", { party: trip.supplier })}</span>}
               <span className={styles.sub}>{trip.flow} · {trip.stage}</span>
               <span className={styles.category}>{t("reviewTrip")} <ArrowRight size={16} aria-hidden="true" /></span>
@@ -442,6 +445,7 @@ function DispatchHistory({ day, base, section }: Pick<SectionProps, "day" | "bas
             <span>{item.units.toLocaleString(locale)} {item.unit}{"carrier" in item && item.carrier && " · " + item.carrier}</span>
             {item.scrap > 0 && <span>{t("productionLoss", { amount: item.scrap.toLocaleString(locale) + " " + item.unit })}</span>}
             {"destination" in item && <span dir="auto">{item.label}</span>}
+            <LotReference batchId={item.id} />
             <span dir="auto">{t("inbound", { party: item.supplier })}</span>
             <span className={styles.sub}>{item.flow} · {item.stage}</span>
             {"shortageOpen" in item && item.shortageOpen && <b className={styles.requestState}>{t("shortageOpen")}</b>}

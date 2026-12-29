@@ -3,6 +3,7 @@
 import { useLocale, useFormatter, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Factory, MapPinned, Truck } from "lucide-react";
+import { LotReference } from "./LotReference";
 import { deliveryProgress } from "./company";
 import { arrivalChoices, arrivalOffset, localMinute, sameMinute } from "./arrival";
 import type { Data, PanelProps } from "./model";
@@ -88,12 +89,13 @@ export function readArrival(form: HTMLFormElement, t: ArrivalCopy, currentEta?: 
   return { eta: at.toISOString(), ...(carrier && { carrier }) };
 }
 
-export function TrackingOption({ paused = false }: { paused?: boolean }) {
+export function TrackingOption({ batchId, paused = false }: { batchId: string; paused?: boolean }) {
   const t = useTranslations("world");
   const [tracking, setTracking] = useState(false);
   // Keep the draft while the operator edits quantity through a low yield.
   // Disabled fields never validate or submit as part of a hold.
   return <fieldset className={css.tracking} hidden={paused} disabled={paused} aria-label={t("shipment")}>
+    <LotReference batchId={batchId} packingSlip />
     <button type="button" className={s.link} aria-expanded={tracking} onClick={() => setTracking(!tracking)}>
       <Truck size={16} /> {t("track")} <ChevronDown size={15} className={tracking ? css.open : undefined} />
     </button>

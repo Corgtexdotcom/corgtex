@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+import { LotReference } from "./LotReference";
 import { OwnWork } from "../OwnWork";
 import styles from "../own-work.module.css";
 
@@ -20,6 +21,7 @@ export function ShipmentShortage({ base, workspaceId, memberId, batchId, label, 
       onToggle={event => setEditing(event.currentTarget.open)}>
       <summary>{t("reportShortage")}</summary>
       <p><bdi>{label}</bdi> · {shipped} <bdi>{unit}</bdi></p>
+      <LotReference batchId={batchId} />
       <p>{t("shortageScope")}</p>
       <OwnWork {...{ base, workspaceId, memberId, batchId, shipped }} />
     </details>}

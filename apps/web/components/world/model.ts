@@ -1,4 +1,5 @@
 import type { readWorldUpdate, WorldSnapshot } from "@corgtex/domain";
+import { lotReference } from "./lot-reference";
 import { companyIndex, outboundSummary, untrackedStatus, type CompanyScene } from "./company";
 import type { Seat, Site } from "./campus";
 import type { FactoryLot, FactoryStage } from "./factory";
@@ -161,7 +162,7 @@ export type PanelProps = {
 };
 export type Entry = Focus & {
   name: string; detail: string; question?: boolean; handoff?: boolean; working?: boolean;
-  due?: string | null;
+  due?: string | null; lotRef?: string;
 };
 export type Scene = CompanyScene | { type: "campus"; sites: Site[] } | { type: "room"; site: Site; seats: Seat[] }
   | { type: "factory"; stages: FactoryStage[] };
@@ -261,7 +262,9 @@ export function keyboardMatch(results: Entry[], term: string) {
   if (results.length === 1) return results[0];
   // Exact names sort first. Never guess between two equally named records.
   const q = normalize(term);
-  if (results.length > 1 && normalize(results[0].name) === q && normalize(results[1].name) !== q) return results[0];
+  const reference = q.replace(/[ -]/g, "").toUpperCase();
+  const exact = (entry: Entry) => normalize(entry.name) === q || entry.lotRef?.replaceAll("-", "") === reference;
+  if (results.length > 1 && exact(results[0]) && !exact(results[1])) return results[0];
 }
 
 // Each hit must be explainable by one visible record. A role's remit is
@@ -269,17 +272,19 @@ export function keyboardMatch(results: Entry[], term: string) {
 function directorySearch(entries: Entry[], descriptions: Map<string, string[]>) {
   const rows = entries.map(entry => {
     const name = normalize(entry.name);
-    const summary = normalize([name, entry.detail, entry.kind].join(" "));
+    const summary = normalize([name, entry.detail, entry.kind, entry.lotRef].join(" "));
+    const reference = entry.lotRef?.toLowerCase().replaceAll("-", "");
     const context = (descriptions.get(entryKey(entry)) ?? []).filter(Boolean).map(text => ({ text, value: normalize(text) }));
-    return { entry, name, summary, context };
+    return { entry, name, summary, context, reference };
   });
   return (query: string): Entry[] => {
     const q = normalize(query);
     if (!q) return [];
     const terms = q.split(" ");
+    const compact = q.replace(/[ -]/g, "");
     const exact: Entry[] = [], direct: Entry[] = [], related: Entry[] = [];
-    for (const { entry, name, summary, context } of rows) {
-      if (name === q) exact.push(entry);
+    for (const { entry, name, summary, context, reference } of rows) {
+      if (name === q || reference === compact) exact.push(entry);
       else if (terms.every(term => summary.includes(term))) direct.push(entry);
       else {
         const match = context.find(line => terms.every(term => summary.includes(term) || line.value.includes(term)));
@@ -357,7 +362,8 @@ export function makeIndex(data: Data, mapOnly = false) {
   const batches: Entry[] = [...company.records.values()].map(b => {
     const status = b.status === "shipped" && services.has(b.flowId) ? "completed"
       : outboundSummary(b) ?? (b.status === "shipped" ? untrackedStatus : b.status);
-    return { kind: "batch", id: b.id, name: b.label, detail: b.supplier + " · " + status, question: !!b.question };
+    return { kind: "batch", id: b.id, name: b.label, detail: b.supplier + " · " + status,
+      lotRef: services.has(b.flowId) ? undefined : lotReference(b.id), question: !!b.question };
   });
   const traveling = new Set(company.journeys.map(j => j.batch.id));
   const descriptions = new Map<string, string[]>();
