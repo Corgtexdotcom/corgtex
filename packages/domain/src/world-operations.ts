@@ -175,15 +175,19 @@ export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: 
         const context = updates.get(id);
         if (service && context) Object.assign(service, serviceNotes(context, service.canAct));
       }
-      const active = links.flatMap(link => link.stock?.status === "active" ? [link.id] : []);
-      if (!active.length) return links;
+      const stockIds = links.flatMap(({ id, stock }) => stock?.status === "active"
+        || (stock?.status === "shipped" && !stock.tracked) ? [id] : []);
+      if (!stockIds.length) return links;
       const turns = await tx.$queryRaw<Pick<Turn, "batchId" | "command">[]>`
         SELECT e."batchId", e.command FROM "WorldBatch" b JOIN "WorldFlowEvent" e
           ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId" AND e."batchId" = b.id AND e.version = b.version
-        WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${active}::text[]) AND e.command->>'kind' = 'resolve'`;
+        WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${stockIds}::text[])
+          AND e.command->>'kind' IN ('resolve', 'recordDeliveryProof')`;
       const latest = new Map(turns.map(t => [t.batchId, t.command]));
       for (const { id, stock } of links) {
-        if (stock && latest.has(id)) stock.decision = stockDecision(id, stock.version, latest.get(id));
+        if (!stock || !latest.has(id)) continue;
+        if (stock.status === "active") stock.decision = stockDecision(id, stock.version, latest.get(id));
+        else stock.delivered = worldOperationCommand.safeParse(latest.get(id)).data?.kind === "recordDeliveryProof";
       }
       return links;
     }, { isolationLevel: "RepeatableRead" });
@@ -280,17 +284,26 @@ async function nextShipment(tx: Tx, workspaceId: string, source: WorldBatch) {
   return { id: lot.id, label: lot.label, units, destination, carrier, eta };
 }
 
+// A supplier arrival never proves customer receipt. An untracked shipment
+// needs its own final event. Keep the private note out of shared projections.
+export function deliveryProofJoin(alias: "b" | "stock") {
+  const lot = alias === "b" ? Prisma.sql`b` : Prisma.sql`stock`;
+  return Prisma.sql`LEFT JOIN "WorldFlowEvent" proof ON proof."workspaceId" = ${lot}."workspaceId"
+    AND proof."flowId" = ${lot}."flowId" AND proof."batchId" = ${lot}.id AND proof.version = ${lot}.version
+    AND proof.command->>'kind' = 'recordDeliveryProof'`;
+}
+
 async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow) {
-  // An untracked dispatch can still carry the inbound arrival. Only a
-  // tracked outbound trip tells us whether the customer received the goods.
   const rows = await tx.$queryRaw<{
     delivered: boolean | null;
     stage: number; status: WorldBatch["status"]; id: string; batches: bigint; units: bigint; scrap: bigint;
   }[]>`
     SELECT (state->>'stage')::int AS stage, state->>'status' AS status,
-      CASE WHEN state->'delivery'->>'direction' = 'outbound' THEN state->'delivery'->>'arrivedAt' IS NOT NULL END AS delivered,
+      CASE WHEN state->'delivery'->>'direction' = 'outbound' THEN state->'delivery'->>'arrivedAt' IS NOT NULL
+        WHEN proof.id IS NOT NULL THEN true END AS delivered,
       MIN(stock.id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
     ${deliveryLots(workspaceId, source)}
+    ${deliveryProofJoin("stock")}
     GROUP BY 1, 2, 3 ORDER BY 1`;
   const balance: NonNullable<WorldBatch["receipts"]>["balance"] = {
     due: 0, shipped: 0, scrap: 0, delivered: 0, inTransit: 0, active: [], holds: [],
@@ -359,8 +372,10 @@ async function sourceStock(tx: Tx, workspaceId: string, batch: WorldBatch, page 
 // list, and a stock change never moves an earlier receipt to another page.
 async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow, page: number, holdPage = 1) {
   const limit = 6;
-  const rows = await tx.$queryRaw<{ id: string; label: string; state: Prisma.JsonValue; at: Date }[]>`
-    SELECT stock.id, stock.label, stock.state, receipt."createdAt" AS "at"
+  const rows = await tx.$queryRaw<{
+    id: string; label: string; state: Prisma.JsonValue; at: Date; proofAt: Date | null;
+  }[]>`
+    SELECT stock.id, stock.label, stock.state, receipt."createdAt" AS "at", proof."createdAt" AS "proofAt"
     FROM (
       SELECT e.command->>'receiptBatchId' AS id, e.version, e."createdAt"
       FROM "WorldFlowEvent" e
@@ -370,10 +385,12 @@ async function readReceiptPage(tx: Tx, workspaceId: string, source: WorldBatch, 
     ) receipt
     JOIN "WorldBatch" stock ON stock.id = receipt.id
       AND stock."workspaceId" = ${workspaceId} AND stock."flowId" = ${source.flowId}
+    ${deliveryProofJoin("stock")}
     ORDER BY receipt.version`;
-  const items = rows.slice(0, limit).map(({ id, label, state, at }) => {
+  const items = rows.slice(0, limit).map(({ id, label, state, at, proofAt }) => {
     const { received, status, scrap, delivery, units, stage } = parseRecord(batchState.safeParse(state));
-    return { id, label, at: at.toISOString(), received, status, scrap, delivery, units, stage };
+    return { id, label, at: at.toISOString(), received, status, scrap, delivery, units, stage,
+      ...(proofAt && { proofRecordedAt: proofAt.toISOString() }) };
   });
   const balance = await deliveryBalance(tx, workspaceId, source, flow);
   const holds = await readHolds(tx, workspaceId, source, holdPage, balance.holds.reduce((n, row) => n + row.count, 0));
@@ -638,6 +655,7 @@ export async function readWorldOperations(
       ORDER BY e.version` : [];
     const history = new Map<string, WorldBatch["events"]>();
     const decisions = new Map<string, WorldBatch["stockDecision"]>();
+    const proofs = new Map<string, string>();
     const updates = await serviceUpdates(tx, workspaceId, shown.filter(b => byId.get(b.flowId)?.finish === "complete")
       .map(b => b.id));
     const origins = new Map<string, Pick<WorldBatch, "expectedUnits" | "sourceBatchId" | "dispatchEta">>();
@@ -655,6 +673,12 @@ export async function readWorldOperations(
       }
       const version = records.get(t.batchId)!.version;
       if (t.version <= version - historyLimit) continue;
+      if (command?.kind === "recordDeliveryProof" && t.version === version) {
+        const proof = parseRecord(worldOperationCommand.safeParse(command));
+        invariant(proof.kind === "recordDeliveryProof" && proof.batchId === t.batchId && proof.version + 1 === version,
+          409, "INVALID_STATE", "Check the delivery evidence.");
+        proofs.set(t.batchId, proof.note);
+      }
       if (command?.kind === "resolve" && t.version === version) {
         const decision = stockDecision(t.batchId, version, command);
         if (decision) decisions.set(t.batchId, decision);
@@ -678,13 +702,17 @@ export async function readWorldOperations(
         && data.status === "shipped" && current.roleId && access.assigned(current);
       const events = history.get(id) ?? [];
       const last = events.at(-1);
+      const proof = proofs.get(id);
+      const sent = proof ? events.at(-2) : last;
       const completedAt = flow.finish === "complete" && data.status === "shipped" && !data.delivery
         && data.stage === flow.stages.length - 1 && access.assigned(current) && last?.version === version && last.at;
       visible.set(id, { id, flowId, label, version, ...data, ...origins.get(id), ...serviceNotes(updates.get(id), canAct),
         ...(stock && access.assigned(current) && { assignedStock: true }),
         ...(stock && decisions.has(id) && { stockDecision: decisions.get(id) }),
         ...(dispatch && data.delivery?.direction === "outbound" && data.delivery.arrivedAt && { canReviewDelivery: true }),
-        ...(dispatch && data.delivery?.direction !== "outbound" && last?.version === version && { untrackedDispatchAt: last.at }),
+        ...(proof && { proofRecordedAt: last?.at }),
+        ...(dispatch && data.delivery?.direction !== "outbound" && sent?.version === version - (proof ? 1 : 0)
+          && { untrackedDispatchAt: sent.at, ...(proof && { deliveryProofNote: proof }) }),
         ...(completedAt && { serviceResult: { completedAt } }), canAct, events });
     }
     await restoreServiceResults(tx, workspaceId, visible);
@@ -763,12 +791,13 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     const prior = await tx.worldFlowEvent.findUnique({
       where: { workspaceId_requestId: { workspaceId, requestId } },
     });
+    const followUp = move.kind === "recordClientReply" || move.kind === "recordDeliveryProof";
     if (prior) {
       const partial = partialReceipt.safeParse(prior.command);
       const original = partial.success ? { ...move, receiptBatchId: partial.data.receiptBatchId } : move;
       invariant(prior.actorMemberId === actorMemberId && isDeepStrictEqual(prior.command, original),
         409, "IDEMPOTENCY_CONFLICT", "Request was already used.");
-      if (move.kind !== "recordClientReply") {
+      if (!followUp) {
         return { flowId: prior.flowId, batchId: prior.batchId, version: prior.version };
       }
     }
@@ -796,10 +825,8 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     invariant(flow, 404, "NOT_FOUND", "Flow or batch unavailable.");
     const definition = parseRecord(flowDefinition.safeParse(flow.definition));
     await lockStageAuthority(tx, workspaceId, actorMemberId, definition.stages);
-    // An administrator override cannot sign for the client desk. Load the
-    // caller’s live assignment under the same locks, including on a retry.
-    const reply = move.kind === "recordClientReply";
-    const access = await permissions(tx, actor, workspaceId, reply ? { ...viewer, admin: false } : viewer, definition.stages);
+    // Only a current assignee can attest to a closed result, even on retry.
+    const access = await permissions(tx, actor, workspaceId, followUp ? { ...viewer, admin: false } : viewer, definition.stages);
     invariant(definition.stages.every(access.readable), 404, "NOT_FOUND", "Flow or batch unavailable.");
     const old = row ? parseRecord(batchState.safeParse(row.state)) : null;
     const stage = definition.stages[old?.stage ?? 0];
@@ -808,6 +835,16 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
     invariant(!("version" in move) || move.version === row?.version, 409, "VERSION_CONFLICT",
       "Review the latest change before acting.");
     const { state, summary, portion } = nextWorldBatch(definition, old, move);
+    if (move.kind === "recordDeliveryProof") {
+      // Under the batch lock, accept proof exactly once, directly after dispatch.
+      const sent = await tx.worldFlowEvent.findFirst({
+        where: { workspaceId, flowId, batchId: move.batchId, version: move.version }, select: { command: true },
+      });
+      const dispatch = worldOperationCommand.safeParse(sent?.command).data;
+      invariant((dispatch?.kind === "advance" || (dispatch?.kind === "resolve" && dispatch.decision === "release"))
+        && !dispatch.delivery && dispatch.batchId === move.batchId && dispatch.version + 1 === move.version,
+      409, "INVALID_STATE", "Check the latest delivery record before recording proof.");
+    }
     const version = (row?.version ?? 0) + 1;
     const closed = isWorldBatchClosed(state);
     let batchId: string;
@@ -818,7 +855,7 @@ export async function commandWorldOperations(actor: AppActor, workspaceId: strin
       batchId = batch.id;
     } else {
       const updated = await tx.worldBatch.updateMany({
-        where: { workspaceId, flowId, id: move.batchId, version: move.version, closed: reply },
+        where: { workspaceId, flowId, id: move.batchId, version: move.version, closed: followUp },
         data: { version, state, closed },
       });
       invariant(updated.count === 1, 409, "VERSION_CONFLICT", "The batch has changed.");

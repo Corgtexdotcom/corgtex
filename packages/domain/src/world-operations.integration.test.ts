@@ -113,6 +113,57 @@ describe("World production operations", () => {
     expect((await selected(partner))?.untrackedDispatchAt).toBe(last?.at);
   });
 
+  it("accepts one full-load dispatch attestation and keeps the reference with the current role", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const stage = create.stages[0];
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, stages: [stage] });
+    const submit = (move: object) => command(owner.actor, workspaceId, move);
+    const eta = new Date(Date.now() + 3_600_000).toISOString();
+    const { batchId: order } = await submit({ ...receive(flowId), kind: "expect", eta });
+    if (!order) throw new Error("Missing delivery");
+    await submit({ requestId: randomUUID(), kind: "arrive", batchId: order, version: 1, units: 60 });
+    const ledger = async () => (await read(owner.actor, workspaceId, visible, { batchId: order, receiptPage: 1 }))
+      .selectedBatch?.receipts;
+    const batchId = (await ledger())?.items[0].id;
+    if (!batchId) throw new Error("Missing portion");
+    const lot = async (who: typeof owner) => (await read(who.actor, workspaceId, visible, { batchId })).selectedBatch;
+    const note = "Signed receiving slip 48";
+    const proof = { requestId: randomUUID(), kind: "recordDeliveryProof", batchId, version: 2, note };
+    await expect(submit({ ...proof, version: 1 })).rejects.toMatchObject({ status: 409 });
+    await submit(advance(batchId, 1, 50));
+    const sent = await lot(owner);
+    expect((await ledger())?.balance).toMatchObject({ due: 40, delivered: 0, shipped: 50, scrap: 10 });
+    await expect(submit({ ...proof, note: "  " })).rejects.toMatchObject({ status: 400 });
+    await expect(submit({ ...proof, units: 25 })).rejects.toMatchObject({ status: 400 });
+    // The fixture admin also holds this role. Expire it to exercise the override alone.
+    await prisma.roleAssignment.updateMany({
+      where: { memberId: admin.memberId, roleId: stage.roleId }, data: { expiresAt: new Date(0) },
+    });
+    await expect(command(admin.actor, workspaceId, proof)).rejects.toMatchObject({ status: 403 });
+    const saved = await submit(proof);
+    expect(await submit(proof)).toEqual(saved);
+    await expect(submit({ ...proof, note: "Replacement" })).rejects.toMatchObject({ status: 409 });
+    await expect(submit({ ...proof, version: 3, requestId: randomUUID() })).rejects.toMatchObject({ status: 409 });
+    const recorded = await lot(owner);
+    const proofRecordedAt = recorded?.events.at(-1)?.at;
+    expect(recorded).toMatchObject({ canAct: false, version: 3, delivery: sent?.delivery,
+      untrackedDispatchAt: sent?.untrackedDispatchAt, proofRecordedAt, deliveryProofNote: note });
+    expect(await ledger()).toMatchObject({ balance: { due: 40, delivered: 50, shipped: 50, scrap: 10, inTransit: 0 },
+      items: [{ id: batchId, proofRecordedAt }] });
+    const links = await taskBatchLinks(partner.actor, workspaceId, [batchId]);
+    expect(links[0].stock).toMatchObject({ delivered: true, tracked: false, units: 50, version: 3 });
+    expect(JSON.stringify([links, await ledger(), await lot(partner)])).not.toContain(note);
+    await reassignRole(admin.actor, { workspaceId, roleId: stage.roleId!,
+      fromMemberId: owner.memberId, toMemberId: partner.memberId });
+    await expect(submit(proof)).rejects.toMatchObject({ status: 403 });
+    expect(await lot(owner)).not.toHaveProperty("deliveryProofNote");
+    expect(await lot(partner)).toMatchObject({ deliveryProofNote: note });
+    const day = await readRoleWork(partner.actor, workspaceId, partner.memberId);
+    expect(day?.untracked).toBeNull();
+    expect(day?.confirmed?.items).toMatchObject([{ id: batchId, proofRecordedAt, units: 50 }]);
+    expect(JSON.stringify(day)).not.toContain(note);
+  });
+
   it("keeps only confirmed outbound shipments available to the current dispatch role after closing the last trip", async () => {
     const { workspaceId, admin, owner, partner, create, visible } = await fixture();
     const stage = create.stages[0];

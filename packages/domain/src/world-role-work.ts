@@ -5,7 +5,7 @@ import { AppError, invariant } from "./errors";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import { batchState, serviceUpdate } from "./world-flow";
 import {
-  arrivalOrder, inTransit, readableFlows, serviceCompletion, serviceContext, serviceOpening, serviceReview, type ServiceHistory,
+  arrivalOrder, deliveryProofJoin, inTransit, readableFlows, serviceCompletion, serviceContext, serviceOpening, serviceReview, type ServiceHistory,
 } from "./world-operations";
 
 type Tx = Prisma.TransactionClient;
@@ -86,44 +86,42 @@ function assignedStages(routes: ReadonlyMap<string, Route>) {
 
 async function confirmedDeliveries(tx: Tx, workspaceId: string, { outbound }: Routes, page: number) {
   if (!outbound.size) return null;
-  // A lot dispatched without tracking may still carry the supplier's arrival.
-  // Only a confirmed outbound trip is evidence of delivery to the customer.
-  const rows = await tx.$queryRaw<Load[]>`
-    SELECT b.id, b."flowId", b.label, b.state
-    FROM "WorldBatch" b ${assignedStages(outbound)}
+  // Sort by confirmation time. A supplier arrival is never a customer receipt.
+  const rows = await tx.$queryRaw<(Load & { proofAt: Date | null })[]>`
+    SELECT b.id, b."flowId", b.label, b.state, proof."createdAt" AS "proofAt"
+    FROM "WorldBatch" b ${assignedStages(outbound)} ${deliveryProofJoin("b")}
     WHERE b."workspaceId" = ${workspaceId} AND b.closed AND b.state->>'status' = 'shipped'
-      AND b.state->'delivery'->>'direction' = 'outbound' AND b.state->'delivery'->>'arrivedAt' IS NOT NULL
-    ORDER BY (b.state->'delivery'->>'arrivedAt') COLLATE "C" DESC, b.id
+      AND (proof.id IS NOT NULL OR (b.state->'delivery'->>'direction' = 'outbound'
+        AND b.state->'delivery'->>'arrivedAt' IS NOT NULL))
+    ORDER BY COALESCE(proof."createdAt", (b.state->'delivery'->>'arrivedAt')::timestamp) DESC, b.id
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
-  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state }) => {
+  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, proofAt }) => {
     const { delivery, units, scrap, stage, supplier } = readState(state);
     const route = outbound.get(flowId);
-    invariant(route && route.position === stage && delivery?.direction === "outbound" && delivery.arrivedAt,
-      409, "SOURCE_CHANGED", "Confirmation changed.");
-    const { destination, carrier, arrivedAt } = delivery;
-    return { id, label, supplier, units, scrap, destination, carrier, arrivedAt, unit: route.unit, flow: route.flow,
+    invariant(route && route.position === stage, 409, "SOURCE_CHANGED", "Confirmation changed.");
+    const item = { id, label, supplier, units, scrap, unit: route.unit, flow: route.flow,
       stage: route.stage, flowPage: route.flowPage, expiresAt: route.expiresAt };
+    if (proofAt) return { ...item, proofRecordedAt: proofAt.toISOString() };
+    invariant(delivery?.direction === "outbound" && delivery.arrivedAt, 409, "SOURCE_CHANGED", "Confirmation changed.");
+    const { destination, carrier, arrivedAt } = delivery;
+    return { ...item, destination, carrier, arrivedAt };
   });
   return { items, more: rows.length > pageSize };
 }
 
 async function untrackedDispatches(tx: Tx, workspaceId: string, { outbound }: Routes, page: number) {
   if (!outbound.size) return null;
-  // A closed physical lot may have either a supplier receipt or no trip at
-  // all. Use the final event for dispatch time, never the incoming arrival.
+  // Only unresolved dispatches belong here. Filter the current event before paging.
   const rows = await tx.$queryRaw<(Load & { dispatchedAt: Date | null })[]>`
-    WITH dispatches AS (
-      SELECT b.id, b."flowId", b.label, b.state, b.version, b."updatedAt"
-      FROM "WorldBatch" b ${assignedStages(outbound)}
-      WHERE b."workspaceId" = ${workspaceId} AND b.closed AND b.state->>'status' = 'shipped'
-        AND b.state->'delivery'->>'direction' IS DISTINCT FROM 'outbound'
-      ORDER BY b."updatedAt" DESC, b.id LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}
-    )
     SELECT b.id, b."flowId", b.label, b.state, e."createdAt" AS "dispatchedAt"
-    FROM dispatches b LEFT JOIN "WorldFlowEvent" e ON e."workspaceId" = ${workspaceId}
+    FROM "WorldBatch" b ${assignedStages(outbound)}
+    LEFT JOIN "WorldFlowEvent" e ON e."workspaceId" = b."workspaceId"
       AND e."flowId" = b."flowId" AND e."batchId" = b.id AND e.version = b.version
-    ORDER BY b."updatedAt" DESC, b.id`;
+    WHERE b."workspaceId" = ${workspaceId} AND b.closed AND b.state->>'status' = 'shipped'
+      AND b.state->'delivery'->>'direction' IS DISTINCT FROM 'outbound'
+      AND e.command->>'kind' IS DISTINCT FROM 'recordDeliveryProof'
+    ORDER BY b."updatedAt" DESC, b.id LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
   const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, dispatchedAt }) => {
     const { delivery, units, scrap, stage, supplier } = readState(state);

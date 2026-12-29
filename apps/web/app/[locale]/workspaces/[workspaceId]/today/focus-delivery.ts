@@ -43,6 +43,7 @@ export async function loadFocusDelivery(selection: DeliverySelection, signal: Ab
     && Number.isFinite(Date.parse(batch.untrackedDispatchAt))
     && (!batch.delivery || (batch.delivery.direction === "inbound" && arrivedAt))) {
     return { ...work, direction: "untracked", dispatchedAt: batch.untrackedDispatchAt, units: batch.units,
+      proofRecordedAt: batch.proofRecordedAt, proofNote: batch.deliveryProofNote,
       received: batch.received, scrap: batch.scrap, supplier: batch.supplier, sourceBatchId: batch.sourceBatchId } as const;
   }
   if (!confirmed && batch.canAct !== true) return null;

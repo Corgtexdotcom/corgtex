@@ -28,12 +28,13 @@ const dateOptions: Intl.DateTimeFormatOptions = {
 const when = new Intl.DateTimeFormat("en", dateOptions);
 function useBatchStatus() {
   const t = useTranslations("world");
-  return (flow: Flow, batch: Pick<Batch, "status" | "delivery">, showRoute = false) => {
+  return (flow: Flow, batch: Pick<Batch, "status" | "delivery" | "proofRecordedAt">, showRoute = false) => {
     const { status, delivery } = batch;
     if (showRoute && delivery?.direction === "outbound") {
       const route = t(delivery.arrivedAt ? "arrived" : "onWay", { destination: delivery.destination });
       return delivery.carrier ? route + " · " + delivery.carrier : route;
     }
+    if (batch.proofRecordedAt) return t("documented");
     if (status === "shipped" && flow.finish === "complete") return t("done");
     if (delivery && !delivery.arrivedAt) return t("direction", { direction: t(delivery.direction) });
     if (delivery?.direction === "outbound" && delivery.arrivedAt) return t("delivered");
@@ -491,22 +492,63 @@ function ReceiptLinks(props: BatchProps) {
   </div>;
 }
 
+function DeliveryProofForm({ batch, flow, busy, send }: BatchProps) {
+  const t = useTranslations("world");
+  const count = useFormatter().number;
+  const [editing, setEditing] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  if (!editing) return <button type="button" ref={trigger} className={s.primary} disabled={busy}
+    onClick={() => setEditing(true)}>{t("recordProof")}</button>;
+
+  return <form className={s.decision} onInput={e => validateText(e, t("required"))} onSubmit={event => {
+    event.preventDefault();
+    if (busy) return;
+    const note = new FormData(event.currentTarget).get("note");
+    void send({ kind: "recordDeliveryProof", batchId: batch.id, version: batch.version, note }, t("proofSaved"));
+  }}>
+    <label>{t("proofLabel")}
+      <textarea autoFocus required name="note" rows={3} maxLength={400} disabled={busy}
+        aria-describedby="proof-scope" placeholder={t("proofExample")} />
+    </label>
+    <small id="proof-scope">{t("proofScope", { lot: batch.label })}</small>
+    <div className={s.row}>
+      <button type="submit" className={s.primary} disabled={busy}>
+        {t("confirmAll", { amount: count(batch.units) + " " + flow.unit })}
+      </button>
+      <button type="button" className={s.link} disabled={busy} onClick={() => {
+        setEditing(false);
+        requestAnimationFrame(() => trigger.current?.focus());
+      }}>{t("cancel")}</button>
+    </div>
+  </form>;
+}
+
 function UntrackedShipment(props: BatchProps) {
   const { batch, data, flow, go } = props;
+  const t = useTranslations("world");
+  const count = useFormatter().number;
+  const when = new Intl.DateTimeFormat(useLocale(), dateOptions);
   const stage = flow.stages[batch.stage];
   const role = data.roles.find(item => item.id === stage.roleId && item.circleId === stage.circleId);
-  const last = batch.events.at(-1);
+  const proof = batch.proofRecordedAt;
+  const sent = batch.events.at(proof ? -2 : -1);
   return <div className={s.block} data-untracked-shipment>
-    <h3>Customer receipt unconfirmed</h3>
-    <p>Shipped {count(batch.units)} {flow.unit}{last?.version === batch.version && <>
-      {" · "}<time dateTime={last.at}>{when.format(new Date(last.at))}</time>
+    <h3>{t(proof ? "proofSaved" : "receiptPending")}</h3>
+    <p>{t("shipped")} {count(batch.units)} {flow.unit}{sent?.version === batch.version - (proof ? 1 : 0) && <>
+      {" · "}<time dateTime={sent.at}>{when.format(new Date(sent.at))}</time>
     </>}</p>
-    <small>Ask the dispatch team for proof of delivery.</small>
+    {proof ? <>
+      {batch.deliveryProofNote && <p dir="auto">{batch.deliveryProofNote}</p>}
+      <small>{t("proofAt")} · <time dateTime={proof}>{when.format(new Date(proof))}</time></small>
+    </> : <>
+      {batch.untrackedDispatchAt && <DeliveryProofForm key={batch.id} {...props} />}
+      <small>{t("askProof")}</small>
+    </>}
     {role ? <button type="button" className={s.link} onClick={() => go("role", role.id)}>
-      Find role holders · {role.name} <ChevronRight size={15} />
+      {t("dispatchContacts")} · {role.name} <ChevronRight size={15} />
     </button> : stage.circleId && !stage.roleId
       ? <button type="button" className={s.link} onClick={() => go("circle", stage.circleId)}>{owner(data, stage)}</button>
-      : <small>{stage.roleId ? "Role unavailable" : owner(data, stage)}</small>}
+      : <small>{stage.roleId ? t("missingDispatch") : owner(data, stage)}</small>}
     <BatchFocusLink {...props} />
   </div>;
 }

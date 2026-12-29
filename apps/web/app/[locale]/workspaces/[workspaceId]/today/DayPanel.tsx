@@ -427,11 +427,14 @@ function DispatchHistory({ day, base, section }: Pick<SectionProps, "day" | "bas
       <div className={styles.loads}>
         {!history.items.length && <p>{t("outOfRange")}</p>}
         {history.items.map(item => {
-          const stamp = "dispatchedAt" in item ? item.dispatchedAt : item.arrivedAt;
+          const stamp = "dispatchedAt" in item ? item.dispatchedAt
+            : "proofRecordedAt" in item ? item.proofRecordedAt : item.arrivedAt;
           return <a key={item.id} data-confirmed={untracked ? undefined : item.id} data-untracked={untracked ? item.id : undefined}
             className={styles.load}
             href={`${base}${target}batchId=${encodeURIComponent(item.id)}&flowPage=${item.flowPage}`}>
-            <time className={styles.sub} dateTime={stamp}>{untracked && t("dispatched") + " · "}{date.format(new Date(stamp))} UTC</time>
+            <time className={styles.sub} dateTime={stamp}>{untracked && t("dispatched") + " · "}
+              {"proofRecordedAt" in item && t("dispatchProof") + " · "}{date.format(new Date(stamp))} UTC
+            </time>
             <strong dir="auto">{"destination" in item ? t("outbound", { party: item.destination }) : item.label}</strong>
             <span>{item.units.toLocaleString(locale)} {item.unit}{"carrier" in item && item.carrier && " · " + item.carrier}</span>
             {item.scrap > 0 && <span>{t("productionLoss", { amount: item.scrap.toLocaleString(locale) + " " + item.unit })}</span>}

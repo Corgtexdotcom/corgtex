@@ -68,7 +68,7 @@ function StockProgress({ stock }: { stock: Stock }) {
   const decision = stock.decision;
   const status = stock.status === "held" ? world("paused") :
     stock.status === "rejected" ? world("rejected") :
-    stock.status === "shipped" ? world(stock.delivered ? "delivered" : stock.tracked ? "transit" : "untracked") :
+    stock.status === "shipped" ? world(stock.tracked ? (stock.delivered ? "delivered" : "transit") : stock.delivered ? "documented" : "untracked") :
     decision ? day(decision.kind === "release" ? "stockReleased" : "stockRework") : world("inProgress");
   return <span className={styles.progress} data-held={stock.status === "held" || undefined}>
     <strong>{status}{stock.units > 0 && <> · {format.number(stock.units)} <bdi>{stock.unit}</bdi></>}</strong>
