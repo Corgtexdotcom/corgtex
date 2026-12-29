@@ -4,7 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { batchRevision, commandWorldOperations as command, readWorldOperations as read, taskBatchLinks } from "./world-operations";
+import { batchRevision, commandWorldOperations as command, readClientReplyHistory, readWorldOperations as read, taskBatchLinks } from "./world-operations";
 import { readRoleWork } from "./world-role-work";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -376,7 +376,7 @@ describe("World production operations", () => {
     const latest = await selection();
     expect(latest?.version).toBe(9);
     expect(latest?.serviceResult).toEqual({ ...done?.serviceResult,
-      clientReply: { decision: "accepted", note: acceptance.note, recordedAt: event.createdAt.toISOString() } });
+      clientReply: { decision: "accepted", version: 9, earlier: 1, note: acceptance.note, recordedAt: event.createdAt.toISOString() } });
     const followup = (await readRoleWork(owner.actor, workspaceId, owner.memberId))?.followup;
     expect(followup?.items).toMatchObject([{ id: batchId, completedAt: done?.serviceResult?.completedAt, clientDecision: "accepted" }]);
     const otherView = await readWorldUpdate(partner.actor, workspaceId, { part: "operations", batchId });
@@ -389,6 +389,40 @@ describe("World production operations", () => {
     const summaries = JSON.stringify([otherView, volunteer, beforeAcceptance, followup, latest?.events]);
     expect(summaries).not.toContain(changes.note);
     expect(summaries).not.toContain(acceptance.note);
+  });
+
+  it("pages prior replies by request version for the current desk without leaking them to normal reads", async () => {
+    const { workspaceId, admin, owner, partner, create, visible } = await fixture();
+    const desk = create.stages[2];
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, finish: "complete", stages: [desk] });
+    const submit = (move: object) => command(partner.actor, workspaceId, move);
+    const { batchId } = await submit(receive(flowId));
+    if (!batchId) throw new Error("Missing request");
+    await submit(advance(batchId, 1));
+    const record = (version: number) => submit({ batchId, version, kind: "recordClientReply", requestId: randomUUID(),
+      decision: version === 14 ? "accepted" : "changes", note: "Private proof " + version + "." });
+    for (let i = 2; i <= 14; i++) await record(i);
+    const query = { clientReplies: batchId, version: 15, page: 1 };
+    const history = (who: typeof owner, page = 1) => readClientReplyHistory(who.actor, workspaceId, { ...query, page });
+    const snapshot = await read(partner.actor, workspaceId, visible, { batchId });
+    expect(snapshot.selectedBatch?.serviceResult?.clientReply).toMatchObject({ version: 15, earlier: 12, decision: "accepted" });
+    expect(JSON.stringify(snapshot)).not.toContain("Private proof 13.");
+    const pages = await Promise.all([1, 2, 3].map(page => history(partner, page)));
+    expect(pages.map(p => p.items.map(r => r.version))).toEqual([[14, 13, 12, 11, 10], [9, 8, 7, 6, 5], [4, 3]]);
+    expect(pages[2].items[1]).toEqual({ version: 3, note: "Private proof 2.", decision: "changes", recordedAt: expect.any(String) });
+    await expect(history(owner)).rejects.toMatchObject({ status: 404 });
+    await expect(history(admin)).rejects.toMatchObject({ status: 404 });
+    await expect(history(partner, 0)).rejects.toMatchObject({ status: 400 });
+    await expect(history(partner, 4)).rejects.toMatchObject({ status: 409 });
+    await record(15);
+    await expect(history(partner)).rejects.toMatchObject({ status: 409 });
+    const transfer = await reassignRole(admin.actor, { workspaceId, roleId: desk.roleId!,
+      fromMemberId: partner.memberId, toMemberId: owner.memberId });
+    const latest = (who: typeof owner) => readClientReplyHistory(who.actor, workspaceId, { ...query, version: 16 });
+    await expect(latest(partner)).rejects.toMatchObject({ status: 404 });
+    expect((await latest(owner)).items[0]).toMatchObject({ note: "Private proof 14.", decision: "accepted" });
+    await prisma.roleAssignment.update({ where: { id: transfer.assignedAssignmentId }, data: { expiresAt: new Date(0) } });
+    await expect(latest(owner)).rejects.toMatchObject({ status: 404 });
   });
 
   it("limits responses to the active last desk on completed service work, including partial results", async () => {

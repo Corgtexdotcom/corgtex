@@ -110,7 +110,7 @@ export type WorldBatch = WorldBatchState & {
   // The last desk may separately record what the client said after completion.
   serviceResult?: {
     completedAt: string;
-    clientReply?: { decision: "accepted" | "changes"; note: string; recordedAt: string };
+    clientReply?: { decision: "accepted" | "changes"; note: string; recordedAt: string; version: number; earlier: number };
     correction?: { requested: string; handoff?: string };
     // Omitted when there was no separate final handoff. Null means that move had no note.
     finalHandoff?: string | null;
