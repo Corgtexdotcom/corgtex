@@ -6,7 +6,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { batchPrefix, openShortages, recentFollowUps, shortagePrefix, taskOrigins } from "./task-origins";
+import { batchPrefix, openShortages, recentFollowUps, replyPrefix, shortagePrefix, taskOrigins } from "./task-origins";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
@@ -90,9 +90,12 @@ type TaskStock = TaskProgress & {
 };
 type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange" | "clientReplyAt"> & {
   minYield?: number;
+  replyVersions?: number[];
 };
 
-async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, ids: string[]) {
+async function visibleBatchLinks(
+  tx: Tx, actor: AppActor, workspaceId: string, ids: string[], replies?: Map<string, number[]>,
+) {
   const viewer = await requireWorldAccess(tx, actor, workspaceId);
   if (viewer.access.actions === "none") return [];
   const rows = await tx.worldBatch.findMany({
@@ -114,7 +117,8 @@ async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, i
     const { supplier, delivery, status, units, question, proposedUnits } = state;
     const progress = { version, stage: current.name, units, unit: flow.unit, status, question };
     const service: TaskService | undefined = flow.finish === "complete" ? {
-      ...progress, proposedUnits, minYield: current.minYield, canAct: !isWorldBatchClosed(state) && access.canAct(current),
+      ...progress, ...(replies?.has(id) && { replyVersions: replies.get(id) }),
+      proposedUnits, minYield: current.minYield, canAct: !isWorldBatchClosed(state) && access.canAct(current),
     } : undefined;
     const stock: TaskStock | undefined = service ? undefined : {
       ...progress,
@@ -133,23 +137,25 @@ async function visibleBatchLinks(tx: Tx, actor: AppActor, workspaceId: string, i
 // instructions the assignee sees without advancing the request itself.
 export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks>>) {
   const versions = links.map(({ id, stock, service }) => service
-    ? [id, service.version, service.canAct] : [id, stock?.version]);
+    ? [id, service.version, service.canAct, ...(service.replyVersions ?? [])] : [id, stock?.version]);
   return versions.length ? createHash("sha256").update(JSON.stringify(versions)).digest("hex") : undefined;
 }
 
 // The caller has locked the assigned Action. Hold its sources through
 // completion so a concurrent review cannot slip past the check.
 export async function requireTaskBatchRevision(
-  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string, linked?: string[],
+  tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string,
+  linked?: Awaited<ReturnType<typeof taskOrigins>> | null,
 ) {
   let current: string | undefined;
   if (worldEnabledForWorkspace(workspaceId)) {
-    const batches = linked ?? (await taskOrigins(workspaceId, actionId, actor, tx)).batches;
-    if (batches.length) {
+    const origins = linked === undefined ? await taskOrigins(workspaceId, actionId, actor, tx) : linked;
+    if (origins?.batches.length) {
+      const { batches, replyVersions } = origins;
       await tx.$queryRaw`SELECT id FROM "WorldBatch"
         WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;
       try {
-        current = batchRevision(await visibleBatchLinks(tx, actor, workspaceId, batches));
+        current = batchRevision(await visibleBatchLinks(tx, actor, workspaceId, batches, replyVersions));
       } catch (error) {
         if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
       }
@@ -203,11 +209,11 @@ export async function requireShortageSource(
   return groupId;
 }
 
-export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[]) {
+export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[], replies?: Map<string, number[]>) {
   if (!ids.length || !worldEnabledForWorkspace(workspaceId)) return [];
   try {
     return await prisma.$transaction(async tx => {
-      const links = await visibleBatchLinks(tx, actor, workspaceId, ids);
+      const links = await visibleBatchLinks(tx, actor, workspaceId, ids, replies);
       const updates = await serviceUpdates(tx, workspaceId, links.flatMap(link => link.service ? [link.id] : []));
       for (const { id, service } of links) {
         const context = updates.get(id);
@@ -560,6 +566,46 @@ function deskReply(command: Prisma.JsonValue, id: string, version: number) {
   return { decision: record.decision, note: record.note, version };
 }
 
+async function clientDesk(tx: Tx, actor: AppActor, workspaceId: string, batchId: string, circles?: Set<string>) {
+  const viewer = await requireWorldAccess(tx, actor, workspaceId);
+  invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  const row = await tx.worldBatch.findFirst({
+    where: { id: batchId, workspaceId, closed: true },
+    select: { version: true, flowId: true, state: true, flow: { select: { definition: true } } },
+  });
+  invariant(row, 404, "NOT_FOUND", "Reply history unavailable.");
+  const flow = parseRecord(flowDefinition.safeParse(row.flow.definition));
+  const state = parseRecord(batchState.safeParse(row.state));
+  const access = await permissions(tx, actor, workspaceId, { ...viewer, admin: false }, flow.stages, circles);
+  const seat = flow.finish === "complete" && state.status === "shipped" && !state.delivery
+    && state.stage === flow.stages.length - 1 && flow.stages.every(access.readable)
+    && access.assigned(flow.stages[state.stage]);
+  invariant(seat, 404, "NOT_FOUND", "Reply history unavailable.");
+  return { viewer, seat, row };
+}
+
+// Only a current desk holder can start shared work from a private reply.
+// Check the exact original receipt on retries even if another reply arrived.
+export async function requireReplySource(
+  tx: Tx, actor: AppActor, workspaceId: string, batchId: string, version: number, sourceId: string,
+) {
+  const { row } = await clientDesk(tx, actor, workspaceId, batchId);
+  const groupId = replyPrefix + batchId + ":" + version;
+  if (row.version !== version) {
+    const receipt = await tx.actionCreationSource.findUnique({
+      where: { workspaceId_sourceType_sourceId: { workspaceId, sourceType: "WEB_REQUEST", sourceId } },
+      select: { sourceGroupId: true },
+    });
+    invariant(receipt?.sourceGroupId === groupId, 409, "SOURCE_CHANGED", "Review the latest reply.");
+  }
+  const reply = await tx.worldFlowEvent.findFirst({
+    where: { workspaceId, batchId, flowId: row.flowId, version, command: { path: ["kind"], equals: "recordClientReply" } },
+    select: { id: true },
+  });
+  invariant(reply, 409, "SOURCE_CHANGED", "Check the client reply.");
+  return groupId;
+}
+
 const historyQuery = z.strictObject({
   clientReplies: worldBatchId, version: z.coerce.number().int().positive().max(2_147_483_647),
   page: z.coerce.number().int().positive().max(100_000),
@@ -574,20 +620,7 @@ export async function readClientReplyHistory(actor: AppActor, workspaceId: strin
   const directory = await readWorldDirectory(actor, workspaceId, "circles");
   const circles = new Set(directory.circles.map(c => c.id));
   return prisma.$transaction(async tx => {
-    const viewer = await requireWorldAccess(tx, actor, workspaceId);
-    invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
-    const row = await tx.worldBatch.findFirst({
-      where: { id: batchId, workspaceId, closed: true },
-      select: { version: true, flowId: true, state: true, flow: { select: { definition: true } } },
-    });
-    invariant(row, 404, "NOT_FOUND", "Reply history unavailable.");
-    const flow = parseRecord(flowDefinition.safeParse(row.flow.definition));
-    const state = parseRecord(batchState.safeParse(row.state));
-    const access = await permissions(tx, actor, workspaceId, viewer, flow.stages, circles);
-    const seat = flow.finish === "complete" && state.status === "shipped" && !state.delivery
-      && state.stage === flow.stages.length - 1 && flow.stages.every(access.readable)
-      && access.assigned(flow.stages[state.stage]);
-    invariant(seat, 404, "NOT_FOUND", "Reply history unavailable.");
+    const { viewer, seat, row } = await clientDesk(tx, actor, workspaceId, batchId, circles);
     invariant(version === row.version, 409, "SOURCE_CHANGED", "Review the latest reply.");
     const size = 5;
     const before = version - (page - 1) * size;

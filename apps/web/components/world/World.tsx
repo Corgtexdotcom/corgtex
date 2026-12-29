@@ -374,6 +374,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
     const shareable = ["task", "delivery", "batch"];
     if (base && (shareable.includes(focus.kind) || shareable.includes(next.kind))) {
       const url = new URL(window.location.href);
+      url.searchParams.delete("replyVersion");
       if (next.kind === "task") url.searchParams.set("action", next.id);
       else url.searchParams.delete("action");
       if (next.kind === "delivery" || next.kind === "batch") {

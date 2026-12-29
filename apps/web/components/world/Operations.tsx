@@ -7,6 +7,7 @@ import { OwnWork } from "@/components/OwnWork";
 import { ShipmentShortage } from "./ShipmentShortage";
 import { BatchWorkLinks } from "./BatchWorkLinks";
 import { ClientReplyNotice } from "./ClientReplyNotice";
+import { ReplyFollowUp } from "./ReplyFollowUp";
 import { ServiceResultNotes } from "./ServiceResultNotes";
 import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
@@ -575,7 +576,7 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
   const reply = batch.serviceResult?.clientReply;
   if (version === undefined) return <>
     {(reply?.priorDecision?.decision ?? reply?.decision) === "changes" && focusEnabled && base &&
-      <small>{day("clientNext")}</small>}
+      <small>{day("clientNext", { action: day("followReply", { version: batch.version }) })}</small>}
     <button ref={trigger} disabled={busy} className={batch.serviceResult?.clientReply ? undefined : s.primary}
       onClick={() => { setVersion(batch.version); requestAnimationFrame(() => field.current?.focus()); }}>
       {day(batch.serviceResult?.clientReply ? "clientAnother" : "clientRecord")}
@@ -623,8 +624,10 @@ function BatchFollowUps({ batch, base, data, focusEnabled, flow }: BatchProps) {
     <ShipmentShortage base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id}
       label={batch.label} unit={flow.unit} shipped={canInvestigate ? batch.units : undefined} investigations={batch.shortages} />
     {!!batch.followUps?.length && <BatchWorkLinks base={base} items={batch.followUps} heading="h3" />}
+    {focusEnabled && batch.serviceResult?.clientReply && <ReplyFollowUp base={base} workspaceId={data.workspace.id}
+      memberId={data.viewer.id} batchId={batch.id} replyVersion={batch.serviceResult.clientReply.version} />}
     {focusEnabled && <details>
-      <summary>{t("followUp")}</summary>
+      <summary>{t(batch.serviceResult?.clientReply ? "generalFollowUp" : "followUp")}</summary>
       <OwnWork base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id} />
     </details>}
   </div>;

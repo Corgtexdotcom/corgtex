@@ -618,7 +618,7 @@ async function readAction(actor: AppActor, params: {
     && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
     ? await taskOrigins(params.workspaceId, visible.id, actor) : null;
   const [taskBatches, taskPractices, taskReviews, hasPrivateNote] = await Promise.all([
-    taskBatchLinks(actor, params.workspaceId, origins?.batches ?? []),
+    taskBatchLinks(actor, params.workspaceId, origins?.batches ?? [], origins?.replyVersions),
     taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? []),
     // Ordinary Action reads should not load the agent runtime or model gateway.
     origins?.reviews.length
@@ -1173,7 +1173,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
       const shared = !action.isPrivate && action.status !== "DRAFT";
       const origins = shared && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
         ? await taskOrigins(params.workspaceId, action.id, actor, tx) : null;
-      await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision, origins?.batches ?? []);
+      await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision, origins);
       const practices = await taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? [], tx);
       invariant(practiceRevision(practices) === review.practiceRevision, 409, "SOURCE_CHANGED", "Review the current decision.");
       const access = action.proposalId && current ? await resolveWorkspaceModuleAccess({
