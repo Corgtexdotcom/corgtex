@@ -58,6 +58,7 @@ function HeldLots({ holds, unit, worldLink, focusLink, paged, siblings }: {
 export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: requestedPage, holdPage }: DeliverySelection & { base: string }) {
   const locale = useLocale();
   const day = useTranslations("memberDay");
+  const world = useTranslations("world");
   const { delivery: t, mine } = focusCopy(locale);
   const [delivery, setDelivery] = useState<Delivery | "error">();
   const flowPage = delivery && delivery !== "error" ? delivery.flowPage : requestedPage;
@@ -96,11 +97,16 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
         <p>{delivery === undefined ? t.loading : delivery === null ? t.gone : t.unavailable}</p>
         {delivery !== undefined && <a href={holdPage ? `${focusLink}&holdPage=${holdPage}` : focusLink}>{t.retry}</a>}
       </> : <>
-        <p className={styles.info}>{receipt ? t.confirmed : t[delivery.direction]} · {delivery.flow}</p>
+        <p className={styles.info}>{untracked?.proofRecordedAt ? world("documented") : receipt ? t.confirmed : t[delivery.direction]} · {delivery.flow}</p>
         <h1>{delivery.label}</h1>
         {untracked && <div className={styles.decision} data-untracked-detail>
-          <p>{t.noReceipt}</p>
-          <a href={worldLink(batchId)}>{t.findDispatch}<ChevronRight size={16} aria-hidden /></a>
+          {untracked.proofRecordedAt ? <>
+            <strong>{world("proofSaved")}</strong>
+            <p dir="auto">{untracked.proofNote}</p>
+          </> : <>
+            <p>{t.noReceipt}</p>
+            <a href={worldLink(batchId)}>{world("recordProof")}<ChevronRight size={16} aria-hidden /></a>
+          </>}
         </div>}
         {stock && <div className={styles.decision}>
           <strong>{stock.units.toLocaleString(locale)} {stock.unit} · {stock.stage}</strong>
@@ -133,6 +139,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
           {untracked && <>
             <div><dt>{t.dispatched}</dt><dd><strong>{untracked.units.toLocaleString(locale)} {untracked.unit}</strong></dd></div>
             <Estimate label={t.dispatchedAt} value={untracked.dispatchedAt} />
+            {untracked.proofRecordedAt && <Estimate label={world("proofAt")} value={untracked.proofRecordedAt} />}
           </>}
           {delivery.direction === "outbound" && <>
             <div><dt>{receipt ? t.delivered : t.shipped}</dt><dd><strong>{delivery.shipped.toLocaleString(locale)} {delivery.unit}</strong></dd></div>

@@ -177,6 +177,9 @@ describe("Focus delivery", () => {
         dispatchedAt: selected.untrackedDispatchAt, supplier: "Forest", sourceBatchId: "original" });
       for (const key of ["receipt", "eta", "destination", "carrier"]) expect(detail).not.toHaveProperty(key);
     }
+    select({ proofRecordedAt: "2026-12-25T10:30:00.000Z", deliveryProofNote: "Receipt 843" });
+    expect(await read()).toMatchObject({ dispatchedAt: selected.untrackedDispatchAt,
+      proofRecordedAt: "2026-12-25T10:30:00.000Z", proofNote: "Receipt 843", units: 12 });
     for (const change of [{ id: "other" }, { untrackedDispatchAt: undefined }, { canAct: true }, { delivery },
       { delivery: { ...inbound, direction: "outbound" } }, { untrackedDispatchAt: "invalid" }]) {
       select(change);

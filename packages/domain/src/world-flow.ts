@@ -36,6 +36,7 @@ export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...change, kind: z.literal("reschedule"), eta: timestamp }),
   z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional(), note: text(400).optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
+  z.strictObject({ ...change, kind: z.literal("recordDeliveryProof"), note: text(400) }),
   z.strictObject({ ...change, kind: z.literal("recordClientReply"), decision: z.enum(["accepted", "changes"]), note: text(400) }),
   z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]),
     note: text(400), delivery: shipment.optional() }),
@@ -74,7 +75,7 @@ export type WorldFlow = Definition & {
 };
 export type WorldBatchState = z.infer<typeof batchState>;
 type PartialReceipt = Pick<WorldBatchState, "received" | "status" | "scrap" | "delivery" | "stage" | "units"> & {
-  id: string; label: string; at: string;
+  id: string; label: string; at: string; proofRecordedAt?: string;
 };
 type DeliveryBalance = {
   due: number; shipped: number; scrap: number; delivered: number; inTransit: number;
@@ -95,6 +96,9 @@ export type WorldBatch = WorldBatchState & {
   canReviewDelivery?: true;
   // The current dispatch role can follow up without reopening a closed lot.
   untrackedDispatchAt?: string;
+  // Recording time is shared. The evidence itself stays with the dispatch role.
+  proofRecordedAt?: string;
+  deliveryProofNote?: string;
   // A World override alone does not put active stock in personal Focus.
   assignedStock?: true;
   stockDecision?: { kind: "release" | "rework"; note: string };
@@ -186,6 +190,14 @@ export function nextWorldBatch(
       summary: flow.finish === "complete" && move.units === 1 ? `Request from ${move.supplier} opened at ${destination}.`
         : `Received ${move.units} ${flow.unit} from ${move.supplier} at ${destination}.`,
     };
+  }
+
+  if (move.kind === "recordDeliveryProof") {
+    invariant(flow.finish !== "complete" && old?.status === "shipped" && old.delivery?.direction !== "outbound"
+      && old.stage === flow.stages.length - 1 && flow.stages[old.stage]?.roleId,
+    409, "INVALID_STATE", "Only dispatch can document an untracked shipment.");
+    // This is an attestation about the entire load, never a new trip or stock movement.
+    return { state: old, summary: "Dispatch recorded proof of delivery." };
   }
 
   if (move.kind === "recordClientReply") {

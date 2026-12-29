@@ -44,7 +44,8 @@ export function deliveryHolds(batch: Batch) {
 export const untrackedStatus = "Shipped without tracking";
 
 // An inbound receipt names a workstation, not the eventual customer.
-export function outboundSummary(batch: Pick<Batch, "status" | "delivery">) {
+export function outboundSummary(batch: Pick<Batch, "status" | "delivery" | "proofRecordedAt">) {
+  if (batch.proofRecordedAt) return "Delivered · proof recorded by dispatch";
   const trip = batch.delivery;
   if (trip?.direction !== "outbound") return undefined;
   const route = (trip.arrivedAt ? "Delivered to " : "On the way to ") + trip.destination;
