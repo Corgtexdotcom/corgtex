@@ -204,12 +204,14 @@ it("opens one shared shortage investigation against the shipped count and preser
   const task = await readWorldTask(owner.actor, workspaceId, actionId);
   expect(task).toMatchObject({ batches: [{ id: batchId, stock: { units: 36, delivered: true } }] });
   expect(JSON.stringify(task)).not.toContain(proof);
-  const open = async () => (await readWorldMap(owner.actor, workspaceId, { batchId })).selectedBatch;
-  expect(await open()).toMatchObject({ shortage: { id: actionId, title: request.title }, deliveryProofNote: proof });
-  await submit({ kind: "COMPLETE", actionId, expectedUpdatedAt: task.updatedAt, expectedVersion: task.version,
+  const open = async () => (await readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 })).selectedBatch;
+  expect(await open()).toMatchObject({ shortages: [{ id: actionId, title: request.title }], deliveryProofNote: proof });
+  await commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
+    kind: "COMPLETE", actionId, expectedUpdatedAt: task.updatedAt, expectedVersion: task.version,
     expectedBatchRevision: task.batchRevision, expectedDiscussionRevision: task.discussionRevision,
-    completedVia: "Receiving found the remaining kits." });
-  expect((await open())?.shortage).toBeUndefined();
+    completedVia: "Receiving found the remaining kits.",
+  } });
+  expect((await open())?.shortages).toBeUndefined();
   expect((await open())?.followUps).toEqual([{ id: actionId, title: request.title, completed: true }]);
   expect(await prisma.worldBatch.findUnique({ where: { id: batchId } })).toEqual(stored);
   expect(await prisma.worldFlowEvent.count({ where: { workspaceId, batchId } })).toBe(3);

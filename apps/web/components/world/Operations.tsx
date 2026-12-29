@@ -617,11 +617,11 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
 
 function BatchFollowUps({ batch, base, data, focusEnabled, flow }: BatchProps) {
   const t = useTranslations("world");
-  if (!base || (!batch.followUps?.length && !batch.shortage && !focusEnabled)) return null;
+  if (!base || (!batch.followUps?.length && !batch.shortages?.length && !focusEnabled)) return null;
   const canInvestigate = focusEnabled && (batch.canReviewDelivery || (batch.untrackedDispatchAt && batch.proofRecordedAt));
   return <div className={s.divider} data-batch-follow-ups>
     <ShipmentShortage base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id}
-      label={batch.label} unit={flow.unit} shipped={canInvestigate ? batch.units : undefined} investigation={batch.shortage} />
+      label={batch.label} unit={flow.unit} shipped={canInvestigate ? batch.units : undefined} investigations={batch.shortages} />
     {!!batch.followUps?.length && <BatchWorkLinks base={base} items={batch.followUps} heading="h3" />}
     {focusEnabled && <details>
       <summary>{t("followUp")}</summary>

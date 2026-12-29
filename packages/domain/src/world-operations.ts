@@ -831,7 +831,7 @@ export async function readWorldOperations(
       if (followUps.length) selectedBatch.followUps = followUps;
       if (selectedBatch.proofRecordedAt || selectedBatch.delivery?.direction === "outbound" && selectedBatch.delivery.arrivedAt) {
         const open = await openShortages(tx, actor, workspaceId, [selectedBatch.id]);
-        selectedBatch.shortage = open.get(selectedBatch.id);
+        selectedBatch.shortages = open.get(selectedBatch.id);
       }
     }
     // A newer version could be someone else's shipment. Check the writer's

@@ -202,7 +202,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
     {delivery && delivery !== "error" && (!!delivery.followUps?.length || shipped !== undefined) &&
       <section className={styles.reviewWork} data-batch-follow-ups>
         <ShipmentShortage key={batchId} {...{ base, workspaceId, memberId, batchId, shipped }}
-          label={delivery.label} unit={delivery.unit} investigation={delivery.shortage} />
+          label={delivery.label} unit={delivery.unit} investigations={delivery.shortages} />
         {!!delivery.followUps?.length && <BatchWorkLinks base={base} items={delivery.followUps} heading="h2" />}
       </section>}
   </div>;

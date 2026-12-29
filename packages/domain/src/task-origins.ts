@@ -30,7 +30,7 @@ export async function taskOrigins(workspaceId: string, actionId: string, actor: 
 // Pin open investigations independently of the six most recent follow-ups.
 // The same action may cover several shipments after a merge.
 export async function openShortages(tx: Tx, actor: AppActor, workspaceId: string, batchIds: string[]) {
-  const links = new Map<string, { id: string; title: string }>();
+  const links = new Map<string, { id: string; title: string }[]>();
   if (!batchIds.length) return links;
   const sources = await tx.actionCreationSource.findMany({
     where: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId: { in: batchIds.map(id => shortagePrefix + id) },
@@ -43,9 +43,11 @@ export async function openShortages(tx: Tx, actor: AppActor, workspaceId: string
   const visible = await readableArtifactIds(actor, workspaceId, "Action", sources.map(s => s.action), tx);
   for (const { sourceGroupId, action } of sources) {
     const batchId = sourceGroupId?.slice(shortagePrefix.length);
-    if (batchId && !links.has(batchId) && visible.has(action.id)) {
-      links.set(batchId, { id: action.id, title: action.title });
-    }
+    if (!batchId || !visible.has(action.id)) continue;
+    // A previous investigation can be reopened while a new one is in progress.
+    const existing = links.get(batchId) ?? [];
+    if (!existing.some(item => item.id === action.id)) existing.push({ id: action.id, title: action.title });
+    links.set(batchId, existing);
   }
   return links;
 }
