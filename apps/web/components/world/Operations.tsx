@@ -687,7 +687,7 @@ function BatchDetails(props: BatchProps) {
       <time dateTime={batch.serviceResult.completedAt}>
         {new Intl.DateTimeFormat(locale, dateOptions).format(new Date(batch.serviceResult.completedAt))}
       </time>
-      <ServiceResultNotes key={batch.id} result={batch.serviceResult} stage={stage.name} base={props.base} canFollowUp={props.focusEnabled}
+      <ServiceResultNotes result={batch.serviceResult} stage={stage.name} base={props.base} canFollowUp={props.focusEnabled}
         workspaceId={props.data.workspace.id} memberId={props.data.viewer.id} batchId={batch.id} />
       <BatchFocusLink {...props} />
     </div>}
@@ -835,7 +835,8 @@ export function Operations(props: PanelProps) {
     const details = { ...props, flow, batch };
     const closed = !inTransit(batch) && (batch.status === "shipped" || batch.status === "rejected");
     return <>
-      <BatchDetails key={`${batch.id}-${batch.version}`} {...details} />
+      {/* Keep desk drafts across updates. Active operations still reset on each revision. */}
+      <BatchDetails key={batch.serviceResult ? `result-${batch.id}` : `${batch.id}-${batch.version}`} {...details} />
       {batch.serviceResult && <ClientReply key={`reply-${batch.id}`} {...details} />}
       <BatchFollowUps key={batch.id} {...details} />
       <RecentActivity key={`history-${batch.id}`} {...details} open={closed} />

@@ -181,7 +181,7 @@ export function ServiceResultNotes({ result, stage, canFollowUp, ...selection }:
       {draft && canFollowUp && selection.base && <details ref={editor} className={styles.draft} data-decision-work>
         <summary>{t("followReply", { version: draft.replyVersion })}</summary>
         <p>{t("replyScope")}</p>
-        <OwnWork key={draft.replyVersion} {...selection} base={selection.base} {...draft}
+        <OwnWork {...selection} base={selection.base} {...draft}
           staleDecision={draft.reviewedVersion !== clientReply.version} />
       </details>}
     </> : <small>{t("internalResult")}</small>}
