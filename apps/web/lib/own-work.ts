@@ -17,6 +17,7 @@ const input = z.strictObject({
   workspaceId: id, memberId: id, requestId: z.uuid(),
   batchId: z.uuid().optional(),
   replyVersion: z.int().positive().max(2_147_483_647).optional(),
+  reviewedVersion: z.int().positive().max(2_147_483_647).optional(),
   shortage: z.strictObject({
     locale: z.enum(["en", "es"]), shipped: z.int().positive().max(1_000_000_000), received: z.int().nonnegative(),
   }).refine(value => value.received < value.shipped).optional(),
@@ -25,8 +26,9 @@ const input = z.strictObject({
   title: z.string().trim().min(1).max(160),
   bodyMd: z.string().trim().min(1).max(2000),
   dueAt: z.union([z.literal(""), z.iso.date().refine(date => !date.startsWith("0000"))]),
-}).refine(({ batchId, practice, reviewStepId, shortage, replyVersion }) =>
+}).refine(({ batchId, practice, reviewStepId, shortage, replyVersion, reviewedVersion }) =>
   [batchId, practice, reviewStepId].filter(Boolean).length <= 1
+    && (reviewedVersion === undefined || (replyVersion !== undefined && replyVersion < reviewedVersion))
     && [shortage, replyVersion].filter(Boolean).length <= (batchId ? 1 : 0));
 
 export type OwnWorkInput = z.infer<typeof input>;
@@ -38,7 +40,7 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
   if (process.env.CORGTEX_MEMBER_HOME !== "1") return { status: "unavailable" };
   const parsed = input.safeParse(value);
   if (!parsed.success) return { status: "invalid" };
-  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice, reviewStepId, shortage, replyVersion } = parsed.data;
+  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice, reviewStepId, shortage, replyVersion, reviewedVersion } = parsed.data;
   if (shortage && title !== shortageTitle(shortage)) return { status: "invalid" };
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount || isGlobalOperator(actor) || getMcpOrigin()) {
@@ -82,8 +84,8 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
         }
         : practice ? { groupId: await requirePracticeSource(tx, actor, workspaceId, practice), payload: { practice } }
         : batchId && replyVersion ? {
-          groupId: await requireReplySource(tx, actor, workspaceId, batchId, replyVersion, source.id),
-          payload: { batchId, replyVersion },
+          groupId: await requireReplySource(tx, actor, workspaceId, batchId, replyVersion, source.id, reviewedVersion),
+          payload: { batchId, replyVersion, ...(reviewedVersion && { reviewedVersion }) },
         }
         : batchId && shortage ? {
           groupId: await requireShortageSource(tx, actor, workspaceId, batchId, shortage.shipped, source.id),

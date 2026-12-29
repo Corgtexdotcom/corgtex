@@ -15,11 +15,17 @@
 }
 .work svg { flex-shrink: 0; }
 .prior { display: grid; gap: 2px; margin-block-start: 6px; }
+.draft { min-width: 0; overflow-wrap: anywhere; }
+.draft summary { cursor: pointer; font-weight: 600; padding-block: 10px; min-height: 44px; }
+.draft :is(summary, input, textarea, button) { scroll-margin-block: 96px; }
+.draft > p { margin-block: 0 10px; }
+.draft form p { color: inherit; }
+@media print { .draft { display: none !important; } }
 .current > small:first-child { font-weight: 650; }
 .current p, .history li p { white-space: pre-wrap; }
 .history ol { margin: 0; padding: 0; list-style: none; }
 .history li { padding-block: 12px; border-block-end: 1px solid var(--line); }
-.history button {
+.history[data-reply-history] button {
   cursor: pointer;
   font: inherit;
   font-weight: 600;

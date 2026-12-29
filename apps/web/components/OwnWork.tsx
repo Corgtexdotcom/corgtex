@@ -69,9 +69,9 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId, shipped, replyVersion }: {
+export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId, shipped, replyVersion, reviewedVersion, staleDecision }: {
   workspaceId: string; base: string; memberId: string; batchId?: string; practice?: OwnWorkInput["practice"];
-  reviewStepId?: string; shipped?: number; replyVersion?: number;
+  reviewStepId?: string; shipped?: number; replyVersion?: number; reviewedVersion?: number; staleDecision?: boolean;
 }) {
   const locale = useLocale() === "es" ? "es" : "en";
   const t = copy[locale];
@@ -87,8 +87,15 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
   const [error, setError] = useState<Exclude<OwnWorkResult["status"], "saved">>();
   const sending = useRef(false);
   const uncertain = useRef<OwnWorkInput | null>(null);
-  const changed = replyVersion !== sourceVersion && !pending && error !== "failed" && error !== "unavailable";
+  const changed = (staleDecision || replyVersion !== sourceVersion)
+    && !pending && error !== "failed" && error !== "unavailable";
   const stopped = error === "conflict" || error === "unavailable";
+
+  // Reviewing a fresh revision lets the desk keep its text after a stale save.
+  // A lost acknowledgement still needs an exact retry of the original payload.
+  useEffect(() => {
+    if (reviewedVersion) setError(current => current === "conflict" ? undefined : current);
+  }, [reviewedVersion]);
 
   useEffect(() => { setReady(true); }, []);
 
@@ -106,6 +113,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
           workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
           ...(practice && { practice }), ...(reviewStepId && { reviewStepId }),
           ...(shortage && { shortage }), ...(sourceVersion && { replyVersion: sourceVersion }),
+          ...(reviewedVersion && { reviewedVersion }),
           title: shortage ? shortageTitle(shortage) : String(fields.get("title")),
           bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
@@ -146,7 +154,8 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
         </label>
       </fieldset>
       <p>{t.audience}{batchId && !replyVersion && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
-      {changed && replyVersion && sourceVersion && <div role="alert">
+      {changed && staleDecision && <p role="alert">{day("decisionChanged")}</p>}
+      {changed && !staleDecision && replyVersion && sourceVersion && <div role="alert">
         <p>{day("replyChanged", { version: sourceVersion })}</p>
         <button type="button" onClick={() => { setSourceVersion(replyVersion); setError(undefined); }}>
           {day("useReply", { version: replyVersion })}
