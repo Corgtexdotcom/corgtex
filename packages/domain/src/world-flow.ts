@@ -115,6 +115,7 @@ export type WorldBatch = WorldBatchState & {
     completedAt: string;
     clientReply?: {
       decision: ClientReplyKind; note: string; recordedAt: string; version: number; earlier: number;
+      followUps?: WorldBatch["followUps"];
       // Questions and logistical updates leave the last explicit decision in effect.
       priorDecision?: { decision: ClientDecision; version: number };
     };
@@ -133,7 +134,7 @@ export type WorldBatch = WorldBatchState & {
   dispatchEta?: string;
   // Only on an explicitly selected batch, for this viewer's requested receipt.
   confirmedVersion?: number;
-  followUps?: { id: string; title: string; completed: boolean }[];
+  followUps?: { id: string; title: string; completed: boolean; replyVersions?: number[] }[];
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {

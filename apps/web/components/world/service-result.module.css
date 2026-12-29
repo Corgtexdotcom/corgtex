@@ -6,6 +6,14 @@
 }
 .current { padding-block: 10px 4px; border-top: 1px solid var(--line); }
 .source { border-inline-start: 3px solid currentColor; padding-inline-start: 8px; margin-block-end: 4px; }
+.work {
+  min-height: 44px;
+  padding-block: 5px;
+  scroll-margin-block: 96px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.work svg { flex-shrink: 0; }
 .prior { display: grid; gap: 2px; margin-block-start: 6px; }
 .current > small:first-child { font-weight: 650; }
 .current p, .history li p { white-space: pre-wrap; }

@@ -4,16 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import type { readClientReplyHistory, WorldSnapshot } from "@corgtex/domain";
 import { useFormatter, useTranslations } from "next-intl";
 import { ChevronDown } from "lucide-react";
+import { BatchWorkLinks } from "./BatchWorkLinks";
 import { watchVisiblePage } from "./revalidate";
 import styles from "./service-result.module.css";
 
-type Result = NonNullable<WorldSnapshot["batches"][number]["serviceResult"]>;
+type Batch = WorldSnapshot["batches"][number];
+type Result = NonNullable<Batch["serviceResult"]>;
+type Work = { base?: string; followUps?: Batch["followUps"] };
 type History = Awaited<ReturnType<typeof readClientReplyHistory>>;
-type Selection = Pick<History, "workspaceId" | "memberId" | "batchId">;
+type Selection = Pick<History, "workspaceId" | "memberId" | "batchId"> & { base?: string };
 
 const replyLabel = { accepted: "clientAccepted", changes: "clientChanges", update: "clientUpdate" } as const;
 
-function Reply({ item, linked }: { item: History["items"][number]; linked: boolean }) {
+function Reply({ item, linked, base, followUps }: Work & { item: History["items"][number]; linked: boolean }) {
   const t = useTranslations("memberDay");
   const format = useFormatter();
   const marker = useRef<HTMLElement>(null);
@@ -31,10 +34,11 @@ function Reply({ item, linked }: { item: History["items"][number]; linked: boole
         dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
       })} UTC</time>
     </small>
+    {base && followUps && <BatchWorkLinks base={base} items={followUps} version={item.version} />}
   </>;
 }
 
-function EarlierReplies({ workspaceId, memberId, batchId, latest, linked }: Selection & {
+function EarlierReplies({ workspaceId, memberId, batchId, latest, linked, base }: Selection & {
   latest: NonNullable<Result["clientReply"]>; linked?: number;
 }) {
   const t = useTranslations("memberDay");
@@ -100,7 +104,7 @@ function EarlierReplies({ workspaceId, memberId, batchId, latest, linked }: Sele
       </> : !history ? <small>{t("loadingReplies")}</small> : <>
         <ol>
           {history.items.map(item => <li key={item.version} data-reply-version={item.version}>
-            <Reply item={item} linked={item.version === linked} />
+            <Reply base={base} followUps={history.followUps} item={item} linked={item.version === linked} />
           </li>)}
         </ol>
         {latest.earlier > history.size && <div className={styles.pages}>
@@ -137,7 +141,7 @@ export function ServiceResultNotes({ result, stage, ...selection }: Selection & 
     {clientReply ? <>
       <div className={styles.current} data-client-reply={clientReply.decision}>
         <small>{t("latestReply")}</small>
-        <Reply item={clientReply} linked={clientReply.version === linked} />
+        <Reply base={selection.base} followUps={clientReply.followUps} item={clientReply} linked={clientReply.version === linked} />
         {clientReply.decision === "update" && (clientReply.priorDecision ? <div className={styles.prior}>
           <small>{t("lastClientDecision")} · {t("requestVersion", { version: clientReply.priorDecision.version })}</small>
           <strong>{t(replyLabel[clientReply.priorDecision.decision])}</strong>

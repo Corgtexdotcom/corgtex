@@ -174,6 +174,7 @@
     "required": "Escribe un valor.",
     "source": "Ver entrega de origen",
     "lastReceipt": "Abrir última recepción parcial",
+    "replyNumber": "Respuesta v{version}",
     "recent": "Seguimientos recientes",
     "outcome": "Ver resultado",
     "openTask": "Abrir tarea",
