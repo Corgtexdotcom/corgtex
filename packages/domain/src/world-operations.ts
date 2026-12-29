@@ -711,6 +711,45 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
   }
 }
 
+// A reference is a 60-bit visual aid, not a unique identifier. Match only
+// canonical IDs in this workspace, without fetching labels, notes or history.
+// The destination reopens the full UUID under the current viewer's permissions.
+export async function readWorldLot(actor: AppActor, workspaceId: string, value: bigint | undefined) {
+  invariant(value !== undefined && value >= 0n && value < (1n << 60n), 400, "INVALID_INPUT", "Invalid lot reference.");
+  const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+  invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+  const directory = await readWorldDirectory(actor, workspaceId, "circles");
+  const circles = new Set(directory.circles.map(c => c.id));
+  const result = await prisma.$transaction(async tx => {
+    // Same low 60 bits as lotReference(). Keep this scan inside PostgreSQL
+    // so crossing a batch page never means loading the entire ledger.
+    const rows = await tx.$queryRaw<{ id: string; flowId: string }[]>`
+      SELECT id, "flowId" FROM (
+        SELECT id, "flowId", CASE WHEN id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+          THEN ('x' || replace(id, '-', ''))::bit(128) END AS bits
+        FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId}
+      ) lots
+      WHERE substring(bits # (bits >> 60) # (bits >> 120) FROM 69 FOR 60)::bigint = ${value}`;
+    let match: { batchId: string; flowPage: number } | null = null;
+    if (rows.length) {
+      const pending = new Set(rows.map(row => row.flowId));
+      for await (const { def, flowPage } of readableFlows(tx, actor, workspaceId, viewer, circles)) {
+        if (!pending.delete(def.id)) continue;
+        if (def.finish !== "complete") for (const row of rows) {
+          if (row.flowId !== def.id || !worldBatchId.safeParse(row.id).success) continue;
+          if (match) return { match: null, ambiguous: true };
+          match = { batchId: row.id, flowPage };
+        }
+        if (!pending.size) break;
+      }
+    }
+    return { match, ambiguous: false };
+  }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
+  invariant(directory.viewer.id === viewer.memberId && isDeepStrictEqual(viewer, await requireWorldAccess(prisma, actor, workspaceId)),
+    409, "SOURCE_CHANGED", "Membership changed.");
+  return { workspaceId, memberId: viewer.memberId, ...result };
+}
+
 type Page = { flowPage?: number; batchPage?: number; batchId?: string; receiptPage?: number; holdPage?: number; verifyRequest?: string; locateBatch?: boolean };
 export async function readWorldOperations(
   actor: AppActor, workspaceId: string, visibleCircleIds: string[],

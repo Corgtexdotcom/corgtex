@@ -146,6 +146,10 @@ describe("member views", () => {
       units: 8, scrap: 2, unit: "kits", flow: "Production", flowPage: 5, arrivedAt: now,
       carrier: "Express", shortageOpen: true, expiresAt: endsAt }], more: true };
     const html = render(day, locale, true);
+    const lookup = (locale === "en" ? en : es).world.findLot;
+    expect(html).toContain(lookup);
+    expect(render(day, locale, false)).not.toContain(lookup);
+    expect(render({ ...day, view: "team" }, locale, true)).not.toContain(lookup);
     expect(html).toContain("today?focus=1&amp;batchId=closed&amp;flowPage=5");
     expect(html).toContain(locale === "en" ? "Confirmed deliveries" : "Entregas confirmadas");
     expect(html).toContain("Run 6");

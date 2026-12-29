@@ -12,3 +12,43 @@
   font-weight: 600;
   user-select: all;
 }
+
+.lookup {
+  margin-block: 12px;
+  overflow-wrap: anywhere;
+}
+.lookup summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--accent);
+  padding-block: 10px;
+}
+.lookup form {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lookup label { display: grid; gap: 4px; min-width: 0; }
+.lookup input, .lookup form button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+}
+.lookup form button {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  gap: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+.lookup :is(input,summary,button):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.lookup [role="status"]:not(:empty) { margin-top: 8px; }

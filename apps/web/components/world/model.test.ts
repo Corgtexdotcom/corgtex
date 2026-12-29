@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lotReference } from "./lot-reference";
+import { lotReference, parseLotReference } from "./lot-reference";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
 import { createTranslator } from "next-intl";
@@ -262,11 +262,15 @@ describe("company map", () => {
     const code = "PCDE-0SA1-Y8W2";
     expect(lotReference(id.toUpperCase())).toBe(code);
     expect(lotReference("missing")).toBeUndefined();
+    for (const invalid of ["PCDE", "PCDE-OSA1-Y8W2", "PCDE-0SA1-Y8W2!", "PCDE 0SA1 Y8W"]) {
+      expect(parseLotReference(invalid)).toBeUndefined();
+    }
     const twin = { ...outgoing, id: id.slice(0, -1) + "c" };
     data.deliveries = [{ ...outgoing, id }, twin];
     const active = makeIndex(data);
     expect(keyboardMatch(active.find("Desks"), "Desks")).toBeUndefined();
     for (const query of [code, "pcde0sa1y8w2", "PCDE 0SA1 Y8W2"]) {
+      expect(parseLotReference(query)).toEqual({ code, value: 806617150480393090n });
       expect(active.find(query)).toMatchObject([{ kind: "delivery", id, lotRef: code }]);
     }
     data.deliveries = [twin];
