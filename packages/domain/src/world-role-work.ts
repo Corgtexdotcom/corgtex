@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
+import { openShortages } from "./task-origins";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import { batchState, serviceUpdate, type ClientDecision, type ClientReplyKind } from "./world-flow";
 import {
@@ -84,7 +85,7 @@ function assignedStages(routes: ReadonlyMap<string, Route>) {
     AS duty(flow, stage) ON duty.flow = b."flowId" AND duty.stage = b.state->>'stage'`;
 }
 
-async function confirmedDeliveries(tx: Tx, workspaceId: string, { outbound }: Routes, page: number) {
+async function confirmedDeliveries(tx: Tx, actor: AppActor, workspaceId: string, { outbound }: Routes, page: number) {
   if (!outbound.size) return null;
   // Sort by confirmation time. A supplier arrival is never a customer receipt.
   const rows = await tx.$queryRaw<(Load & { proofAt: Date | null })[]>`
@@ -96,11 +97,14 @@ async function confirmedDeliveries(tx: Tx, workspaceId: string, { outbound }: Ro
     ORDER BY COALESCE(proof."createdAt", (b.state->'delivery'->>'arrivedAt')::timestamp) DESC, b.id
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
   if (!rows.length && page === 1) return null;
-  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, proofAt }) => {
+  const shipments = rows.slice(0, pageSize);
+  const open = await openShortages(tx, actor, workspaceId, shipments.map(row => row.id));
+  const items = shipments.map(({ id, flowId, label, state, proofAt }) => {
     const { delivery, units, scrap, stage, supplier } = readState(state);
     const route = outbound.get(flowId);
     invariant(route && route.position === stage, 409, "SOURCE_CHANGED", "Confirmation changed.");
     const item = { id, label, supplier, units, scrap, unit: route.unit, flow: route.flow,
+      ...(open.has(id) && { shortageOpen: true }),
       stage: route.stage, flowPage: route.flowPage, expiresAt: route.expiresAt };
     if (proofAt) return { ...item, proofRecordedAt: proofAt.toISOString() };
     invariant(delivery?.direction === "outbound" && delivery.arrivedAt, 409, "SOURCE_CHANGED", "Confirmation changed.");
@@ -242,7 +246,7 @@ export async function readRoleWork(actor: AppActor, workspaceId: string, memberI
       const routes = await routesForMember(tx, actor, workspaceId, viewer, ids);
       return {
         deliveries: await roleArrivals(tx, workspaceId, routes, trips),
-        confirmed: await confirmedDeliveries(tx, workspaceId, routes, confirmed),
+        confirmed: await confirmedDeliveries(tx, actor, workspaceId, routes, confirmed),
         untracked: await untrackedDispatches(tx, workspaceId, routes, untracked),
         requests: await serviceRequests(tx, workspaceId, routes, requests),
         followup: await clientFollowup(tx, workspaceId, routes, followup),
