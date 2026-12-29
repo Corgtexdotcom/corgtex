@@ -153,6 +153,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
         </button>
       </div>}
       {error && !changed && <div className="form-message form-message-error" role="alert">
+        {error === "failed" && sourceVersion && <strong>{day("linkedReply", { version: sourceVersion })} </strong>}
         {error === "conflict" && shipped !== undefined && batchId ?
           <a className="nr-link" href={base + "/world?batchId=" + encodeURIComponent(batchId)}>{t.reviewShipment}</a>
           : stopped && reviewStepId ? <>{t.checkReview} <a className="nr-link"

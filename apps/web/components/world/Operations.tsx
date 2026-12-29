@@ -576,7 +576,7 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
   const reply = batch.serviceResult?.clientReply;
   if (version === undefined) return <>
     {(reply?.priorDecision?.decision ?? reply?.decision) === "changes" && focusEnabled && base &&
-      <small>{day("clientNext")}</small>}
+      <small>{day("clientNext", { action: day("followReply", { version: batch.version }) })}</small>}
     <button ref={trigger} disabled={busy} className={batch.serviceResult?.clientReply ? undefined : s.primary}
       onClick={() => { setVersion(batch.version); requestAnimationFrame(() => field.current?.focus()); }}>
       {day(batch.serviceResult?.clientReply ? "clientAnother" : "clientRecord")}
@@ -627,7 +627,7 @@ function BatchFollowUps({ batch, base, data, focusEnabled, flow }: BatchProps) {
     {focusEnabled && batch.serviceResult?.clientReply && <ReplyFollowUp base={base} workspaceId={data.workspace.id}
       memberId={data.viewer.id} batchId={batch.id} replyVersion={batch.serviceResult.clientReply.version} />}
     {focusEnabled && <details>
-      <summary>{t("followUp")}</summary>
+      <summary>{t(batch.serviceResult?.clientReply ? "generalFollowUp" : "followUp")}</summary>
       <OwnWork base={base} workspaceId={data.workspace.id} memberId={data.viewer.id} batchId={batch.id} />
     </details>}
   </div>;
