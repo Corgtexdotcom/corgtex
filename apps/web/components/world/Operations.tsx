@@ -526,19 +526,20 @@ function DeliveryProofForm({ batch, flow, busy, send }: BatchProps) {
 function UntrackedShipment(props: BatchProps) {
   const { batch, data, flow, go } = props;
   const t = useTranslations("world");
-  const format = useFormatter();
+  const count = useFormatter().number;
+  const when = new Intl.DateTimeFormat(useLocale(), dateOptions);
   const stage = flow.stages[batch.stage];
   const role = data.roles.find(item => item.id === stage.roleId && item.circleId === stage.circleId);
   const proof = batch.proofRecordedAt;
   const sent = batch.events.at(proof ? -2 : -1);
   return <div className={s.block} data-untracked-shipment>
     <h3>{t(proof ? "proofSaved" : "receiptPending")}</h3>
-    <p>{t("shipped")} {format.number(batch.units)} {flow.unit}{sent?.version === batch.version - (proof ? 1 : 0) && <>
-      {" · "}<time dateTime={sent.at}>{format.dateTime(new Date(sent.at), dateOptions)}</time>
+    <p>{t("shipped")} {count(batch.units)} {flow.unit}{sent?.version === batch.version - (proof ? 1 : 0) && <>
+      {" · "}<time dateTime={sent.at}>{when.format(new Date(sent.at))}</time>
     </>}</p>
     {proof ? <>
       {batch.deliveryProofNote && <p dir="auto">{batch.deliveryProofNote}</p>}
-      <small>{t("proofAt")} · <time dateTime={proof}>{format.dateTime(new Date(proof), dateOptions)}</time></small>
+      <small>{t("proofAt")} · <time dateTime={proof}>{when.format(new Date(proof))}</time></small>
     </> : <>
       {batch.untrackedDispatchAt && <DeliveryProofForm key={batch.id} {...props} />}
       <small>{t("askProof")}</small>

@@ -135,6 +135,10 @@ describe("World production operations", () => {
     expect((await ledger())?.balance).toMatchObject({ due: 40, delivered: 0, shipped: 50, scrap: 10 });
     await expect(submit({ ...proof, note: "  " })).rejects.toMatchObject({ status: 400 });
     await expect(submit({ ...proof, units: 25 })).rejects.toMatchObject({ status: 400 });
+    // The fixture admin also holds this role. Expire it to exercise the override alone.
+    await prisma.roleAssignment.updateMany({
+      where: { memberId: admin.memberId, roleId: stage.roleId }, data: { expiresAt: new Date(0) },
+    });
     await expect(command(admin.actor, workspaceId, proof)).rejects.toMatchObject({ status: 403 });
     const saved = await submit(proof);
     expect(await submit(proof)).toEqual(saved);
