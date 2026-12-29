@@ -259,12 +259,12 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   // A linked reply opens the private history for the desk. Other readers
   // should land on the current contacts, including on a narrow screen.
   useEffect(() => {
-    if (!viewingBatch || data.selectedBatch?.id !== focus.id) return;
+    if (opening || !viewingBatch || data.selectedBatch?.id !== focus.id) return;
     const query = new URLSearchParams(window.location.search);
     if (query.get("batchId") === focus.id && query.has("replyVersion")) {
       focusRecovery(panel.current?.querySelector<HTMLElement>("[data-client-desk]") ?? null);
     }
-  }, [viewingBatch, data.selectedBatch?.id, focus.id]);
+  }, [opening, viewingBatch, data.selectedBatch?.id, focus.id]);
   useEffect(() => {
     if (notice?.handoff || pendingBatch) focusRecovery(retryButton.current);
     // A background read can restore the batch before someone presses Refresh.
