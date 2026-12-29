@@ -3,12 +3,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocale } from "next-intl";
 import { publishOwnWork, type OwnWorkInput, type OwnWorkResult } from "@/lib/own-work";
+import { shortageTitle } from "@/lib/shortage-title";
 import styles from "./own-work.module.css";
 
 const copy = {
   en: {
     audience: "You’ll own this action. Members who can view shared work will see the title and can open the notes.",
     title: "What will you do?",
+    received: "How many did the recipient count?",
+    check: "What should the investigator check?",
+    investigate: "Open investigation and assign to me",
+    discrepancy: "Compare the packing list with the count at the dock.",
+    reviewShipment: "Check the shipment for an existing investigation",
     example: "Confirm support coverage for the client launch",
     followUp: "Confirm the next handoff",
     followUpNote: "What needs checking, and who needs the result?",
@@ -34,6 +40,11 @@ const copy = {
   es: {
     audience: "Tú serás responsable de esta acción. Quienes tengan acceso al trabajo compartido verán el título y podrán leer las notas.",
     title: "¿Qué vas a hacer?",
+    received: "¿Cuántas unidades contó el destinatario?",
+    check: "¿Qué se debe investigar?",
+    investigate: "Abrir investigación y asignármela",
+    discrepancy: "Comparar la lista de empaque con el recuento en el muelle.",
+    reviewShipment: "Comprobar si ya hay una investigación en el envío",
     example: "Confirmar los turnos de soporte para el lanzamiento",
     followUp: "Confirmar el próximo traspaso",
     followUpNote: "¿Qué hay que revisar y quién necesita el resultado?",
@@ -58,11 +69,16 @@ const copy = {
   },
 };
 
-export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId }: {
+export function OwnWork({ workspaceId, base, memberId, batchId, practice, reviewStepId, shipped }: {
   workspaceId: string; base: string; memberId: string; batchId?: string; practice?: OwnWorkInput["practice"];
-  reviewStepId?: string;
+  reviewStepId?: string; shipped?: number;
 }) {
-  const t = copy[useLocale() === "es" ? "es" : "en"];
+  const locale = useLocale() === "es" ? "es" : "en";
+  const t = copy[locale];
+  const [received, setReceived] = useState("");
+  const count = Number(received);
+  const shortage = shipped !== undefined && received && Number.isInteger(count) && count >= 0 && count < shipped
+    ? { received: count, shipped, locale } as const : undefined;
   const followUp = batchId || practice || reviewStepId;
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
@@ -75,7 +91,7 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || sending.current || stopped) return;
+    if (!ready || sending.current || stopped || (shipped !== undefined && !shortage)) return;
     sending.current = true;
     setPending(true);
     setError(undefined);
@@ -86,7 +102,9 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
         uncertain.current = {
           workspaceId, memberId, requestId: crypto.randomUUID(), ...(batchId && { batchId }),
           ...(practice && { practice }), ...(reviewStepId && { reviewStepId }),
-          title: String(fields.get("title")), bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
+          ...(shortage && { shortage }),
+          title: shortage ? shortageTitle(shortage) : String(fields.get("title")),
+          bodyMd: String(fields.get("bodyMd")), dueAt: String(fields.get("dueAt")),
         };
       }
       const result = await publishOwnWork(uncertain.current);
@@ -107,11 +125,18 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
     <form method="post" onSubmit={submit} className={styles.form} data-own-work data-ready={ready} aria-busy={pending}>
       {reviewStepId && <p>{t.reviewHint}</p>}
       <fieldset disabled={!ready || pending || stopped || error === "failed"}>
-        <label>{t.title}
+        {shipped !== undefined ? <>
+          <label>{t.received}
+            <input name="received" type="number" required inputMode="numeric" min={0} max={shipped - 1} step={1}
+              value={received} onChange={e => setReceived(e.currentTarget.value)} />
+          </label>
+          <strong aria-live="polite">{shortage && shortageTitle(shortage)}</strong>
+        </> : <label>{t.title}
           <input name="title" required maxLength={160} placeholder={followUp ? t.followUp : t.example} />
-        </label>
-        <label>{t.note}
-          <textarea name="bodyMd" rows={3} required maxLength={2000} placeholder={followUp ? t.followUpNote : t.noteExample} />
+        </label>}
+        <label>{shipped !== undefined ? t.check : t.note}
+          <textarea name="bodyMd" rows={3} required maxLength={2000}
+            placeholder={shipped !== undefined ? t.discrepancy : followUp ? t.followUpNote : t.noteExample} />
         </label>
         <label>{t.due}
           <input name="dueAt" type="date" max="9999-12-31" />
@@ -119,14 +144,16 @@ export function OwnWork({ workspaceId, base, memberId, batchId, practice, review
       </fieldset>
       <p>{t.audience}{batchId && ` ${t.linked}`}{practice && ` ${t.decision}`}</p>
       {error && <div className="form-message form-message-error" role="alert">
-        {stopped && reviewStepId ? <>{t.checkReview} <a className="nr-link"
+        {error === "conflict" && shipped !== undefined && batchId ?
+          <a className="nr-link" href={base + "/world?batchId=" + encodeURIComponent(batchId)}>{t.reviewShipment}</a>
+          : stopped && reviewStepId ? <>{t.checkReview} <a className="nr-link"
           href={base + "/today?focus=1&question=" + encodeURIComponent(reviewStepId)}>{t.reopenReview}</a></>
           : stopped && practice ? <>{t.changed} <a className="nr-link"
           href={base + "/practices?case=" + encodeURIComponent(practice.caseId)}>{t.review}</a></>
           : <>{t[error]} {stopped && <a className="nr-link" href={base + "/today"}>{t.today}</a>}</>}
       </div>}
       <button type="submit" disabled={!ready || pending || stopped}>
-        {pending ? t.saving : error === "failed" ? t.retry : t.publish}
+        {pending ? t.saving : error === "failed" ? t.retry : shipped !== undefined ? t.investigate : t.publish}
       </button>
     </form>
   );

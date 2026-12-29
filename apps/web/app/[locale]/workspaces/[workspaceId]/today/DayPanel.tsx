@@ -444,6 +444,7 @@ function DispatchHistory({ day, base, section }: Pick<SectionProps, "day" | "bas
             {"destination" in item && <span dir="auto">{item.label}</span>}
             <span dir="auto">{t("inbound", { party: item.supplier })}</span>
             <span className={styles.sub}>{item.flow} · {item.stage}</span>
+            {"shortageOpen" in item && item.shortageOpen && <b className={styles.requestState}>{t("shortageOpen")}</b>}
             <span className={styles.category}>{t(untracked ? "viewDispatch" : "viewConfirmation")} <ArrowRight size={16} aria-hidden="true" /></span>
           </a>;
         })}

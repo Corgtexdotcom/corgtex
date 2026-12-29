@@ -17,4 +17,7 @@
 .form textarea { resize: vertical; }
 .form p { margin: 0; color: var(--muted); line-height: 1.5; font-size: var(--text-sm); }
 .form button { justify-self: start; min-height: 44px; white-space: normal; }
-@media print { .form { display: none !important; } }
+.shortage { overflow-wrap: anywhere; }
+.shortage > summary { cursor: pointer; min-height: 44px; padding-block: 10px; font-weight: 600; }
+.shortage > p { margin-block: 0 10px; }
+@media print { .form, .shortage { display: none !important; } }

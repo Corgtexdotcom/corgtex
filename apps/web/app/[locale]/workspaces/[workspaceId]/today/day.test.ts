@@ -144,13 +144,14 @@ describe("member views", () => {
     day.pages = { ...day.pages, trips: 2, confirmed: 3 };
     day.confirmed = { items: [{ id: "closed", label: "Run 6", stage: "Dispatch", destination: "West Pier", supplier: "South Mill",
       units: 8, scrap: 2, unit: "kits", flow: "Production", flowPage: 5, arrivedAt: now,
-      carrier: "Express", expiresAt: endsAt }], more: true };
+      carrier: "Express", shortageOpen: true, expiresAt: endsAt }], more: true };
     const html = render(day, locale, true);
     expect(html).toContain("today?focus=1&amp;batchId=closed&amp;flowPage=5");
     expect(html).toContain(locale === "en" ? "Confirmed deliveries" : "Entregas confirmadas");
     expect(html).toContain("Run 6");
     expect(html).toContain(locale === "en" ? "From South Mill" : "De South Mill");
     expect(html).toContain("8 kits · Express");
+    expect(html).toContain(locale === "en" ? "Shortage under investigation" : "Faltante en investigación");
     expect(html).toContain("· 2 kits");
     expect(html).toContain("trips=2&amp;confirmed=4#confirmed");
     expect(html).not.toContain("data-role-deliveries");

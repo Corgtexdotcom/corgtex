@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { holdQuestion } from "@/components/world/hold";
+import { ShipmentShortage } from "@/components/world/ShipmentShortage";
 import { BatchWorkLinks } from "@/components/world/BatchWorkLinks";
 import { ServiceResultNotes } from "@/components/world/ServiceResultNotes";
 import { watchVisiblePage } from "@/components/world/revalidate";
@@ -73,6 +74,8 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
   const receipt = trip?.direction === "outbound" ? trip.receipt : undefined;
   const untracked = delivery && delivery !== "error" && delivery.direction === "untracked" ? delivery : null;
   const stock = delivery && delivery !== "error" && delivery.direction === "stock" ? delivery : null;
+  const shipped = trip?.direction === "outbound" && receipt ? trip.shipped
+    : untracked?.proofRecordedAt ? untracked.units : undefined;
   const lot = receipt ?? untracked ?? stock;
   const source = trip?.direction === "outbound" ? trip : untracked ?? stock;
   const holds = trip?.holds ?? stock?.holds;
@@ -196,9 +199,11 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
             siblings={!!source} />}
       </>}
     </section>
-    {delivery && delivery !== "error" && !!delivery.followUps?.length &&
+    {delivery && delivery !== "error" && (!!delivery.followUps?.length || shipped !== undefined) &&
       <section className={styles.reviewWork} data-batch-follow-ups>
-        <BatchWorkLinks base={base} items={delivery.followUps} heading="h2" />
+        <ShipmentShortage key={batchId} {...{ base, workspaceId, memberId, batchId, shipped }}
+          label={delivery.label} unit={delivery.unit} investigation={delivery.shortage} />
+        {!!delivery.followUps?.length && <BatchWorkLinks base={base} items={delivery.followUps} heading="h2" />}
       </section>}
   </div>;
 }

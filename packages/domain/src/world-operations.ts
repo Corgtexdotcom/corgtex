@@ -6,7 +6,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { batchPrefix, recentFollowUps, taskOrigins } from "./task-origins";
+import { batchPrefix, openShortages, recentFollowUps, shortagePrefix, taskOrigins } from "./task-origins";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
@@ -163,6 +163,44 @@ export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: s
   const visible = await visibleBatchLinks(tx, actor, workspaceId, [batchId]);
   invariant(visible.length, 404, "NOT_FOUND", "Batch unavailable.");
   return batchPrefix + batchId;
+}
+
+// An investigation is shared work. It never revises the shipment ledger.
+// Called in the serializable publication transaction, including on replay.
+export async function requireShortageSource(
+  tx: Tx, actor: AppActor, workspaceId: string, batchId: string, shipped: number, sourceId: string,
+) {
+  const viewer = await requireWorldAccess(tx, actor, workspaceId);
+  const batch = await tx.worldBatch.findFirst({
+    where: { id: batchId, workspaceId, closed: true },
+    select: { state: true, version: true, flowId: true, flow: { select: { definition: true } } },
+  });
+  invariant(batch && viewer.access.actions !== "none", 404, "NOT_FOUND", "Shipment unavailable.");
+  const state = parseRecord(batchState.safeParse(batch.state));
+  const flow = parseRecord(flowDefinition.safeParse(batch.flow.definition));
+  const stage = flow.stages[state.stage];
+  const access = await permissions(tx, actor, workspaceId, { ...viewer, admin: false }, flow.stages);
+  invariant(flow.finish !== "complete" && state.status === "shipped" && state.stage === flow.stages.length - 1
+    && stage?.roleId && flow.stages.every(access.readable) && access.assigned(stage),
+    404, "NOT_FOUND", "Shipment unavailable.");
+  const confirmed = state.delivery?.direction === "outbound" ? state.delivery.arrivedAt
+    : await tx.worldFlowEvent.findFirst({
+      where: { workspaceId, batchId, flowId: batch.flowId, version: batch.version,
+        command: { path: ["kind"], equals: "recordDeliveryProof" } },
+      select: { id: true },
+    });
+  invariant(confirmed && state.units === shipped, 409, "SOURCE_CHANGED", "Check the confirmed shipment.");
+  const groupId = shortagePrefix + batchId;
+  const receipt = await tx.actionCreationSource.findUnique({
+    where: { workspaceId_sourceType_sourceId: { workspaceId, sourceType: "WEB_REQUEST", sourceId } },
+    select: { id: true },
+  });
+  // An exact retry must reach createAction's payload and current access checks.
+  if (!receipt) {
+    const open = await openShortages(tx, actor, workspaceId, [batchId]);
+    invariant(!open.has(batchId), 409, "SHORTAGE_OPEN", "Check the open investigation.");
+  }
+  return groupId;
 }
 
 export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[]) {
@@ -791,6 +829,10 @@ export async function readWorldOperations(
     if (selectedBatch && viewer.access.actions !== "none") {
       const followUps = await recentFollowUps(tx, actor, workspaceId, batchPrefix + selectedBatch.id);
       if (followUps.length) selectedBatch.followUps = followUps;
+      if (selectedBatch.proofRecordedAt || selectedBatch.delivery?.direction === "outbound" && selectedBatch.delivery.arrivedAt) {
+        const open = await openShortages(tx, actor, workspaceId, [selectedBatch.id]);
+        selectedBatch.shortage = open.get(selectedBatch.id);
+      }
     }
     // A newer version could be someone else's shipment. Check the writer's
     // receipt in this snapshot without exposing request IDs or replaying a move.

@@ -4,6 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
+import { shortageTitle } from "@/lib/shortage-title";
 
 const auth = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth", () => ({ requirePageActor: auth }));
@@ -155,6 +156,65 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   expect((await open(first.id)).selectedBatch?.followUps).toBeUndefined();
   expect((await focus()).changes.selectedBatch?.followUps).toBeUndefined();
   expect((await detail()).taskBatches).toEqual([]);
+});
+
+it("opens one shared shortage investigation against the shipped count and preserves dispatch proof", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const [{ workspaceId, admin, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
+  const { role } = await prisma.roleAssignment.findFirstOrThrow({
+    where: { memberId: owner.memberId, role: { circle: { workspaceId } } }, include: { role: true },
+  });
+  const dispatch = { name: "Dispatch", circleId: role.circleId, roleId: role.id };
+  const line = await prisma.worldFlow.create({ data: { workspaceId, createdByMemberId: admin.memberId,
+    title: "Checks", definition: { unit: "kits", output: "Checked kits", stages: [dispatch] } } });
+  const submit = (command: object) => commandWorld(owner.actor, workspaceId, {
+    memberId: owner.memberId, command: { requestId: randomUUID(), ...command },
+  });
+  await submit({ kind: "receive", flowId: line.id, label: "Lot 19", supplier: "North Mill", units: 40 });
+  const { id: batchId } = await prisma.worldBatch.findFirstOrThrow({ where: { workspaceId, flowId: line.id } });
+  await submit({ kind: "advance", batchId, units: 36, version: 1 });
+  const shortage = { shipped: 36, received: 33, locale: "en" as const };
+  const request = { workspaceId, memberId: owner.memberId, batchId, requestId: randomUUID(), shortage,
+    title: shortageTitle(shortage), bodyMd: "Check the pallet count with receiving.", dueAt: "" };
+  auth.mockResolvedValue(owner.actor);
+  expect(await publishOwnWork(request)).toEqual({ status: "conflict" });
+  const proof = "Private delivery reference";
+  await submit({ kind: "recordDeliveryProof", batchId, version: 2, note: proof });
+  const stored = await prisma.worldBatch.findUniqueOrThrow({ where: { id: batchId } });
+  const report = (counts: typeof shortage) => publishOwnWork({ ...request, shortage: counts, title: shortageTitle(counts) });
+  expect(await report({ ...shortage, shipped: 40 })).toEqual({ status: "conflict" });
+  for (const received of [-1, 1.5, 36, 37]) expect(await report({ ...shortage, received })).toEqual({ status: "invalid" });
+  expect(await publishOwnWork({ ...request, title: "Different count" })).toEqual({ status: "invalid" });
+  expect(await publishOwnWork({ ...request, batchId: undefined })).toEqual({ status: "invalid" });
+  auth.mockResolvedValue(partner.actor);
+  await prisma.roleAssignment.updateMany({ where: { memberId: partner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
+  expect(await publishOwnWork({ ...request, memberId: partner.memberId })).toEqual({ status: "unavailable" });
+  auth.mockResolvedValue(owner.actor);
+  const another = { ...request, requestId: randomUUID() };
+  const results = await Promise.all([publishOwnWork(request), publishOwnWork(another)]);
+  const saved = results.filter(r => r.status === "saved");
+  expect(saved).toHaveLength(1);
+  const { actionId } = saved[0];
+  const winner = results[0].status === "saved" ? request : another;
+  expect(await publishOwnWork(winner)).toEqual(saved[0]);
+  expect(await publishOwnWork({ ...winner, bodyMd: "Other issue" })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...request, requestId: randomUUID() })).toEqual({ status: "conflict" });
+  const task = await readWorldTask(owner.actor, workspaceId, actionId);
+  expect(task).toMatchObject({ batches: [{ id: batchId, stock: { units: 36, delivered: true } }] });
+  expect(JSON.stringify(task)).not.toContain(proof);
+  const open = async () => (await readWorldMap(owner.actor, workspaceId, { batchId })).selectedBatch;
+  expect(await open()).toMatchObject({ shortage: { id: actionId, title: request.title }, deliveryProofNote: proof });
+  await submit({ kind: "COMPLETE", actionId, expectedUpdatedAt: task.updatedAt, expectedVersion: task.version,
+    expectedBatchRevision: task.batchRevision, expectedDiscussionRevision: task.discussionRevision,
+    completedVia: "Receiving found the remaining kits." });
+  expect((await open())?.shortage).toBeUndefined();
+  expect((await open())?.followUps).toEqual([{ id: actionId, title: request.title, completed: true }]);
+  expect(await prisma.worldBatch.findUnique({ where: { id: batchId } })).toEqual(stored);
+  expect(await prisma.worldFlowEvent.count({ where: { workspaceId, batchId } })).toBe(3);
+  await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
+  expect(await publishOwnWork(winner)).toEqual({ status: "unavailable" });
 });
 
 it("lets a lone founder publish once, then refuses stale forms after an account switch or departure", async () => {

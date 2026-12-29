@@ -101,6 +101,7 @@ export type WorldBatch = WorldBatchState & {
   // Recording time is shared. The evidence itself stays with the dispatch role.
   proofRecordedAt?: string;
   deliveryProofNote?: string;
+  shortage?: { id: string; title: string };
   // A World override alone does not put active stock in personal Focus.
   assignedStock?: true;
   stockDecision?: { kind: "release" | "rework"; note: string };

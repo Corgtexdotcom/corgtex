@@ -3,10 +3,11 @@
 import { z } from "zod";
 import {
   AppError, actionRequestSource, createAction, humanMemberIdentityWhere, isGlobalOperator,
-  requireBatchSource, requirePracticeSource, requireReviewSource, requireWorkspaceMembership, resolveSingleModuleAccess,
+  requireBatchSource, requirePracticeSource, requireReviewSource, requireShortageSource, requireWorkspaceMembership, resolveSingleModuleAccess,
 } from "@corgtex/domain";
 import { getModuleByKey } from "@corgtex/domain/modules";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma } from "@corgtex/shared";
+import { shortageTitle } from "@/lib/shortage-title";
 import { requirePageActor } from "@/lib/auth";
 import { checkApiDemoGuard } from "@/lib/demo-guard";
 
@@ -14,12 +15,16 @@ const id = z.string().trim().min(1).max(191);
 const input = z.strictObject({
   workspaceId: id, memberId: id, requestId: z.uuid(),
   batchId: z.uuid().optional(),
+  shortage: z.strictObject({
+    locale: z.enum(["en", "es"]), shipped: z.int().positive().max(1_000_000_000), received: z.int().nonnegative(),
+  }).refine(value => value.received < value.shipped).optional(),
   reviewStepId: z.uuid().optional(),
   practice: z.strictObject({ caseId: z.uuid(), version: z.int().positive().max(2147483647) }).optional(),
   title: z.string().trim().min(1).max(160),
   bodyMd: z.string().trim().min(1).max(2000),
   dueAt: z.union([z.literal(""), z.iso.date().refine(date => !date.startsWith("0000"))]),
-}).refine(({ batchId, practice, reviewStepId }) => [batchId, practice, reviewStepId].filter(Boolean).length <= 1);
+}).refine(({ batchId, practice, reviewStepId, shortage }) =>
+  [batchId, practice, reviewStepId].filter(Boolean).length <= 1 && (!shortage || !!batchId));
 
 export type OwnWorkInput = z.infer<typeof input>;
 export type OwnWorkResult =
@@ -30,7 +35,8 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
   if (process.env.CORGTEX_MEMBER_HOME !== "1") return { status: "unavailable" };
   const parsed = input.safeParse(value);
   if (!parsed.success) return { status: "invalid" };
-  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice, reviewStepId } = parsed.data;
+  const { workspaceId, memberId, requestId, title, bodyMd, dueAt, batchId, practice, reviewStepId, shortage } = parsed.data;
+  if (shortage && title !== shortageTitle(shortage)) return { status: "invalid" };
   const actor = await requirePageActor();
   if (actor.kind !== "user" || actor.user.isSupportAccount || isGlobalOperator(actor) || getMcpOrigin()) {
     return { status: "unavailable" };
@@ -72,6 +78,10 @@ export async function publishOwnWork(value: OwnWorkInput): Promise<OwnWorkResult
           payload: { reviewStepId },
         }
         : practice ? { groupId: await requirePracticeSource(tx, actor, workspaceId, practice), payload: { practice } }
+        : batchId && shortage ? {
+          groupId: await requireShortageSource(tx, actor, workspaceId, batchId, shortage.shipped, source.id),
+          payload: { batchId, shortage },
+        }
         : batchId ? { groupId: await requireBatchSource(tx, actor, workspaceId, batchId), payload: { batchId } }
         : null;
       const action = await createAction(actor, {
