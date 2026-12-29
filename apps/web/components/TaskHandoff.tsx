@@ -1,15 +1,22 @@
 "use client";
 
-import type { readAssignmentNote } from "@corgtex/domain";
+import type { readAssignmentNote, WorldTask } from "@corgtex/domain";
 import { ChevronDown, LockKeyhole } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
+import { replyAfterNote } from "./world/client-reply";
 import { messageTime } from "./world/model";
 import { watchVisiblePage } from "./world/revalidate";
 import styles from "./TaskHandoff.module.css";
 
-type Task = { workspaceId: string; actionId: string; version: number; updatedAt: string };
+type Task = { workspaceId: string; actionId: string; version: number; updatedAt: string; batches?: WorldTask["batches"] };
 type Note = NonNullable<Awaited<ReturnType<typeof readAssignmentNote>>>;
+
+export function HandoffReplyNotice({ batches, createdAt }: Pick<Task, "batches"> & { createdAt: string }) {
+  const t = useTranslations("worldWork");
+  return replyAfterNote(batches, createdAt)
+    ? <strong className={styles.changed} data-reply-after-note>{t("replyAfterNote")}</strong> : null;
+}
 
 export function TaskHandoff(task: Task) {
   return <Disclosure key={[task.workspaceId, task.actionId, task.version, task.updatedAt].join("/")} {...task} />;
@@ -17,7 +24,7 @@ export function TaskHandoff(task: Task) {
 
 // Mount the private read only while the recipient is looking at it. Closing
 // the disclosure or changing tasks cancels late replies and drops the text.
-function Disclosure({ workspaceId, actionId, version, updatedAt }: Task) {
+function Disclosure({ workspaceId, actionId, version, updatedAt, batches }: Task) {
   const t = useTranslations("worldWork");
   const world = useTranslations("world");
   const locale = useLocale();
@@ -73,6 +80,7 @@ function Disclosure({ workspaceId, actionId, version, updatedAt }: Task) {
       </> : <>
         <small><bdi>{note.author}</bdi> · <time dateTime={note.createdAt}>{messageTime(note.createdAt, locale)}</time></small>
         {note.taskEdited && <strong className={styles.changed}>{t("editedAfterHandoff")}</strong>}
+        <HandoffReplyNotice batches={batches} createdAt={note.createdAt} />
         <span dir="auto">{note.body}</span>
         <small>{t("noteAudience")}</small>
       </>}

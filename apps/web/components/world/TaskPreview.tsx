@@ -2,6 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { TaskProposal } from "../TaskProposal";
+import { HandoffReplyNotice } from "../TaskHandoff";
 import { TaskSources } from "../TaskSources";
 import type { Data } from "./model";
 import { watchVisiblePage } from "./revalidate";
@@ -60,7 +61,9 @@ export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, 
   return { current, stale: latest?.stale, failed: detail === null };
 }
 
-export function TaskPreview({ task, context, composing }: { task: Task; context: Context; composing?: boolean }) {
+export function TaskPreview({ task, context, composing, noteAt }: {
+  task: Task; context: Context; composing?: boolean; noteAt?: string;
+}) {
   const t = useTranslations("worldWork");
   const { current, stale, failed } = useTaskDetail(task, context);
   const notes = current?.body?.trim();
@@ -77,6 +80,7 @@ export function TaskPreview({ task, context, composing }: { task: Task; context:
     {context.base && current?.proposal && <TaskProposal base={context.base} proposal={current.proposal} newTab />}
     {context.base && current && <TaskSources base={context.base} practices={current.practices}
       batches={current.batches} reviews={current.reviews} newTab />}
+    {noteAt && <HandoffReplyNotice batches={current?.batches} createdAt={noteAt} />}
     {composing && context.base && !!current?.reviews?.length && <small>{t("reviewPrivacy")}</small>}
   </>;
 }

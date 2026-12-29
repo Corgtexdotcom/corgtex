@@ -340,7 +340,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         <TaskSources base={base} batches={current.detail.batches} practices={current.detail.practices}
           reviews={current.detail.reviews} newTab={!!draft} />
         {hold === "REMIND" && item.remindAt && <p>{reminder(item.remindAt)}</p>}
-        {current.detail.hasPrivateNote && <TaskHandoff workspaceId={workspaceId} actionId={current.detail.id}
+        {current.detail.hasPrivateNote && <TaskHandoff batches={current.detail.batches} workspaceId={workspaceId} actionId={current.detail.id}
           version={current.detail.version} updatedAt={current.detail.updatedAt} />}
         <TaskInvitations base={base} task={current.detail} />
         <TaskNotes detail={current.detail} t={t} draft={draft} />
