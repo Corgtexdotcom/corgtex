@@ -502,7 +502,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
   const t = useTranslations("memberDay");
   const locale = useLocale();
   const team = day.view === "team";
-  const [checked, setChecked] = useState<string | null>(day.now);
+  const [checked, setChecked] = useState<string | null | undefined>(day.now);
   const [printing, setPrinting] = useState(false);
   const [ready, setReady] = useState(false);
   const busy = useRef<AbortController | null>(null);
@@ -513,8 +513,15 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
     const controller = new AbortController();
     busy.current = controller;
     if (print) setPrinting(true);
-    const timeout = setTimeout(() => controller.abort(), 12_000);
+    // Retire a slow snapshot at the usual deadline. A large feedback
+    // history can still finish verification without forcing a full reload.
+    const hasHistory = Boolean(day.questions?.moreRevisions || day.questions?.earlier);
+    const retire = hasHistory && setTimeout(() => {
+      if (busy.current === controller) setChecked(undefined);
+    }, 12_000);
+    const timeout = setTimeout(() => controller.abort(), hasHistory ? 30_000 : 12_000);
     const value = await verifyDay(day, workspaceId, controller.signal);
+    if (retire) clearTimeout(retire);
     clearTimeout(timeout);
     if (busy.current !== controller) return;
     busy.current = null;
@@ -559,6 +566,7 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
   const workFirst = !team && !day.total && day.workTotal > 0;
   const pending = day.total > 0 || day.workTotal > 0;
   const hasWork = day.workTotal || day.incomingHandoff || day.handoffDecisions || day.questions || day.deliveries || day.requests || day.stock || day.shiftStops;
+  if (checked === undefined) return <p role="status">{t("checking")}</p>;
   if (!checked) return <p className="form-message form-message-error" role="alert">
     {t("stale")} <a href={current + pageQuery(day.pages)} className="nr-link">{t("reload")}</a>
   </p>;

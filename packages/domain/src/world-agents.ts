@@ -57,12 +57,15 @@ async function currentActivity(release: DigestReadRelease, keys: string[], runId
   // recent private request must not mask another author's visible question.
   // Bound the sample and hydrate only current runs, never completed history.
   while (unresolved.size && examined.length < 200) {
+    // Seven visible checkpoints establish a full page and its overflow.
+    // Keep scanning when earlier candidates were withheld or for other agents.
+    const take = Math.min(examined.length ? 20 : reviewLimit + 1, 200 - examined.length);
     const candidates = await prisma.agentRun.findMany({
       where: {
         workspaceId, agentKey: { in: [...unresolved] }, id: { in: runIds, notIn: examined },
         status: { in: ["PENDING", "RUNNING", "WAITING_APPROVAL"] },
       },
-      orderBy: [{ status: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 20,
+      orderBy: [{ status: "desc" }, { createdAt: "desc" }, { id: "desc" }], take,
       include: { steps: {
         where: { name: "approval-checkpoint", status: "PENDING", humanFeedback: null },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
@@ -103,7 +106,7 @@ async function currentActivity(release: DigestReadRelease, keys: string[], runId
         unresolved.delete(run.agentKey);
       }
     }
-    if (candidates.length < 20) break;
+    if (candidates.length < take) break;
   }
   return activity;
 }

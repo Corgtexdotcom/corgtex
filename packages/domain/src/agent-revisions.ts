@@ -1,9 +1,9 @@
 import { prisma } from "@corgtex/shared";
-import type { AgentRun, AgentStep, Prisma, WorkflowJobStatus } from "@prisma/client";
+import type { AgentFeedbackInput, AgentRun, AgentStep, Prisma, WorkflowJobStatus } from "@prisma/client";
 import { z } from "zod";
 import type { DigestReadRelease } from "./digest-lineage";
 import { invariant } from "./errors";
-import { captureArtifactInputProof, readableArtifactIds } from "./source-lineage";
+import { captureArtifactInputProof, collectWorkItemReadSnapshot, readableArtifactIds } from "./source-lineage";
 
 const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000]+$/);
 const draft = z.object({ title: text(1000), bodyMd: text(100_000) });
@@ -102,23 +102,32 @@ function progress(job: Match): RevisionSummary["status"] {
   }
 }
 
-// Runs and their checkpoints share source history. Admit each independently,
-// then verify their original snapshots together in this request's read.
-export async function captureReviewPage(release: DigestReadRelease, rows: (AgentRun & { steps: AgentStep[] })[]) {
-  invariant(rows.length <= 100 && rows.every(row => row.steps.length <= 1), 400, "INVALID_INPUT", "Expected one review page.");
+// Runs, their checkpoints and feedback share source history. Admit each
+// independently in one local snapshot. Only a successful collection contributes
+// to the final provider replay and permission checks in release.finish().
+export async function captureReviewPage(
+  release: DigestReadRelease, rows: (AgentRun & { steps: AgentStep[] })[], feedback: AgentFeedbackInput[] = [],
+) {
+  invariant(rows.length <= 100 && feedback.length <= 100 && rows.every(row => row.steps.length <= 1),
+    400, "INVALID_INPUT", "Expected one review page.");
   const { actor, workspaceId } = release;
-  return release.observeRead(async () => {
-    const runIds = await readableArtifactIds(actor, workspaceId, "AgentRun", rows);
+  const page = await release.observeRead(() => collectWorkItemReadSnapshot(workspaceId, async tx => {
+    const runIds = await readableArtifactIds(actor, workspaceId, "AgentRun", rows, tx);
     const runs = rows.filter(row => runIds.has(row.id));
     const candidates = runs.flatMap(run => run.steps);
-    const stepIds = await readableArtifactIds(actor, workspaceId, "AgentStep", candidates);
+    const stepIds = await readableArtifactIds(actor, workspaceId, "AgentStep", candidates, tx);
     const steps = candidates.filter(step => stepIds.has(step.id));
-    if (runs.length) release.add(await captureArtifactInputProof(actor, workspaceId, [
+    const inputIds = feedback.length ? await readableArtifactIds(actor, workspaceId, "AgentFeedbackInput", feedback, tx) : null;
+    const inputs = feedback.filter(input => inputIds?.has(input.id));
+    const roots = await captureArtifactInputProof(actor, workspaceId, [
       ...runs.map(snapshot => ({ kind: "AgentRun" as const, id: snapshot.id, snapshot })),
       ...steps.map(snapshot => ({ kind: "AgentStep" as const, id: snapshot.id, snapshot })),
-    ]));
-    return { runs, steps };
-  });
+      ...inputs.map(snapshot => ({ kind: "AgentFeedbackInput" as const, id: snapshot.id, snapshot })),
+    ], tx);
+    return { runs, steps, inputs, roots };
+  }));
+  release.add(page.roots);
+  return page;
 }
 
 export async function readRevisions(release: DigestReadRelease, keys: string[], userId: string, stepId?: string, page = 1) {
@@ -127,16 +136,16 @@ export async function readRevisions(release: DigestReadRelease, keys: string[], 
   const jobs = await matches(prisma, workspaceId, userId, page, stepId);
   const eligible = jobs.filter(job => keys.includes(job.agentKey) && job.position <= page * revisionPageSize);
   if (!eligible.length) return;
-  const inputs = (await release.captureSourcePage("AgentFeedbackInput", await prisma.agentFeedbackInput.findMany({
+  const feedback = await prisma.agentFeedbackInput.findMany({
     where: { workspaceId, userId, stepId, id: { in: eligible.map(job => job.inputId) } },
-  }))).records;
+  });
   const rows = await prisma.agentRun.findMany({
     where: { workspaceId, agentKey: { in: keys }, id: { in: [
-      ...inputs.map(f => f.agentRunId), ...eligible.flatMap(job => job.status === "COMPLETED" && job.childId ? [job.childId] : []),
+      ...feedback.map(f => f.agentRunId), ...eligible.flatMap(job => job.status === "COMPLETED" && job.childId ? [job.childId] : []),
     ] } },
     include: { steps: { where: { name: "approval-checkpoint" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1 } },
   });
-  const { runs, steps } = await captureReviewPage(release, rows);
+  const { runs, steps, inputs } = await captureReviewPage(release, rows, feedback);
   const reviews = new Map(steps.map(step => {
     const run = runs.find(r => r.id === step.agentRunId)!;
     return [run.id, { run, step, review: reviewContent(run, step) }];
