@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, House, Inbox, RefreshCw, Search, SquareCheckBig, X } from "lucide-react";
 import { WorkspaceAccessChanged } from "../WorkspaceRecovery";
 import { companyView, selectedLoad } from "./company";
+import { LotLookup } from "./LotLookup";
+import { parseLotReference } from "./lot-reference";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
@@ -93,7 +95,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   const current = Math.min(total - 1, page ?? place.page);
   const entries = company?.entries ?? place.entries.slice(current * pageSize, (current + 1) * pageSize);
   const q = term.trim().toLowerCase();
-  const results = useMemo(() => index.find(q), [index, q]);
+  const lookupButton = useRef<HTMLButtonElement>(null);
+  const hits = useMemo(() => index.find(q), [index, q]);
+  const ref = parseLotReference(q)?.code;
+  const lot = base && (!hits.length || /[0-9-]/.test(q) || hits.some(hit => hit.lotRef === ref)) ? ref : undefined;
+  // Even a visible match can have a twin on a later page. Keep ordinary
+  // directory hits separate and never choose between a person and a slip.
+  const results = lot ? hits.filter(hit => hit.lotRef !== lot) : hits;
   const watchedId = focus.kind === "role" ? focus.id : focus.viaRole?.roleId;
   const watchedRole = watchedId ? data.roles.find(role => role.id === watchedId) : undefined;
   const watchedEvent = focus.kind === "person" ? snapshot.inbox.items.find(item => personId(item, snapshot) === focus.id)?.id : undefined;
@@ -641,9 +649,13 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       <button className={s.brand} onClick={() => go("home")}><House size={21} /><span className={s.truncate}>{data.workspace.name}</span></button>
       <label className={s.search}>
         <Search size={17} />
-        <input aria-label={t("search")} placeholder={t("hint")} ref={search}
+        <input aria-label={t("search")} placeholder={t(data.flows.some(flow => flow.finish !== "complete") ? "lotHint" : "hint")} ref={search}
           value={term} onChange={e => setTerm(e.target.value)} onKeyDown={e => {
             if (e.key !== "Enter" || e.nativeEvent.isComposing || opening) return;
+            if (lot) {
+              if (!results.length) lookupButton.current?.click();
+              return;
+            }
             const match = keyboardMatch(results, q);
             if (match) go(match.kind, match.id);
           }} />
@@ -672,7 +684,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </div>
         {isList ?
           <div className={s.flat} key={place.id + q}>
-            {q && <p className={s.resultCount} role="status">{opening ? "Searching the map…" :
+            {lot && base && <LotLookup base={base} workspaceId={data.workspace.id} memberId={me}
+              code={lot} button={lookupButton} separateTab={focus.kind !== "home"} disabled={busy || opening} />}
+            {q && (!lot || results.length > 0) && <p className={s.resultCount} role="status">{opening ? "Searching the map…" :
               results.length ? results.length + (results.length === 1 ? " match" : " matches") :
                 "No matches here. Try a team’s purpose, a responsibility or a task title."}</p>}
             <Rows entries={q ? results : place.entries} focus={selection} go={go} size={30}

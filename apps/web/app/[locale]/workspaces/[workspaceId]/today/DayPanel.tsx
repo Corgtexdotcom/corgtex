@@ -9,6 +9,7 @@ import type { DayPages, MemberDay } from "@/lib/member-day";
 import { AgentReviewPair } from "@/components/AgentReviewPair";
 import { nextDeadline, pageQuery, verifyDay } from "./day-snapshot";
 import { printVerifiedHandoff } from "@/lib/verified-print";
+import { LotLookup } from "@/components/world/LotLookup";
 import { LotReference } from "@/components/world/LotReference";
 import { holdQuestion } from "@/components/world/hold";
 import styles from "./day.module.css";
@@ -627,6 +628,8 @@ export function DayPanel({ day, workspaceId, base, world }: Props) {
         <AgentQuestions day={day} base={base} />
         <ClientRequests day={day} base={base} />
         <Stock day={day} base={base} />
+        {!team && world && day.starter && (day.stock || day.confirmed || day.untracked || day.deliveries) &&
+          <LotLookup workspaceId={workspaceId} memberId={day.starter.memberId} base={base} />}
         <Deliveries day={day} base={base} checked={checked} />
         {!pending && <HandoffDecisions day={day} base={base} />}
         {!pending && <MyResponses section="consents" day={day} base={base} />}

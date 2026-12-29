@@ -4,7 +4,7 @@ import { prisma } from "@corgtex/shared";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { reassignRole } from "./roles";
 import { readWorldUpdate } from "./world";
-import { batchRevision, commandWorldOperations as command, readClientReplyHistory, readWorldOperations as read, taskBatchLinks } from "./world-operations";
+import { batchRevision, commandWorldOperations as command, readClientReplyHistory, readWorldLot, readWorldOperations as read, taskBatchLinks } from "./world-operations";
 import { readRoleWork } from "./world-role-work";
 
 beforeEach(() => { vi.stubEnv("CORGTEX_WORLD", "1"); });
@@ -1151,6 +1151,43 @@ describe("World production operations", () => {
     expect(attempts.find(r => r.status === "rejected")).toMatchObject({ reason: { code: "VERSION_CONFLICT" } });
     expect(await submit()).toEqual(first);
     expect(await prisma.worldFlowEvent.count({ where: { workspaceId, batchId } })).toBe(2);
+  });
+
+  it("locates only one readable physical lot across pages without returning operational details", async () => {
+    const { workspaceId, admin, owner, create } = await fixture();
+    const other = await fixture();
+    const value = 806617150480393090n; // PCDE-0SA1-Y8W2
+    const id = "73ea4e2c-738f-42e5-a595-4cc16ceb0dab";
+    const twin = "73ea4e2c-738f-42e5-b595-4cc16ceb0daa";
+    const { flowId } = await command(admin.actor, workspaceId, create);
+    const state = { stage: 0, supplier: "Mill", received: 1, units: 1, scrap: 0, reworks: 0,
+      status: "active", question: null, proposedUnits: null };
+    const lot = { workspaceId, flowId, label: "Oak", version: 1, state };
+    await prisma.worldBatch.create({ data: { ...lot, id } });
+    const definition = { unit: "case", output: "parts", stages: [{ name: "Check" }] };
+    await prisma.worldFlow.createMany({ data: Array.from({ length: 64 }, (_, i) => ({
+      workspaceId, createdByMemberId: admin.memberId, title: `Line ${i}`, definition,
+      createdAt: new Date(Date.now() + 1000 + i),
+    })) });
+    const find = () => readWorldLot(owner.actor, workspaceId, value);
+    const expected = { workspaceId, memberId: owner.memberId, match: { batchId: id, flowPage: 2 }, ambiguous: false };
+    expect(await find()).toEqual(expected);
+    expect((await readWorldLot(other.admin.actor, other.workspaceId, value)).match).toBeNull();
+    await expect(readWorldLot(other.admin.actor, workspaceId, value)).rejects.toThrow();
+    await expect(readWorldLot(admin.actor, workspaceId, undefined)).rejects.toMatchObject({ status: 400 });
+    const second = await command(admin.actor, workspaceId, { ...create, requestId: randomUUID(),
+      stages: [create.stages[0]], finish: "complete" });
+    await prisma.worldBatch.create({ data: { ...lot, id: twin, flowId: second.flowId } });
+    expect(await find()).toEqual(expected);
+    await prisma.worldFlow.update({ where: { id: second.flowId }, data: { definition } });
+    expect(await find()).toMatchObject({ match: null, ambiguous: true });
+    // The first route becomes unreadable. It must no longer shadow a visible match.
+    await prisma.role.update({ where: { id: create.stages[2].roleId }, data: { name: "Changed without proof" } });
+    expect(await find()).toMatchObject({ match: { batchId: twin }, ambiguous: false });
+    await prisma.worldBatch.delete({ where: { id: twin } });
+    expect(await find()).toMatchObject({ match: null, ambiguous: false });
+    vi.stubEnv("CORGTEX_WORLD", "0");
+    await expect(find()).rejects.toMatchObject({ status: 404 });
   });
 
   it("checks direct access, workspace isolation and the complete route before exposing a record", async () => {
