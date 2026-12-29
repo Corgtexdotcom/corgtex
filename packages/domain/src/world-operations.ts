@@ -7,7 +7,7 @@ import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
 import { batchPrefix, recentFollowUps, taskOrigins } from "./task-origins";
-import { requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
+import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
   type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
@@ -507,6 +507,61 @@ export const serviceCompletion = Prisma.sql`
     ORDER BY c.version DESC LIMIT 1
   ) completion ON true`;
 
+function deskReply(command: Prisma.JsonValue, id: string, version: number) {
+  const record = parseRecord(worldOperationCommand.safeParse(command));
+  invariant(record.kind === "recordClientReply" && record.batchId === id && record.version + 1 === version,
+    409, "INVALID_STATE", "Check the client reply.");
+  return { decision: record.decision, note: record.note, version };
+}
+
+const historyQuery = z.strictObject({
+  clientReplies: worldBatchId, version: z.coerce.number().int().positive().max(2_147_483_647),
+  page: z.coerce.number().int().positive().max(100_000),
+});
+
+// Keep previous notes out of the map, task links and normal polling. Each
+// page is a fresh desk check against the exact request revision on screen.
+export async function readClientReplyHistory(actor: AppActor, workspaceId: string, options: unknown) {
+  const parsed = historyQuery.safeParse(options);
+  invariant(parsed.success, 400, "INVALID_INPUT", "Invalid reply history.");
+  const { clientReplies: batchId, version, page } = parsed.data;
+  const directory = await readWorldDirectory(actor, workspaceId, "circles");
+  const circles = new Set(directory.circles.map(c => c.id));
+  return prisma.$transaction(async tx => {
+    const viewer = await requireWorldAccess(tx, actor, workspaceId);
+    invariant(viewer.access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+    const row = await tx.worldBatch.findFirst({
+      where: { id: batchId, workspaceId, closed: true },
+      select: { version: true, flowId: true, state: true, flow: { select: { definition: true } } },
+    });
+    invariant(row, 404, "NOT_FOUND", "Reply history unavailable.");
+    const flow = parseRecord(flowDefinition.safeParse(row.flow.definition));
+    const state = parseRecord(batchState.safeParse(row.state));
+    const access = await permissions(tx, actor, workspaceId, viewer, flow.stages, circles);
+    const seat = flow.finish === "complete" && state.status === "shipped" && !state.delivery
+      && state.stage === flow.stages.length - 1 && flow.stages.every(access.readable)
+      && access.assigned(flow.stages[state.stage]);
+    invariant(seat, 404, "NOT_FOUND", "Reply history unavailable.");
+    invariant(version === row.version, 409, "SOURCE_CHANGED", "Review the latest reply.");
+    const size = 5;
+    const before = version - (page - 1) * size;
+    // Seek by version, even for same-minute replies and very long histories.
+    const rows = await tx.worldFlowEvent.findMany({
+      where: { workspaceId, flowId: row.flowId, batchId, version: { lt: before, gte: before - size },
+        command: { path: ["kind"], equals: "recordClientReply" } },
+      orderBy: { version: "desc" }, take: size,
+      select: { version: true, command: true, createdAt: true },
+    });
+    const items = rows.map(event => ({
+      ...deskReply(event.command, batchId, event.version), recordedAt: event.createdAt.toISOString(),
+    }));
+    invariant(items.length && items.every((item, i) => item.version === before - 1 - i),
+      409, "SOURCE_CHANGED", "Review the latest reply.");
+    return { workspaceId, memberId: viewer.memberId, batchId, version, page, size, items,
+      expiresAt: seat.expiresAt?.toISOString() ?? null };
+  }, { isolationLevel: "RepeatableRead" });
+}
+
 // The response to a correction and the file handed to the last desk can differ.
 // Both can predate recent activity. Look them up only for admitted results.
 async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<string, WorldBatch>) {
@@ -515,12 +570,12 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
   const rows = await tx.$queryRaw<{
     id: string; command: Prisma.JsonValue; version: number | null; reply: Prisma.JsonValue; next: number | null;
     incoming: Prisma.JsonValue; incomingVersion: number | null;
-    client: Prisma.JsonValue; completedAt: Date | null;
+    client: Prisma.JsonValue; completedAt: Date | null; completedVersion: number | null;
   }[]>`
     SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next,
       desk.command AS incoming, desk.version AS "incomingVersion",
       CASE WHEN e.command->>'kind' = 'recordClientReply' THEN e.command END AS client,
-      completion."createdAt" AS "completedAt"
+      completion."createdAt" AS "completedAt", completion.version AS "completedVersion"
     FROM "WorldBatch" b
     JOIN "WorldFlowEvent" e ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId"
       AND e."batchId" = b.id AND e.version = b.version
@@ -548,14 +603,16 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
       ORDER BY e.version DESC LIMIT 1 OFFSET 1
     ) desk ON true
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed`;
-  for (const { id, command, version, reply, next, incoming, incomingVersion, client, completedAt } of rows) {
+  for (const { id, command, version, reply, next, incoming, incomingVersion, client, completedAt, completedVersion } of rows) {
     const result = visible.get(id)?.serviceResult;
     if (!result) continue;
     if (client) {
-      const record = parseRecord(worldOperationCommand.safeParse(client));
-      invariant(record.kind === "recordClientReply" && record.batchId === id && completedAt,
-        409, "INVALID_STATE", "Check the client reply and original completion.");
-      result.clientReply = { decision: record.decision, note: record.note, recordedAt: result.completedAt };
+      const current = visible.get(id)!.version;
+      invariant(completedAt && completedVersion && completedVersion < current,
+        409, "INVALID_STATE", "Check the original completion.");
+      // Only recorded replies can advance a completed service request.
+      result.clientReply = { ...deskReply(client, id, current), recordedAt: result.completedAt,
+        earlier: current - completedVersion - 1 };
       result.completedAt = completedAt.toISOString();
     }
     const change = version === null ? undefined : serviceUpdate(command, id, version);
