@@ -11,11 +11,13 @@ type Result = NonNullable<WorldSnapshot["batches"][number]["serviceResult"]>;
 type History = Awaited<ReturnType<typeof readClientReplyHistory>>;
 type Selection = Pick<History, "workspaceId" | "memberId" | "batchId">;
 
+const replyLabel = { accepted: "clientAccepted", changes: "clientChanges", update: "clientUpdate" } as const;
+
 function Reply({ item }: { item: History["items"][number] }) {
   const t = useTranslations("memberDay");
   const format = useFormatter();
   return <>
-    <strong>{t(item.decision === "accepted" ? "clientAccepted" : "clientChanges")}</strong>
+    <strong>{t(replyLabel[item.decision])}</strong>
     <p dir="auto">{item.note}</p>
     <small>{t("clientReported")} · {t("requestVersion", { version: item.version })}<br />
       <time dateTime={item.recordedAt}>{format.dateTime(new Date(item.recordedAt), {
@@ -115,6 +117,10 @@ export function ServiceResultNotes({ result, stage, ...selection }: Selection & 
       <div className={styles.current} data-client-reply={clientReply.decision}>
         <small>{t("latestReply")}</small>
         <Reply item={clientReply} />
+        {clientReply.decision === "update" && (clientReply.priorDecision ? <div className={styles.prior}>
+          <small>{t("lastClientDecision")} · {t("requestVersion", { version: clientReply.priorDecision.version })}</small>
+          <strong>{t(replyLabel[clientReply.priorDecision.decision])}</strong>
+        </div> : <small>{t("noClientDecision")}</small>)}
       </div>
       {clientReply.earlier > 0 && <EarlierReplies key={`${selection.batchId}-${clientReply.version}`}
         {...selection} latest={clientReply} />}

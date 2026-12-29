@@ -391,6 +391,40 @@ describe("World production operations", () => {
     expect(summaries).not.toContain(acceptance.note);
   });
 
+  it("keeps the last client decision separate from questions and logistics across history pages", async () => {
+    const { workspaceId, admin, partner, create, visible } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, finish: "complete", stages: [create.stages[2]] });
+    const submit = (move: object) => command(partner.actor, workspaceId, move);
+    const { batchId } = await submit(receive(flowId));
+    if (!batchId) throw new Error("Missing request");
+    await submit(advance(batchId, 1));
+    const record = (version: number, decision = "update") => submit({ batchId, version, kind: "recordClientReply",
+      requestId: randomUUID(), decision, note: "Private message " + version });
+    const receipt = async () => (await read(partner.actor, workspaceId, visible, { batchId })).selectedBatch?.serviceResult;
+    const queue = async () => (await readRoleWork(partner.actor, workspaceId, partner.memberId))?.followup?.items[0];
+    const completed = await receipt();
+    await record(2);
+    expect((await receipt())?.clientReply).toEqual({ version: 3, earlier: 0, decision: "update",
+      note: "Private message 2", recordedAt: expect.any(String) });
+    expect(await queue()).toMatchObject({ clientUpdate: true, completedAt: completed?.completedAt });
+    expect(await queue()).not.toHaveProperty("clientDecision");
+    await record(3, "changes");
+    await record(4);
+    expect(await queue()).toMatchObject({ clientUpdate: true, clientDecision: "changes" });
+    expect((await receipt())?.clientReply?.priorDecision).toEqual({ decision: "changes", version: 4 });
+    await record(5, "accepted");
+    expect(await queue()).not.toHaveProperty("clientUpdate");
+    expect((await receipt())?.clientReply).not.toHaveProperty("priorDecision");
+    for (let version = 6; version < 16; version++) await record(version);
+    const latest = await receipt();
+    expect(latest).toEqual({ ...completed, clientReply: { decision: "update", version: 16, earlier: 13,
+      note: "Private message 15", recordedAt: expect.any(String), priorDecision: { decision: "accepted", version: 6 } } });
+    expect(await queue()).toMatchObject({ clientDecision: "accepted", clientUpdate: true, completedAt: completed?.completedAt });
+    expect(JSON.stringify(await queue())).not.toContain("Private message");
+    const history = await readClientReplyHistory(partner.actor, workspaceId, { clientReplies: batchId, page: 2, version: 16 });
+    expect(history.items.map(item => item.decision)).toEqual(["update", "update", "update", "update", "accepted"]);
+  });
+
   it("pages prior replies by request version for the current desk without leaking them to normal reads", async () => {
     const { workspaceId, admin, owner, partner, create, visible } = await fixture();
     const desk = create.stages[2];

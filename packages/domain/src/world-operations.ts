@@ -10,7 +10,7 @@ import { batchPrefix, recentFollowUps, taskOrigins } from "./task-origins";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
-  type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
+  type ClientDecision, type WorldBatch, type WorldFlow, type WorldOperations, type WorldStage,
 } from "./world-flow";
 
 type Tx = Prisma.TransactionClient;
@@ -505,7 +505,15 @@ export const serviceCompletion = Prisma.sql`
       AND c."flowId" = e."flowId" AND c."batchId" = e."batchId" AND c.version < e.version
       AND c.command->>'kind' IN ('advance', 'resolve')
     ORDER BY c.version DESC LIMIT 1
-  ) completion ON true`;
+  ) completion ON true
+  LEFT JOIN LATERAL (
+    SELECT r.version, r.command->>'decision' AS decision FROM "WorldFlowEvent" r
+    WHERE e.command->>'decision' = 'update' AND r."workspaceId" = e."workspaceId"
+      AND r."flowId" = e."flowId" AND r."batchId" = e."batchId"
+      AND r.version > completion.version AND r.version < e.version
+      AND r.command->>'kind' = 'recordClientReply' AND r.command->>'decision' IN ('accepted', 'changes')
+    ORDER BY r.version DESC LIMIT 1
+  ) last_decision ON true`;
 
 function deskReply(command: Prisma.JsonValue, id: string, version: number) {
   const record = parseRecord(worldOperationCommand.safeParse(command));
@@ -571,10 +579,12 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
     id: string; command: Prisma.JsonValue; version: number | null; reply: Prisma.JsonValue; next: number | null;
     incoming: Prisma.JsonValue; incomingVersion: number | null;
     client: Prisma.JsonValue; completedAt: Date | null; completedVersion: number | null;
+    decision: ClientDecision | null; decisionVersion: number | null;
   }[]>`
     SELECT b.id, change.command, change.version, sent.command AS reply, sent.version AS next,
       desk.command AS incoming, desk.version AS "incomingVersion",
       CASE WHEN e.command->>'kind' = 'recordClientReply' THEN e.command END AS client,
+      last_decision.decision, last_decision.version AS "decisionVersion",
       completion."createdAt" AS "completedAt", completion.version AS "completedVersion"
     FROM "WorldBatch" b
     JOIN "WorldFlowEvent" e ON e."workspaceId" = b."workspaceId" AND e."flowId" = b."flowId"
@@ -603,7 +613,8 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
       ORDER BY e.version DESC LIMIT 1 OFFSET 1
     ) desk ON true
     WHERE b."workspaceId" = ${workspaceId} AND b.id = ANY(${ids}::text[]) AND b.closed`;
-  for (const { id, command, version, reply, next, incoming, incomingVersion, client, completedAt, completedVersion } of rows) {
+  for (const { id, command, version, reply, next, incoming, incomingVersion, client,
+    completedAt, completedVersion, decision, decisionVersion } of rows) {
     const result = visible.get(id)?.serviceResult;
     if (!result) continue;
     if (client) {
@@ -612,7 +623,8 @@ async function restoreServiceResults(tx: Tx, workspaceId: string, visible: Map<s
         409, "INVALID_STATE", "Check the original completion.");
       // Only recorded replies can advance a completed service request.
       result.clientReply = { ...deskReply(client, id, current), recordedAt: result.completedAt,
-        earlier: current - completedVersion - 1 };
+        earlier: current - completedVersion - 1,
+        ...(decision && decisionVersion && { priorDecision: { decision, version: decisionVersion } }) };
       result.completedAt = completedAt.toISOString();
     }
     const change = version === null ? undefined : serviceUpdate(command, id, version);
