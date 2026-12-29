@@ -677,7 +677,7 @@ function BatchDetails(props: BatchProps) {
       <time dateTime={batch.serviceResult.completedAt}>
         {new Intl.DateTimeFormat(locale, dateOptions).format(new Date(batch.serviceResult.completedAt))}
       </time>
-      <ServiceResultNotes result={batch.serviceResult} stage={stage.name}
+      <ServiceResultNotes result={batch.serviceResult} stage={stage.name} base={props.base} followUps={batch.followUps}
         workspaceId={props.data.workspace.id} memberId={props.data.viewer.id} batchId={batch.id} />
       <BatchFocusLink {...props} />
     </div>}

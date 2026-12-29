@@ -133,7 +133,7 @@ export type WorldBatch = WorldBatchState & {
   dispatchEta?: string;
   // Only on an explicitly selected batch, for this viewer's requested receipt.
   confirmedVersion?: number;
-  followUps?: { id: string; title: string; completed: boolean }[];
+  followUps?: { id: string; title: string; completed: boolean; replyVersions?: number[] }[];
   events: { version: number; summary: string; at: string; receiptBatchId?: string }[];
 };
 export type WorldOperations = {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
+import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, resolveActionDuplicate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 import { shortageTitle } from "@/lib/shortage-title";
@@ -198,16 +198,28 @@ it("keeps the exact reply that prompted shared work as the client conversation m
   expect(current.batches).toMatchObject([{ id: batchId, service: { version: 4, replyVersions: [3] } }]);
   expect(current.batchRevision).not.toEqual(before.batchRevision);
   expect(JSON.stringify(current)).not.toContain(note);
-  const open = await readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 });
-  expect(open.selectedBatch?.followUps).toEqual([{ id: saved.actionId, title: request.title, completed: false }]);
+  const work = async () => (await readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 })).selectedBatch?.followUps;
+  const first = { id: saved.actionId, title: request.title, completed: false, replyVersions: [3] };
+  expect(await work()).toEqual([first]);
   // Two creation receipts on a merged task can point at different replies on one request.
-  const second = await publishOwnWork({ ...request, replyVersion: 4, requestId: randomUUID(), title: "Check signoff" });
+  const second = await publishOwnWork({ ...request, replyVersion: 4, requestId: randomUUID() });
   if (second.status !== "saved") throw new Error("Missing signoff task");
-  await prisma.actionCreationSource.updateMany({ where: { workspaceId, actionId: second.actionId },
-    data: { actionId: saved.actionId } });
+  expect(await work()).toEqual(expect.arrayContaining([first, { ...first, id: second.actionId, replyVersions: [4] }]));
+  const duplicate = await readWorldTask(owner.actor, workspaceId, second.actionId);
+  await resolveActionDuplicate(admin.actor, {
+    workspaceId, canonicalId: saved.actionId, duplicateId: second.actionId, confirmDuplicateId: second.actionId,
+    expectedCanonicalVersion: current.version, expectedDuplicateVersion: duplicate.version,
+  });
   const merged = await task();
   expect(merged.batches).toMatchObject([{ id: batchId, service: { version: 4, replyVersions: [4, 3] } }]);
   expect(merged.batchRevision).not.toEqual(current.batchRevision);
+  expect(await work()).toEqual([{ ...first, replyVersions: [4, 3] }]);
+  await commandWorld(owner.actor, workspaceId, { memberId: owner.memberId, command: {
+    kind: "COMPLETE", actionId: saved.actionId, expectedVersion: merged.version, expectedUpdatedAt: merged.updatedAt,
+    expectedBatchRevision: merged.batchRevision, expectedDiscussionRevision: merged.discussionRevision,
+    completedVia: "Room confirmed.",
+  } });
+  expect(await work()).toEqual([{ ...first, completed: true, replyVersions: [4, 3] }]);
   await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
   expect(await publishOwnWork(request)).toEqual({ status: "unavailable" });
 });

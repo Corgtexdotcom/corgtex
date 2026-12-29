@@ -15,23 +15,31 @@ export const practicePrefix = "practice:";
 // may resolve it, and the checkpoint still needs its own current access check.
 export const reviewPrefix = (userId: string) => "agent-review:" + userId + ":";
 
-export async function taskOrigins(workspaceId: string, actionId: string, actor: AppActor, db: Tx = prisma) {
-  const rows = await db.actionCreationSource.findMany({
-    where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { not: null } },
-    select: { sourceGroupId: true },
-  });
-  const ids = (prefix: string) => rows.flatMap(({ sourceGroupId }) =>
-    sourceGroupId?.startsWith(prefix) ? [sourceGroupId.slice(prefix.length)] : []);
+type Source = { sourceGroupId: string | null };
+function sourceIds(rows: Source[], prefix: string) {
+  return rows.flatMap(({ sourceGroupId }) => sourceGroupId?.startsWith(prefix) ? [sourceGroupId.slice(prefix.length)] : []);
+}
+
+function groupReplies(rows: Source[]) {
   // A merged task may refer to different replies on the same request.
   const versions = new Map<string, Set<number>>();
-  for (const value of ids(replyPrefix)) {
+  for (const value of sourceIds(rows, replyPrefix)) {
     const [batchId, version] = value.split(":");
     if (!Number.isSafeInteger(Number(version)) || Number(version) < 1) continue;
     const group = versions.get(batchId) ?? new Set<number>();
     group.add(Number(version));
     versions.set(batchId, group);
   }
-  const replyVersions = new Map([...versions].map(([id, group]) => [id, [...group].sort((a, b) => b - a)]));
+  return new Map([...versions].map(([id, group]) => [id, [...group].sort((a, b) => b - a)]));
+}
+
+export async function taskOrigins(workspaceId: string, actionId: string, actor: AppActor, db: Tx = prisma) {
+  const rows = await db.actionCreationSource.findMany({
+    where: { workspaceId, actionId, sourceType: "WEB_REQUEST", sourceGroupId: { not: null } },
+    select: { sourceGroupId: true },
+  });
+  const ids = (prefix: string) => sourceIds(rows, prefix);
+  const replyVersions = groupReplies(rows);
   return {
     batches: [...new Set([...ids(batchPrefix), ...ids(shortagePrefix), ...replyVersions.keys()])],
     replyVersions, practices: ids(practicePrefix),
@@ -65,21 +73,29 @@ export async function openShortages(tx: Tx, actor: AppActor, workspaceId: string
 }
 
 export async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, groupId: string) {
+  const batchId = groupId.startsWith(batchPrefix) ? groupId.slice(batchPrefix.length) : undefined;
+  const replies = batchId ? { startsWith: replyPrefix + batchId + ":" } : undefined;
   const origin = (sourceGroupId: string | { startsWith: string }) => ({
     creationSources: { some: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId } },
   });
   const actions = await tx.action.findMany({
     where: {
       workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null, status: { not: "DRAFT" },
-      OR: groupId.startsWith(batchPrefix) ? [origin(groupId),
-        origin({ startsWith: replyPrefix + groupId.slice(batchPrefix.length) + ":" }),
-        { ...origin(shortagePrefix + groupId.slice(batchPrefix.length)), status: "COMPLETED" },
+      OR: replies ? [origin(groupId), origin(replies),
+        { ...origin(shortagePrefix + batchId), status: "COMPLETED" },
       ] : [origin(groupId)],
     },
+    // A merged task can also belong to other requests. Only read references for this one.
+    include: { creationSources: replies ? {
+      where: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId: replies },
+      select: { sourceGroupId: true },
+    } : false },
     orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 6,
   });
   if (!actions.length) return [];
   const visible = await readableArtifactIds(actor, workspaceId, "Action", actions, tx);
-  return actions.flatMap(({ id, title, status }) => visible.has(id)
-    ? [{ id, title, completed: status === "COMPLETED" }] : []);
+  return actions.filter(action => visible.has(action.id)).map(({ id, title, status, creationSources }) => {
+    const replyVersions = batchId && groupReplies(creationSources).get(batchId);
+    return { id, title, completed: status === "COMPLETED", ...(replyVersions && { replyVersions }) };
+  });
 }
