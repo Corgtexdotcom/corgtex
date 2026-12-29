@@ -68,19 +68,25 @@ describe("world agents and the native inbox", () => {
     const page = await today();
     expect(page?.items).toEqual([{ name: "Mira", title: "Late deliveries", stepId: reply.stepId,
       askedAt: expect.any(String), canReply: true }]);
-    expect(await open()).toMatchObject({ item: { runId: reply.runId, stepId: reply.stepId, question }, sent: false });
+    const pending = await open();
+    expect(pending).toMatchObject({ item: { runId: reply.runId, stepId: reply.stepId, question }, sent: false });
     expect(await open(other)).toMatchObject({ item: null, sent: false });
     await expect(open(await member("CONTRIBUTOR"))).rejects.toMatchObject({ status: 403 });
     const { jobId } = await commandWorldAgent(actor, workspaceId, reply);
     const summary = { name: "Mira", title: "Late deliveries", stepId: reply.stepId, submittedAt: expect.any(String), status: "queued" };
     expect(await today()).toEqual({ items: [], more: false, revisions: [summary] });
-    expect(await open()).toMatchObject({ item: null, sent: true, revision: { ...summary, feedback: reply.text } });
+    const queued = await open();
+    expect(queued).toMatchObject({ item: null, sent: true, revision: { ...summary, feedback: reply.text } });
+    expect(queued.revision?.original).toEqual({ question, review: pending.item?.review });
+    expect(queued.revision?.revised).toBeUndefined();
+    expect(JSON.stringify(queued)).not.toContain("Draft a protocol for late supplier deliveries.");
     for (const [status, expected] of [["RUNNING", "working"], ["PENDING", "retrying"], ["FAILED", "failed"],
       ["CANCELLED", "cancelled"], ["COMPLETED", "unavailable"]] as const) {
       await prisma.workflowJob.update({ where: { id: jobId }, data: { status, attempts: 1, error: "Private failure" } });
       const result = await open();
       expect(result.revision?.status).toBe(expected);
       expect(result.revision?.nextStepId).toBeUndefined();
+      expect(result.revision?.revised).toBeUndefined();
       expect(JSON.stringify(result)).not.toContain("Private failure");
     }
     const original = await prisma.workflowJob.findUniqueOrThrow({ where: { id: jobId } });
@@ -120,6 +126,13 @@ describe("world agents and the native inbox", () => {
     expect(ready.stepId).toBe(step.id);
     expect(ready.revisions).toMatchObject([{ stepId: reply.stepId, status: "ready", nextStepId: step.id }]);
     expect(JSON.stringify(ready.revisions)).not.toContain(reply.text);
+    expect(ready.revisions?.[0]).not.toHaveProperty("original");
+    expect(ready.revisions?.[0]).not.toHaveProperty("revised");
+    const receipt = () => readWorldQuestion(actor, workspaceId, reply.stepId);
+    const comparison = (await receipt()).revision;
+    expect(comparison?.original?.review).toContain("30 minutes late");
+    expect(comparison?.revised).toEqual({ question, review: "Late deliveries\n\nCheck with dispatch." });
+    expect(JSON.stringify(comparison)).not.toContain(detail.prompt);
     const peer = (await read(await member("ADMIN"))).find(a => a.id === agentId)!;
     expect(peer.revisions).toBeUndefined();
     expect(peer.stepId).not.toBe(step.id);
@@ -127,6 +140,9 @@ describe("world agents and the native inbox", () => {
     const previous = (await view()).revisions?.find(r => r.stepId === reply.stepId);
     expect(previous?.status).toBe("closed");
     expect(previous?.nextStepId).toBeUndefined();
+    const closed = (await receipt()).revision;
+    expect(closed?.original).toEqual(comparison?.original);
+    expect(closed?.revised).toBeUndefined();
   });
 
   it("keeps simultaneous reviews separate and admits a reply to an older live checkpoint", async () => {
