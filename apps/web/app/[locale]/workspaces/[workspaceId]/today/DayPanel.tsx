@@ -20,18 +20,18 @@ function Paging({ day, section }: { day: MemberDay; section: keyof DayPages }) {
   const t = useTranslations("memberDay");
   const page = day.pages[section] ?? 1;
   const more = { page: day.more, trips: day.deliveries?.more, confirmed: day.confirmed?.more, requests: day.requests?.more,
-    followup: day.followup?.more, stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more,
+    reviews: day.questions?.moreRevisions, followup: day.followup?.more, stock: day.stock?.more, stops: day.shiftStops?.more, votes: day.votes?.more,
     consents: day.consents?.more, untracked: day.untracked?.more, work: day.workMore }[section];
   const label = { page: "records", trips: "inTransit", requests: "clientRequests", stock: "stockAtStage",
     stops: "shiftChanges", votes: "myVotes", consents: "myConsents", confirmed: "confirmedDeliveries",
-    untracked: "untrackedDispatches", followup: "clientFollowup", work: "work" } as const;
+    reviews: "feedbackHistory", untracked: "untrackedDispatches", followup: "clientFollowup", work: "work" } as const;
   const dest = (n: number) => pageQuery({ ...day.pages, [section]: n }) + "#" + section;
   if (page === 1 && !more) return null;
   return (
     <nav aria-label={t(label[section])} className={styles.paging}>
-      {page > 1 && <a href={dest(page - 1)}>{t("previous")}</a>}
+      {page > 1 && <a href={dest(page - 1)}>{t(section === "reviews" ? "newerFeedback" : "previous")}</a>}
       <span>{t("page", { page })}</span>
-      {more && <a href={dest(page + 1)}>{t("next")}</a>}
+      {more && <a href={dest(page + 1)}>{t(section === "reviews" ? "olderFeedback" : "next")}</a>}
     </nav>
   );
 }
@@ -307,7 +307,7 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
   const locale = useLocale();
   if (day.view !== "today" || !day.questions) return null;
   const date = new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium", timeStyle: "medium" });
-  const { items, revisions: history } = day.questions;
+  const { items, revisions: history, earlier, moreRevisions } = day.questions;
   const cards = items.map((item, i) => {
     const original = history.find(r => r.nextStepId === item.stepId)?.stepId;
     return <AgentReviewPair key={item.stepId} base={base} stepId={item.stepId} original={original}
@@ -321,9 +321,10 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
       </a>
     </AgentReviewPair>;
   });
-  const revisions = history.filter(item => !item.nextStepId).map((item, i) => (
+  const page = earlier ? pageQuery(day.pages) + "&" : "?";
+  const revisions = (earlier ?? history.filter(item => !item.nextStepId)).map((item, i) => (
     <a key={item.stepId} data-revision={item.stepId} data-revision-status={item.status} className={styles.load}
-      href={`${base}/today?focus=1&question=${encodeURIComponent(item.stepId)}`}>
+      href={`${base}/today${page}focus=1&question=${encodeURIComponent(item.stepId)}`}>
       <span className={styles.sub}>{item.name} · {t("submission", { number: i + 1 })} · <time dateTime={item.submittedAt}>{date.format(new Date(item.submittedAt))} UTC</time></span>
       <strong dir="auto">{item.title}</strong>
       <span className={styles.category}>{t(`revision.${item.status}`)} <ArrowRight size={16} aria-hidden="true" /></span>
@@ -339,13 +340,15 @@ function AgentQuestions({ day, base }: Pick<SectionProps, "day" | "base">) {
       </details>}
       {day.questions.more && <p className={styles.sub}>{t("limited")}</p>}
     </section>}
-    {revisions.length > 0 && <section className={styles.trips} data-agent-revisions aria-labelledby="agent-revisions">
-      <h2 id="agent-revisions">{t("history")}</h2>
+    {(revisions.length > 0 || moreRevisions || earlier) && <section id="reviews" className={styles.trips} data-agent-revisions aria-labelledby="agent-revisions">
+      <h2 id="agent-revisions">{t(earlier || moreRevisions ? "archive" : "history")}</h2>
+      {earlier && !earlier.length && <p className={styles.sub}>{t("emptyPage")}</p>}
       <div className={styles.loads}>{revisions.slice(0, 3)}</div>
       {revisions.length > 3 && <details className={styles.questions}>
         <summary>{t("more", { count: revisions.length - 3 })}</summary>
         <div className={styles.loads}>{revisions.slice(3)}</div>
       </details>}
+      <Paging day={day} section="reviews" />
     </section>}
   </>;
 }

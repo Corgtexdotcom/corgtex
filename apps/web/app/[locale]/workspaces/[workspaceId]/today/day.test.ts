@@ -276,6 +276,32 @@ describe("member views", () => {
     expect(render({ ...example("team"), questions: day.questions }, locale, true)).not.toContain("data-review-pair");
   });
 
+  it.each(["en", "es"] as const)("offers older feedback even when every visible receipt is paired in %s", locale => {
+    const day = example("today");
+    day.pages.work = 3;
+    day.questions = {
+      items: [{ name: "Mira", title: "Guide", stepId: "revision", askedAt: now, canReply: true }],
+      revisions: [{ stepId: "current", nextStepId: "revision", status: "ready", name: "Mira", title: "Guide", submittedAt: now }],
+      more: false, moreRevisions: true,
+    };
+    const first = render(day, locale, true);
+    expect(first).toContain("work=3&amp;reviews=2#reviews");
+    expect(first.split("question=current")).toHaveLength(2);
+    day.pages.reviews = 2;
+    day.questions.earlier = [{ stepId: "old", name: "Mira", title: "Early route", submittedAt: now, status: "ready" }];
+    const next = render(day, locale, true);
+    expect(next).toContain("reviews=2&amp;focus=1&amp;question=old");
+    expect(next).toContain("question=current");
+    expect(next).toContain("work=3#reviews");
+    expect(next).toContain("work=3&amp;reviews=3#reviews");
+    expect(pageQuery(day.pages)).toBe("?page=1&work=3&reviews=2");
+    expect(render({ ...day, view: "team" }, locale, true)).not.toContain("Early route");
+    day.questions.earlier = [];
+    const empty = render(day, locale, true);
+    expect(empty).toContain((locale === "en" ? en : es).agentReview.emptyPage);
+    expect(empty).toContain("work=3#reviews");
+  });
+
   it.each(["en", "es"] as const)("separates a decision from usable stock at the next stage in %s", locale => {
     const day = example("today");
     day.starter = { memberId: "viewer", admin: false, hasPeer: true };

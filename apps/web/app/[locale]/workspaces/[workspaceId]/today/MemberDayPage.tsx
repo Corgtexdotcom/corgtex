@@ -4,6 +4,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { AppError, canOpenWorld, requireFocusMember } from "@corgtex/domain";
 import { requirePageActor } from "@/lib/auth";
 import { dayPages, readMemberDay, type DayView } from "@/lib/member-day";
+import { pageQuery } from "./day-snapshot";
 import { DayPanel } from "./DayPanel";
 import { DeliveryFocus } from "./DeliveryFocus";
 import { QuestionFocus } from "./QuestionFocus";
@@ -15,7 +16,7 @@ export type DayProps = {
   params: Promise<{ workspaceId: string }>;
   searchParams: Promise<{
     page?: string; work?: string; trips?: string; requests?: string; stops?: string; stock?: string; votes?: string; consents?: string;
-    confirmed?: string; untracked?: string; followup?: string;
+    confirmed?: string; untracked?: string; followup?: string; reviews?: string;
     start?: string; focus?: string; action?: string | string[]; pick?: string | string[];
     batchId?: string | string[]; flowPage?: string | string[]; holdPage?: string | string[];
     question?: string | string[];
@@ -56,7 +57,8 @@ export async function MemberDayPage({ params, searchParams }: DayProps, view: Da
       const member = await requireFocusMember(actor, workspaceId);
       if (question) {
         return <QuestionFocus key={[workspaceId, member.id, question].join("/")} memberId={member.id}
-          workspaceId={workspaceId} base={base} stepId={question} />;
+          workspaceId={workspaceId} base={base} stepId={question}
+          history={pages.reviews ? pageQuery(pages) : undefined} />;
       }
       if (shipment?.success) {
         const { batchId, flowPage, holdPage } = shipment.data;

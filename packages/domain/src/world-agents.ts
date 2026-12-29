@@ -27,7 +27,7 @@ export type WorldAgent = {
   status: "AVAILABLE" | "PAUSED" | "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "EXTERNAL" | "DISCONNECTED";
   runId: string | null; stepId: string | null; question: string | null; review: string | null;
   askedAt?: string; otherReviews?: AgentReview[]; moreReviews?: boolean; working?: boolean;
-  revisions?: RevisionSummary[];
+  revisions?: RevisionSummary[]; moreRevisions?: boolean;
   canAsk: boolean; canReply: boolean;
 };
 
@@ -138,7 +138,7 @@ async function authoredJobs(workspaceId: string, userId: string) {
   return new Map(jobs.map(job => [job.type.slice("agent.".length), job.status]));
 }
 
-type Selection = { agentId?: string; runIds?: string[]; reviewer?: string; revisions?: true | string };
+type Selection = { agentId?: string; runIds?: string[]; reviewer?: string; revisions?: true | string; revisionPage?: number };
 
 async function project(actor: AppActor, workspaceId: string, visibleCircleIds: string[], select: Selection = {}) {
   const scope = await access(actor, workspaceId);
@@ -169,7 +169,7 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
     prisma.modelUsageBudget.findUnique({ where: { workspaceId }, select: { monthlyCostCapUsd: true } }),
     !select.reviewer && scope.review && actor.kind === "user" && keys.length ? authoredJobs(workspaceId, actor.user.id) : new Map<string, "RUNNING" | "PENDING">(),
     select.revisions && scope.review && scope.actions && actor.kind === "user" && keys.length
-      ? readRevisions(release, keys, actor.user.id, select.revisions === true ? undefined : select.revisions) : undefined,
+      ? readRevisions(release, keys, actor.user.id, select.revisions === true ? undefined : select.revisions, select.revisionPage) : undefined,
   ]);
   const safe = await directoryRows(release, "CircleAgentAssignment", assignments);
   const circles = (await release.captureDirectory("Circle", [...new Set(safe.map(a => a.circleId))].map(id => ({ id })))).records;
@@ -213,9 +213,12 @@ async function project(actor: AppActor, workspaceId: string, visibleCircleIds: s
         ...(status === "ready" && nextStepId && visible.has(nextStepId) && { nextStepId }),
       }));
     }
+    if (!external && revisions?.more.has(agentKey)) agent.moreRevisions = true;
+    const earlier = external ? [] : (revisions?.earlier ?? []).filter(item => item.agentKey === agentKey)
+      .map(({ stepId, title, submittedAt, status }) => ({ stepId, title, submittedAt, status, name }));
     const pinned = history.find(item => item.stepId === select.revisions);
     const detail = pinned && { ...pinned, name };
-    return { identity, agent, detail };
+    return { identity, agent, detail, earlier };
   });
   return release.finish({ rows: projected, canManageAgents: scope.admin }, async tx => {
     const now = await access(actor, workspaceId, tx);
@@ -254,7 +257,7 @@ function questions(agent: WorldAgent) {
 // Omit other authors' private jobs before taking the sample. This is only a
 // candidate filter. World still verifies the agent, run, step and proposal,
 // including runs without a workflow job.
-export async function readAgentQuestions(actor: AppActor, workspaceId: string, memberId: string) {
+export async function readAgentQuestions(actor: AppActor, workspaceId: string, memberId: string, revisionPage = 1) {
   if (!worldEnabledForWorkspace(workspaceId) || actor.kind !== "user" || !memberId) return null;
   const candidates = await prisma.$queryRaw<{ id: string }[]>`
     SELECT r.id FROM "AgentRun" r
@@ -269,13 +272,21 @@ export async function readAgentQuestions(actor: AppActor, workspaceId: string, m
     where: { workspaceId, userId: actor.user.id }, select: { id: true },
   })) return null;
   try {
-    const { rows } = await project(actor, workspaceId, [], { reviewer: memberId, runIds: candidates.map(r => r.id), revisions: true });
+    const { rows } = await project(actor, workspaceId, [], {
+      reviewer: memberId, runIds: candidates.map(r => r.id), revisions: true, revisionPage,
+    });
     const items = rows.flatMap(({ agent }) => questions(agent)).map(({ name, stepId, review, askedAt, canReply }) =>
       ({ name, stepId, title: review.split("\n", 1)[0].slice(0, 110), askedAt, canReply }));
     const revisions = rows.flatMap(({ agent }) => (agent.revisions ?? []).map(item => ({ ...item, name: agent.name })))
       .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
-    if (!items.length && !revisions.length) return null;
-    return { items, revisions, more: rows.some(({ agent }) => agent.moreReviews) };
+    const moreRevisions = rows.some(({ agent }) => agent.moreRevisions);
+    if (!rows.length || (!items.length && !revisions.length && !moreRevisions && revisionPage === 1)) return null;
+    return {
+      items, revisions, more: rows.some(({ agent }) => agent.moreReviews),
+      ...(moreRevisions && { moreRevisions }),
+      ...(revisionPage > 1 && { earlier: rows.flatMap(row => row.earlier)
+        .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)) }),
+    };
   } catch (error) {
     if (error instanceof AppError && [403, 404].includes(error.status)) return null;
     throw error;

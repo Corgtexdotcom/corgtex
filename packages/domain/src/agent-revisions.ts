@@ -52,14 +52,20 @@ type Revision = RevisionSummary & {
   agentKey: string; feedback: string;
   original?: ReviewText; revised?: ReviewText;
 };
+const revisionPageSize = 6;
+
 type Match = {
+  position: number;
   inputId: string; agentKey: string; jobId: string | null; status: WorkflowJobStatus | null;
   attempts: number | null; childId: string | null; childStatus: string | null; childApproval: boolean | null;
 };
 
 // A replay has a new job id but the same immutable input and prior snapshot.
 // Resolve each reply through its own job, never the newest draft by this agent.
-function matches(db: Prisma.TransactionClient, workspaceId: string, userId: string, stepId?: string) {
+function matches(db: Prisma.TransactionClient, workspaceId: string, userId: string, page: number, stepId?: string) {
+  // Always keep the latest feedback paired with open questions. Read just
+  // the requested older window plus one row per agent to detect another page.
+  const end = page * revisionPageSize;
   return db.$queryRaw<Match[]>`
     WITH recent AS (
       SELECT f.id, f."priorRunSnapshotId", r."agentKey",
@@ -75,10 +81,11 @@ function matches(db: Prisma.TransactionClient, workspaceId: string, userId: stri
       FROM recent f LEFT JOIN "WorkflowJob" j ON j."workspaceId" = ${workspaceId}
         AND j.type = 'agent.' || f."agentKey" AND j.payload->>'feedbackInputId' = f.id
         AND j.payload->>'priorRunSnapshotId' = f."priorRunSnapshotId"
-      WHERE f.position <= 6
+      WHERE f.position <= ${revisionPageSize}
+        OR f.position BETWEEN ${end - revisionPageSize + 1} AND ${end + 1}
       ORDER BY f.id, j."createdAt" DESC, j.id DESC
     )
-    SELECT DISTINCT ON (j."agentKey", j.position) j."inputId", j."agentKey", j."jobId", j.status, j.attempts,
+    SELECT DISTINCT ON (j."agentKey", j.position) j.position::int AS position, j."inputId", j."agentKey", j."jobId", j.status, j.attempts,
       c.id AS "childId", c.status AS "childStatus", c."approvalRequired" AS "childApproval"
     FROM jobs j LEFT JOIN "AgentRun" c ON c."workspaceId" = ${workspaceId} AND c."agentKey" = j."agentKey"
       AND c."triggerRef" = j."jobId"
@@ -114,10 +121,11 @@ export async function captureReviewPage(release: DigestReadRelease, rows: (Agent
   });
 }
 
-export async function readRevisions(release: DigestReadRelease, keys: string[], userId: string, stepId?: string) {
+export async function readRevisions(release: DigestReadRelease, keys: string[], userId: string, stepId?: string, page = 1) {
   const { workspaceId } = release;
-  const jobs = await matches(prisma, workspaceId, userId, stepId);
-  const eligible = jobs.filter(job => keys.includes(job.agentKey));
+  invariant(Number.isSafeInteger(page) && page >= 1 && page <= 100_000, 400, "INVALID_INPUT", "Invalid feedback page.");
+  const jobs = await matches(prisma, workspaceId, userId, page, stepId);
+  const eligible = jobs.filter(job => keys.includes(job.agentKey) && job.position <= page * revisionPageSize);
   if (!eligible.length) return;
   const inputs = (await release.captureSourcePage("AgentFeedbackInput", await prisma.agentFeedbackInput.findMany({
     where: { workspaceId, userId, stepId, id: { in: eligible.map(job => job.inputId) } },
@@ -139,6 +147,7 @@ export async function readRevisions(release: DigestReadRelease, keys: string[], 
   }))).records : [];
 
   const items: Revision[] = [];
+  const earlier: Revision[] = [];
   for (const job of eligible) {
     const input = inputs.find(f => f.id === job.inputId);
     const parent = input && reviews.get(input.agentRunId);
@@ -169,12 +178,14 @@ export async function readRevisions(release: DigestReadRelease, keys: string[], 
         item.status = "closed";
       }
     }
-    items.push(item);
+    if (job.position <= revisionPageSize) items.push(item);
+    else earlier.push(item);
   }
   return {
-    items,
+    items, earlier,
+    more: new Set(jobs.filter(job => job.position > page * revisionPageSize).map(job => job.agentKey)),
     async validate(tx: Prisma.TransactionClient) {
-      const latest = await matches(tx, workspaceId, userId, stepId);
+      const latest = await matches(tx, workspaceId, userId, page, stepId);
       invariant(JSON.stringify(latest) === JSON.stringify(jobs), 409, "SOURCE_CHANGED", "Revision changed during review.");
     },
   };

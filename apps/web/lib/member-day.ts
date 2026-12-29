@@ -6,7 +6,7 @@ import {
 import type { AppActor } from "@corgtex/shared";
 
 export type DayView = "today" | "team";
-const personalPages = ["trips", "requests", "stops", "stock", "votes", "consents", "confirmed", "untracked", "followup"] as const;
+const personalPages = ["trips", "requests", "stops", "stock", "votes", "consents", "confirmed", "untracked", "followup", "reviews"] as const;
 type PersonalPages = Partial<Record<typeof personalPages[number], number>>;
 export type DayPages = { page: number; work: number } & PersonalPages;
 export const workPageSize = 12;
@@ -62,7 +62,7 @@ export async function readMemberDay(actor: AppActor, workspaceId: string, view: 
     view === "today" && access.roles && access.roles !== "none" && access.circles && access.circles !== "none"
       ? readRoleWork(actor, workspaceId, membership.id, pages) : null,
     view === "today" && (membership.role === "ADMIN" || membership.role === "FACILITATOR")
-      ? readAgentQuestions(actor, workspaceId, membership.id) : null,
+      ? readAgentQuestions(actor, workspaceId, membership.id, pages.reviews) : null,
   ]);
   if (JSON.stringify(offered) !== JSON.stringify(latest) || brief.memberId !== membership.id || (view === "team" && brief.items.some(row => row.kind === "commitment"))
     || JSON.stringify(brief.shiftStops) !== JSON.stringify(initial.shiftStops)
