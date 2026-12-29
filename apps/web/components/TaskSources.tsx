@@ -2,6 +2,7 @@ import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { ClientReplyNotice } from "./world/ClientReplyNotice";
+import { LotReference } from "./world/LotReference";
 import { holdQuestion } from "./world/hold";
 import styles from "./TaskSources.module.css";
 
@@ -113,6 +114,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         <MapPin size={17} aria-hidden />
         <span><strong dir="auto">{batch.label} · {batch.supplier}</strong>
           {version && <strong>{day("linkedReply", { version })}</strong>}
+          {batch.stock && <LotReference batchId={batch.id} />}
           {batch.inbound && <span className={styles.inbound}>
             {batch.inbound.carrier && <><bdi>{batch.inbound.carrier}</bdi> · </>}
             {batch.inbound.due > 0

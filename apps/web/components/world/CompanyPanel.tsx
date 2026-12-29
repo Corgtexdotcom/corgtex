@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import { lotReference } from "./lot-reference";
 import { loadDetails, outboundSummary, untrackedStatus } from "./company";
 import { type Entry, type PanelProps, type WorldIndex } from "./model";
 import { Line, Rows } from "./View";
@@ -51,7 +52,7 @@ export function CompanyPanel({ focus, index, go, data }: Props) {
   const trips = company.journeys.filter(j => j.from === endpoint || j.to === endpoint);
   const moving = new Set(trips.map(j => j.batch.id));
   const history: Entry[] = endpoint.loads.filter(b => !moving.has(b.id)).map(b => ({
-    kind: "batch", id: b.id, name: b.label, question: !!b.question,
+    kind: "batch", id: b.id, name: b.label, lotRef: lotReference(b.id), question: !!b.question,
     detail: endpoint.kind === "customer" ? "Delivered · " + loadDetails(b, data.flows.find(f => f.id === b.flowId)!.unit)
       : outboundSummary(b) ?? (b.status === "incoming" ? "Inbound" : b.status === "active" ? "In production" :
       b.status === "held" ? "On hold" : b.status === "rejected" ? "Rejected" : untrackedStatus),

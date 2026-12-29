@@ -215,6 +215,8 @@
     "track": "Track delivery",
     "destination": "Destination",
     "customer": "Customer or site",
+    "lotReference": "Lot ref",
+    "packingSlip": "Put this lot reference on the packing slip",
     "noTracking": "Shipping without tracking closes this batch. Turn on tracking now to follow the trip and confirm arrival.",
     "documented": "Delivered · proof recorded by dispatch",
     "receiptPending": "Customer receipt unconfirmed",

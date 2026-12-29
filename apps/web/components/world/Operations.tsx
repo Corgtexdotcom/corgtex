@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
+import { LotReference } from "./LotReference";
+import { lotReference } from "./lot-reference";
 import { holdOptions, holdQuestion } from "./hold";
 import { OwnWork } from "@/components/OwnWork";
 import { ShipmentShortage } from "./ShipmentShortage";
@@ -282,7 +284,7 @@ function Advance({ batch, flow, busy, send }: BatchProps) {
     {pause ? <small className={s.warning}>{t(service ? "pauseRequest" : "pauseLot", { minimum: count(minimum) })}</small>
       : valid && amount < batch.units && <small className={s.warning}>{t("willLose", { amount: count(batch.units - amount), unit: flow.unit })}</small>}
     {minimum > 0 && !pause && <small className={s.muted}>{t("minimum", { minimum: count(minimum) })}</small>}
-    {!next && flow.finish !== "complete" && <TrackingOption paused={pause} />}
+    {!next && flow.finish !== "complete" && <TrackingOption batchId={batch.id} paused={pause} />}
     <button className={s.primary} disabled={busy || !valid || (pause && !!note.trim())}>{pause ? t("report") : move} <ArrowRight size={16} /></button>
     {note.trim() ? <small>{t("clearNote")}</small> :
       <button type="button" className={s.link} onClick={() => setAsking(true)}><CirclePause size={15} /> {t("ask")}</button>}
@@ -320,7 +322,7 @@ function Resolve({ batch, flow, busy, send }: BatchProps) {
         <textarea name="note" rows={2} required maxLength={400} />
         {service && <small>{t("visibility")}</small>}
       </label>
-      {decision === "release" && batch.proposedUnits !== null && !next && flow.finish !== "complete" && <TrackingOption />}
+      {decision === "release" && batch.proposedUnits !== null && !next && flow.finish !== "complete" && <TrackingOption batchId={batch.id} />}
       <button className={s.primary} disabled={busy}>{decision === "reject" ? reject : t("confirm")}</button>
     </>}
   </form>;
@@ -341,6 +343,7 @@ function HoldLinks({ batch, flow, focus, link, busy, turn, holds, single }: Hold
       href={lot.id === batch.id && focus.kind === "batch" ? "#world-hold" : link(lot.id)}>
       <span className={s.grow}>
         {lot.id === batch.id ? t("finalLot") : lot.label}
+        <LotReference batchId={lot.id} />
         <strong>{count(lot.units)} {single ? t("held") : flow.unit} · {flow.stages[lot.stage].name}</strong>
         <small dir="auto">{holdQuestion(locale, { ...lot, unit: flow.unit, minYield: flow.stages[lot.stage].minYield })}</small>
       </span>
@@ -386,6 +389,7 @@ function StockBalance(props: HoldProps) {
       {next && <a href={next.id === batch.id ? "#world-shipment" : link(next.id)}>
         <span className={s.grow}>
           {next.label}
+          <LotReference batchId={next.id} />
           <strong>{count(next.units)} {flow.unit} {t("to")} {next.destination}</strong>
           {next.carrier && <small>{next.carrier}</small>}
           <small>{t("arrive")} · <time dateTime={next.eta}>{when.format(new Date(next.eta))}</time></small>
@@ -452,6 +456,7 @@ function PartialReceipts(props: ReceiptLinksProps) {
       <StockBalance {...props} busy={busy || loading} turn={n => change(page.page, n)} />
       {page.items.map(item => <a key={item.id} href={link(item.id)}>
         <span className={s.grow}>{item.label}
+          <LotReference batchId={item.id} />
           <small><time dateTime={item.at}>{when.format(new Date(item.at))}</time> · {t("received", { count: count(item.received), unit: flow.unit })}</small>
           <strong data-loss={!!item.scrap || undefined}>
             {statusLabel(flow, item, true)}
@@ -512,7 +517,10 @@ function DeliveryProofForm({ batch, flow, busy, send }: BatchProps) {
       <textarea autoFocus required name="note" rows={3} maxLength={400} disabled={busy}
         aria-describedby="proof-scope" placeholder={t("proofExample")} />
     </label>
-    <small id="proof-scope">{t("proofScope", { lot: batch.label })}</small>
+    <div id="proof-scope">
+      <LotReference batchId={batch.id} />
+      <small>{t("proofScope", { lot: batch.label })}</small>
+    </div>
     <div className={s.row}>
       <button type="submit" className={s.primary} disabled={busy}>
         {t("confirmAll", { amount: count(batch.units) + " " + flow.unit })}
@@ -648,6 +656,7 @@ function BatchDetails(props: BatchProps) {
   if (!untracked && props.focus.kind === "delivery" && batch.delivery?.direction === "inbound" && !transit) return <>
     <small className={s.eyebrow}>{t("inbound")} · {t("receivedStatus")}</small>
     <h2 tabIndex={-1}>{batch.label}</h2>
+    <LotReference batchId={batch.id} />
     <p>{t("atStage", { count: count(batch.received), unit: flow.unit, stage: batch.delivery.destination })}</p>
     <Shipment {...props} />
     <ReceiptLinks {...props} />
@@ -656,6 +665,7 @@ function BatchDetails(props: BatchProps) {
     <small className={s.eyebrow}>{closed || transit ? statusLabel(flow, batch)
       : `${stage.name} · ${batch.stage + 1} ${t("of")} ${flow.stages.length}`}</small>
     <h2 tabIndex={-1}>{batch.label}</h2>
+    {!service && <LotReference batchId={batch.id} />}
     {service ? <p>{t("requestedBy")} {batch.supplier}{batch.received > 1 && ` · ${count(batch.units)} ${t("of")} ${count(batch.received)} ${flow.unit}`}</p>
       : batch.status === "incoming" && batch.expectedUnits && batch.expectedUnits > batch.units
       ? <p>{t("arrivedPart", { count: count(batch.expectedUnits - batch.units), expected: count(batch.expectedUnits), unit: flow.unit })} · <strong>{t("duePart", { count: count(batch.units) })}</strong></p>
@@ -746,14 +756,15 @@ function BatchList({ data, flow, go, focus }: RouteProps) {
   function row(b: Batch) {
     const label = b.status === "active" ? flow.stages[b.stage].name : statusLabel(flow, b, true);
     if (service) return { kind: "batch", id: b.id, name: b.label, detail: `${b.supplier} · ${label}`, question: !!b.question };
-    return { kind: "batch", id: b.id, name: b.label, detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
+    return { kind: "batch", id: b.id, name: b.label, lotRef: lotReference(b.id),
+      detail: `${count(b.units)} ${flow.unit} · ${label}`, question: !!b.question };
   }
   return <div className={s.stack}>
     {trips.length > 0 && <>
       <h3>{t("transit")}</h3>
       <Rows entries={trips.map(b => {
         const route = b.status === "incoming" ? `From ${b.supplier}` : `To ${b.delivery.destination}`;
-        return { kind: "delivery", id: b.id, name: b.label,
+        return { kind: "delivery", id: b.id, name: b.label, lotRef: lotReference(b.id),
           detail: `${route}\n${loadDetails(b, flow.unit)}\nETA ${when.format(new Date(b.delivery.eta))}` };
       })} go={go} size={3} />
     </>}

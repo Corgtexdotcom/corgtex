@@ -1,4 +1,5 @@
 import type { Data, Entry, Focus } from "./model";
+import { lotReference } from "./lot-reference";
 import type { Site } from "./campus";
 import type { RoadTrip } from "./company/roads";
 
@@ -90,7 +91,7 @@ export function companyIndex(data: Data, places: Entry[]) {
     const from = outbound ? flow : source;
     const to = outbound ? partner("customer", trip.destination, batch) : flow;
     if (trip.arrivedAt) continue;
-    const entry = { kind: "delivery", id: batch.id, name: batch.label,
+    const entry = { kind: "delivery", id: batch.id, name: batch.label, lotRef: lotReference(batch.id),
       detail: from.name + " → " + to.name + "\n" + loadDetails(batch, units.get(flow.id)!) +
         "\nETA " + eta.format(new Date(trip.eta)) + " UTC" };
     journeys.push({ entry, batch, from, to });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lotReference } from "./lot-reference";
 import { companyView, deliveryProgress, outboundSummary, selectedLoad, truckAt } from "./company";
 import { createCompanyMap } from "./company/map";
 import { createTranslator } from "next-intl";
@@ -255,6 +256,29 @@ function freight() {
 }
 
 describe("company map", () => {
+  it("keeps a packing slip readable from dispatch through receipt, without guessing between names", () => {
+    const { data, outgoing } = freight();
+    const id = "73ea4e2c-738f-42e5-a595-4cc16ceb0dab";
+    const code = "PCDE-0SA1-Y8W2";
+    expect(lotReference(id.toUpperCase())).toBe(code);
+    expect(lotReference("missing")).toBeUndefined();
+    const twin = { ...outgoing, id: id.slice(0, -1) + "c" };
+    data.deliveries = [{ ...outgoing, id }, twin];
+    const active = makeIndex(data);
+    expect(keyboardMatch(active.find("Desks"), "Desks")).toBeUndefined();
+    for (const query of [code, "pcde0sa1y8w2", "PCDE 0SA1 Y8W2"]) {
+      expect(active.find(query)).toMatchObject([{ kind: "delivery", id, lotRef: code }]);
+    }
+    data.deliveries = [twin];
+    data.batches = [{ ...outgoing, id, delivery: { ...outgoing.delivery!, arrivedAt: outgoing.delivery!.eta } }];
+    expect(makeIndex(data).find(code)).toMatchObject([{ kind: "batch", id, lotRef: code }]);
+    data.people[1].name = code;
+    expect(keyboardMatch(makeIndex(data).find(code), code)).toBeUndefined();
+    data.people[1].name = "Inspector";
+    data.flows[0].finish = "complete";
+    expect(makeIndex(data).find(code)).toEqual([]);
+  });
+
   it("confirms a lost reply only for the matching movement and distinguishes a later change", () => {
     const { outgoing } = freight();
     const check = { id: outgoing.id, version: 3, requestId: "move", success: "Batch shipped" };

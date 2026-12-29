@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Bot, Box, Building2, CheckSquare, ChevronRight,
   Factory, Focus as Reset, List, Minus, Package, Plus, RotateCcw, RotateCw, Truck, Warehouse, MapPin, UserRound, Users } from "lucide-react";
 import type { Viewport } from "./scene";
+import { LotReference } from "./LotReference";
 import { entryKey, matches, taskDate, type Entry, type Focus, type PanelProps, type Scene } from "./model";
 import type { FactoryLot } from "./factory";
 import s from "./world.module.css";
@@ -28,6 +29,7 @@ export function Line({ entry, go, active }: { entry: Entry; go: PanelProps["go"]
     aria-pressed={active} onClick={() => go(entry.kind, entry.id, entry.stage)}>
     <span className={s.symbol}><Glyph kind={entry.kind} /></span>
     <span className={s.grow}>{entry.name}{entry.detail && <small>{entry.detail}</small>}
+      {entry.lotRef && <LotReference code={entry.lotRef} />}
       {due && <small className={overdue ? s.overdue : undefined}>
         {t(overdue ? "late" : "taskDue")} · <time dateTime={due}>{taskDate(due, locale)}</time>
       </small>}
