@@ -115,6 +115,7 @@ export type WorldBatch = WorldBatchState & {
     completedAt: string;
     clientReply?: {
       decision: ClientReplyKind; note: string; recordedAt: string; version: number; earlier: number;
+      followUps?: WorldBatch["followUps"];
       // Questions and logistical updates leave the last explicit decision in effect.
       priorDecision?: { decision: ClientDecision; version: number };
     };

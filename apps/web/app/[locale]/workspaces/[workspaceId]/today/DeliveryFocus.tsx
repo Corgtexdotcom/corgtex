@@ -190,7 +190,7 @@ export function DeliveryFocus({ base, workspaceId, memberId, batchId, flowPage: 
             <dd><a href={base + "/roles/" + encodeURIComponent(delivery.roleId)}>{delivery.roleName || t.viewRole}</a></dd></div>}
         </dl>
         {completed && <div className={styles.decision} data-service-result>
-          <ServiceResultNotes result={completed.result} stage={completed.stage} base={base} followUps={completed.followUps}
+          <ServiceResultNotes result={completed.result} stage={completed.stage} base={base}
             workspaceId={workspaceId} memberId={memberId} batchId={batchId} />
           <a href={worldLink(batchId)}>{day(completed.result.clientReply ? "clientView" : "clientRecord")}
             <ChevronRight size={16} aria-hidden /></a>

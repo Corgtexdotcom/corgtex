@@ -72,25 +72,43 @@ export async function openShortages(tx: Tx, actor: AppActor, workspaceId: string
   return links;
 }
 
-export async function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, groupId: string) {
-  const batchId = groupId.startsWith(batchPrefix) ? groupId.slice(batchPrefix.length) : undefined;
-  const replies = batchId ? { startsWith: replyPrefix + batchId + ":" } : undefined;
-  const origin = (sourceGroupId: string | { startsWith: string }) => ({
+export function recentFollowUps(tx: Tx, actor: AppActor, workspaceId: string, groupId: string) {
+  return visibleFollowUps(tx, actor, workspaceId, { groupId });
+}
+
+// An older reply can still have open work. Read only the exact versions on
+// this desk page, independently of the six most recent tasks for the request.
+export function replyFollowUps(tx: Tx, actor: AppActor, workspaceId: string, batchId: string, versions: number[]) {
+  return visibleFollowUps(tx, actor, workspaceId, { batchId, versions });
+}
+
+async function visibleFollowUps(
+  tx: Tx, actor: AppActor, workspaceId: string, scope: { groupId: string } | { batchId: string; versions: number[] },
+) {
+  const batchId = "batchId" in scope ? scope.batchId :
+    scope.groupId.startsWith(batchPrefix) ? scope.groupId.slice(batchPrefix.length) : undefined;
+  const replies = "versions" in scope ? { in: scope.versions.map(version => replyPrefix + scope.batchId + ":" + version) }
+    : batchId ? { startsWith: replyPrefix + batchId + ":" } : undefined;
+  const origin = (sourceGroupId: string | { startsWith: string } | { in: string[] }) => ({
     creationSources: { some: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId } },
   });
+  const criteria: Prisma.ActionWhereInput[] = [];
+  if ("groupId" in scope) {
+    criteria.push(origin(scope.groupId));
+    if (batchId) criteria.push({ ...origin(shortagePrefix + batchId), status: "COMPLETED" });
+  }
+  if (replies) criteria.push(origin(replies));
   const actions = await tx.action.findMany({
     where: {
       workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null, status: { not: "DRAFT" },
-      OR: replies ? [origin(groupId), origin(replies),
-        { ...origin(shortagePrefix + batchId), status: "COMPLETED" },
-      ] : [origin(groupId)],
+      OR: criteria,
     },
     // A merged task can also belong to other requests. Only read references for this one.
     include: { creationSources: replies ? {
       where: { workspaceId, sourceType: "WEB_REQUEST", sourceGroupId: replies },
       select: { sourceGroupId: true },
     } : false },
-    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 6,
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: "groupId" in scope ? 6 : undefined,
   });
   if (!actions.length) return [];
   const visible = await readableArtifactIds(actor, workspaceId, "Action", actions, tx);

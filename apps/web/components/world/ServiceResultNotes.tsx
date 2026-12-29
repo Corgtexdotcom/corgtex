@@ -10,9 +10,9 @@ import styles from "./service-result.module.css";
 
 type Batch = WorldSnapshot["batches"][number];
 type Result = NonNullable<Batch["serviceResult"]>;
-type Work = { base?: string; followUps: Batch["followUps"] };
+type Work = { base?: string; followUps?: Batch["followUps"] };
 type History = Awaited<ReturnType<typeof readClientReplyHistory>>;
-type Selection = Pick<History, "workspaceId" | "memberId" | "batchId">;
+type Selection = Pick<History, "workspaceId" | "memberId" | "batchId"> & { base?: string };
 
 const replyLabel = { accepted: "clientAccepted", changes: "clientChanges", update: "clientUpdate" } as const;
 
@@ -38,7 +38,7 @@ function Reply({ item, linked, base, followUps }: Work & { item: History["items"
   </>;
 }
 
-function EarlierReplies({ workspaceId, memberId, batchId, latest, linked, ...work }: Selection & Work & {
+function EarlierReplies({ workspaceId, memberId, batchId, latest, linked, base }: Selection & {
   latest: NonNullable<Result["clientReply"]>; linked?: number;
 }) {
   const t = useTranslations("memberDay");
@@ -104,7 +104,7 @@ function EarlierReplies({ workspaceId, memberId, batchId, latest, linked, ...wor
       </> : !history ? <small>{t("loadingReplies")}</small> : <>
         <ol>
           {history.items.map(item => <li key={item.version} data-reply-version={item.version}>
-            <Reply {...work} item={item} linked={item.version === linked} />
+            <Reply base={base} followUps={history.followUps} item={item} linked={item.version === linked} />
           </li>)}
         </ol>
         {latest.earlier > history.size && <div className={styles.pages}>
@@ -117,7 +117,7 @@ function EarlierReplies({ workspaceId, memberId, batchId, latest, linked, ...wor
   </div>;
 }
 
-export function ServiceResultNotes({ result, stage, ...selection }: Selection & Work & { result: Result; stage: string }) {
+export function ServiceResultNotes({ result, stage, ...selection }: Selection & { result: Result; stage: string }) {
   const t = useTranslations("memberDay");
   const { correction, finalHandoff, clientReply } = result;
   const [linked, setLinked] = useState<number>();
@@ -141,7 +141,7 @@ export function ServiceResultNotes({ result, stage, ...selection }: Selection & 
     {clientReply ? <>
       <div className={styles.current} data-client-reply={clientReply.decision}>
         <small>{t("latestReply")}</small>
-        <Reply base={selection.base} followUps={selection.followUps} item={clientReply} linked={clientReply.version === linked} />
+        <Reply base={selection.base} followUps={clientReply.followUps} item={clientReply} linked={clientReply.version === linked} />
         {clientReply.decision === "update" && (clientReply.priorDecision ? <div className={styles.prior}>
           <small>{t("lastClientDecision")} · {t("requestVersion", { version: clientReply.priorDecision.version })}</small>
           <strong>{t(replyLabel[clientReply.priorDecision.decision])}</strong>

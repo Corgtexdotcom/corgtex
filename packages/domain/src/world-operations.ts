@@ -6,7 +6,7 @@ import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
-import { batchPrefix, openShortages, recentFollowUps, replyPrefix, shortagePrefix, taskOrigins } from "./task-origins";
+import { batchPrefix, openShortages, recentFollowUps, replyFollowUps, replyPrefix, shortagePrefix, taskOrigins } from "./task-origins";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
 import {
   batchState, flowDefinition, isWorldBatchClosed, nextWorldBatch, serviceUpdate, worldBatchId, worldOperationCommand,
@@ -636,7 +636,8 @@ export async function readClientReplyHistory(actor: AppActor, workspaceId: strin
     }));
     invariant(items.length && items.every((item, i) => item.version === before - 1 - i),
       409, "SOURCE_CHANGED", "Review the latest reply.");
-    return { workspaceId, memberId: viewer.memberId, batchId, version, page, size, items,
+    const followUps = await replyFollowUps(tx, actor, workspaceId, batchId, items.map(item => item.version));
+    return { workspaceId, memberId: viewer.memberId, batchId, version, page, size, items, followUps,
       expiresAt: seat.expiresAt?.toISOString() ?? null };
   }, { isolationLevel: "RepeatableRead" });
 }
@@ -862,6 +863,12 @@ export async function readWorldOperations(
     if (selectedBatch && viewer.access.actions !== "none") {
       const followUps = await recentFollowUps(tx, actor, workspaceId, batchPrefix + selectedBatch.id);
       if (followUps.length) selectedBatch.followUps = followUps;
+      const result = selectedBatch.serviceResult;
+      if (result?.clientReply) {
+        const reply = result.clientReply;
+        const work = await replyFollowUps(tx, actor, workspaceId, selectedBatch.id, [reply.version]);
+        if (work.length) selectedBatch.serviceResult = { ...result, clientReply: { ...reply, followUps: work } };
+      }
       if (selectedBatch.proofRecordedAt || selectedBatch.delivery?.direction === "outbound" && selectedBatch.delivery.arrivedAt) {
         const open = await openShortages(tx, actor, workspaceId, [selectedBatch.id]);
         selectedBatch.shortages = open.get(selectedBatch.id);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { commandWorld, getAction, listPractices, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, resolveActionDuplicate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
+import { commandWorld, getAction, listPractices, readClientReplyHistory, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, resolveActionDuplicate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 import { shortageTitle } from "@/lib/shortage-title";
@@ -220,6 +220,17 @@ it("keeps the exact reply that prompted shared work as the client conversation m
     completedVia: "Room confirmed.",
   } });
   expect(await work()).toEqual([{ ...first, completed: true, replyVersions: [4, 3] }]);
+  // The recent list can roll over without removing either contextual link.
+  for (let i = 0; i < 7; i++) {
+    expect((await publishOwnWork({ ...request, requestId: randomUUID(), replyVersion: undefined,
+      title: "Other work " + i })).status).toBe("saved");
+  }
+  const selected = (await readWorldMap(owner.actor, workspaceId, { batchId, flowPage: 1 })).selectedBatch;
+  expect(selected?.followUps).toHaveLength(6);
+  expect(selected?.followUps?.some(item => item.id === first.id)).toBe(false);
+  expect(selected?.serviceResult?.clientReply?.followUps).toEqual([{ ...first, completed: true, replyVersions: [4] }]);
+  const history = await readClientReplyHistory(owner.actor, workspaceId, { clientReplies: batchId, version: 4, page: 1 });
+  expect(history.followUps).toEqual([{ ...first, completed: true }]);
   await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
   expect(await publishOwnWork(request)).toEqual({ status: "unavailable" });
 });
