@@ -588,15 +588,27 @@ async function clientDesk(tx: Tx, actor: AppActor, workspaceId: string, batchId:
 // Check the exact original receipt on retries even if another reply arrived.
 export async function requireReplySource(
   tx: Tx, actor: AppActor, workspaceId: string, batchId: string, version: number, sourceId: string,
+  reviewedVersion?: number,
 ) {
   const { row } = await clientDesk(tx, actor, workspaceId, batchId);
   const groupId = replyPrefix + batchId + ":" + version;
-  if (row.version !== version) {
+  if (row.version !== (reviewedVersion ?? version)) {
     const receipt = await tx.actionCreationSource.findUnique({
       where: { workspaceId_sourceType_sourceId: { workspaceId, sourceType: "WEB_REQUEST", sourceId } },
       select: { sourceGroupId: true },
     });
     invariant(receipt?.sourceGroupId === groupId, 409, "SOURCE_CHANGED", "Review the latest reply.");
+  } else if (reviewedVersion !== undefined) {
+    // Use the same effective decision as the desk. A later approval or
+    // replacement request invalidates this source, even at a fresh revision.
+    const [current] = await tx.$queryRaw<{ version: number }[]>`
+      SELECT last_decision.version FROM "WorldFlowEvent" e
+      ${serviceCompletion}
+      WHERE e."workspaceId" = ${workspaceId} AND e."flowId" = ${row.flowId}
+        AND e."batchId" = ${batchId} AND e.version = ${reviewedVersion}
+        AND last_decision.decision = 'changes'`;
+    invariant(current?.version === version, 409, "SOURCE_CHANGED", "Review the current change request.");
+    return groupId;
   }
   const reply = await tx.worldFlowEvent.findFirst({
     where: { workspaceId, batchId, flowId: row.flowId, version, command: { path: ["kind"], equals: "recordClientReply" } },

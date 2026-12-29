@@ -231,8 +231,37 @@ it("keeps the exact reply that prompted shared work as the client conversation m
   expect(selected?.serviceResult?.clientReply?.followUps).toEqual([{ ...first, completed: true, replyVersions: [4] }]);
   const history = await readClientReplyHistory(owner.actor, workspaceId, { clientReplies: batchId, version: 4, page: 1 });
   expect(history.followUps).toEqual([{ ...first, completed: true }]);
+
+  // A question can bury the decision. Only the effective request for changes
+  // may be used as a new historical source, at the exact revision reviewed.
+  const decision = { ...request, requestId: randomUUID(), replyVersion: 5, reviewedVersion: 7,
+    title: "Prepare another proof" };
+  const update = (version: number, decision: "changes" | "accepted" | "update") =>
+    submit({ kind: "recordClientReply", batchId, version, decision, note: "Client call " + version });
+  await update(4, "changes");
+  await update(5, "update");
+  await update(6, "update");
+  expect(await publishOwnWork({ ...decision, replyVersion: undefined })).toEqual({ status: "invalid" });
+  expect(await publishOwnWork({ ...decision, replyVersion: 7 })).toEqual({ status: "invalid" });
+  expect(await publishOwnWork({ ...decision, replyVersion: 6 })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...decision, reviewedVersion: 6 })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...decision, reviewedVersion: undefined })).toEqual({ status: "conflict" });
+  const published = await publishOwnWork(decision);
+  if (published.status !== "saved") throw new Error("Missing change task");
+  const source = await readWorldTask(owner.actor, workspaceId, published.actionId);
+  expect(source.batches).toMatchObject([{ id: batchId, service: { version: 7, replyVersions: [5] } }]);
+  await update(7, "update");
+  expect(await publishOwnWork(decision)).toEqual(published);
+  expect(await publishOwnWork({ ...decision, reviewedVersion: 8 })).toEqual({ status: "conflict" });
+  await update(8, "accepted");
+  await update(9, "update");
+  const fresh = { ...decision, requestId: randomUUID(), reviewedVersion: 10 };
+  expect(await publishOwnWork(fresh)).toEqual({ status: "conflict" });
+  expect(await publishOwnWork({ ...fresh, replyVersion: 9 })).toEqual({ status: "conflict" });
+  expect(await publishOwnWork(decision)).toEqual(published);
   await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
   expect(await publishOwnWork(request)).toEqual({ status: "unavailable" });
+  expect(await publishOwnWork(decision)).toEqual({ status: "unavailable" });
 });
 
 it("opens one shared shortage investigation against the shipped count and preserves dispatch proof", async () => {

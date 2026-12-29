@@ -583,7 +583,7 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
 
   const reply = batch.serviceResult?.clientReply;
   if (version === undefined) return <>
-    {(reply?.priorDecision?.decision ?? reply?.decision) === "changes" && focusEnabled && base &&
+    {reply?.decision === "changes" && focusEnabled && base &&
       <small>{day("clientNext", { action: day("followReply", { version: batch.version }) })}</small>}
     <button ref={trigger} disabled={busy} className={batch.serviceResult?.clientReply ? undefined : s.primary}
       onClick={() => { setVersion(batch.version); requestAnimationFrame(() => field.current?.focus()); }}>
@@ -687,7 +687,7 @@ function BatchDetails(props: BatchProps) {
       <time dateTime={batch.serviceResult.completedAt}>
         {new Intl.DateTimeFormat(locale, dateOptions).format(new Date(batch.serviceResult.completedAt))}
       </time>
-      <ServiceResultNotes result={batch.serviceResult} stage={stage.name} base={props.base}
+      <ServiceResultNotes key={batch.id} result={batch.serviceResult} stage={stage.name} base={props.base} canFollowUp={props.focusEnabled}
         workspaceId={props.data.workspace.id} memberId={props.data.viewer.id} batchId={batch.id} />
       <BatchFocusLink {...props} />
     </div>}
