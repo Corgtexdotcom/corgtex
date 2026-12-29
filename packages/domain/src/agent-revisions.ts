@@ -47,7 +47,11 @@ export type RevisionSummary = {
   stepId: string; title: string; submittedAt: string; nextStepId?: string;
   status: "queued" | "working" | "retrying" | "failed" | "cancelled" | "ready" | "closed" | "unavailable";
 };
-type Revision = RevisionSummary & { agentKey: string; feedback: string };
+type ReviewText = { question: string; review: string };
+type Revision = RevisionSummary & {
+  agentKey: string; feedback: string;
+  original?: ReviewText; revised?: ReviewText;
+};
 type Match = {
   inputId: string; agentKey: string; jobId: string | null; status: WorkflowJobStatus | null;
   attempts: number | null; childId: string | null; childStatus: string | null; childApproval: boolean | null;
@@ -147,10 +151,17 @@ export async function readRevisions(release: DigestReadRelease, keys: string[], 
       agentKey: job.agentKey, stepId: input.stepId, feedback: input.content, submittedAt: input.createdAt.toISOString(),
       title: (proposal?.title ?? parent.review.review).split("\n", 1)[0].slice(0, 110), status: progress(job),
     };
+    // Only the author's pinned receipt needs full text. Keep the model inputs
+    // and all other result fields out of the response.
+    if (stepId === input.stepId) {
+      item.original = { question: parent.review.question, review: parent.review.review };
+    }
     const child = job.childId && reviews.get(job.childId);
     if (job.status === "COMPLETED" && child && child.run.triggerRef === job.jobId && child.run.agentKey === job.agentKey &&
         child.review?.proposalId === parent.review.proposalId) {
-      if (worldAgentReview(child.run, child.step)) {
+      const pending = worldAgentReview(child.run, child.step);
+      if (pending) {
+        if (item.original) item.revised = { question: pending.question, review: pending.review };
         item.status = "ready";
         item.nextStepId = child.step.id;
       } else if (child.run.status === "COMPLETED" && !child.run.approvalRequired &&

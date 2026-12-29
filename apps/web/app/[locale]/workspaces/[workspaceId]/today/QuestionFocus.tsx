@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpRight, ListPlus, Send } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown, ListPlus, Send } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import type { readWorldQuestion } from "@corgtex/domain";
 import { OwnWork } from "@/components/OwnWork";
@@ -30,6 +30,14 @@ async function read(api: string, { memberId, workspaceId, stepId }: Props, signa
   } catch {
     return "unavailable";
   }
+}
+
+function Draft({ label, content }: { label: string; content: NonNullable<Revision["original"]> }) {
+  return <section>
+    <h2>{label}</h2>
+    <p className={styles.note} dir="auto">{content.question}</p>
+    <p className={styles.note} dir="auto">{content.review}</p>
+  </section>;
 }
 
 export function QuestionFocus(props: Props) {
@@ -108,6 +116,16 @@ export function QuestionFocus(props: Props) {
           </a>}
         <h2>{t("recorded")}</h2>
         <p className={styles.note} dir="auto">{view.revision.feedback}</p>
+        {view.revision.original && <details className={styles.thread} data-review-drafts>
+          <summary>
+            {t(view.revision.revised ? "compareDrafts" : "readOriginal")}
+            <ChevronDown size={18} aria-hidden />
+          </summary>
+          <div className={styles.drafts}>
+            <Draft label={t("originalDraft")} content={view.revision.original} />
+            {view.revision.revised && <Draft label={t("revisedDraft")} content={view.revision.revised} />}
+          </div>
+        </details>}
       </div> : <>
         <p className={styles.info}>{view.name} · <time dateTime={view.askedAt}>
           {new Date(view.askedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" })} UTC
