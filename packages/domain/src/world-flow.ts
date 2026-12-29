@@ -37,7 +37,7 @@ export const worldOperationCommand = z.discriminatedUnion("kind", [
   z.strictObject({ ...change, kind: z.literal("advance"), units: quantity, delivery: shipment.optional(), note: text(400).optional() }),
   z.strictObject({ ...change, kind: z.literal("hold"), question: text(400) }),
   z.strictObject({ ...change, kind: z.literal("recordDeliveryProof"), note: text(400) }),
-  z.strictObject({ ...change, kind: z.literal("recordClientReply"), decision: z.enum(["accepted", "changes"]), note: text(400) }),
+  z.strictObject({ ...change, kind: z.literal("recordClientReply"), decision: z.enum(["accepted", "changes", "update"]), note: text(400) }),
   z.strictObject({ ...change, kind: z.literal("resolve"), decision: z.enum(["release", "rework", "reject"]),
     note: text(400), delivery: shipment.optional() }),
 ]);
@@ -64,6 +64,8 @@ export const batchState = z.strictObject({
 });
 
 export type WorldOperationCommand = z.infer<typeof worldOperationCommand>;
+export type ClientReplyKind = Extract<WorldOperationCommand, { kind: "recordClientReply" }>["decision"];
+export type ClientDecision = Exclude<ClientReplyKind, "update">;
 export type WorldStage = z.infer<typeof stageSchema>;
 type Definition = z.infer<typeof flowDefinition>;
 export type WorldFlow = Definition & {
@@ -110,7 +112,11 @@ export type WorldBatch = WorldBatchState & {
   // The last desk may separately record what the client said after completion.
   serviceResult?: {
     completedAt: string;
-    clientReply?: { decision: "accepted" | "changes"; note: string; recordedAt: string; version: number; earlier: number };
+    clientReply?: {
+      decision: ClientReplyKind; note: string; recordedAt: string; version: number; earlier: number;
+      // Questions and logistical updates leave the last explicit decision in effect.
+      priorDecision?: { decision: ClientDecision; version: number };
+    };
     correction?: { requested: string; handoff?: string };
     // Omitted when there was no separate final handoff. Null means that move had no note.
     finalHandoff?: string | null;

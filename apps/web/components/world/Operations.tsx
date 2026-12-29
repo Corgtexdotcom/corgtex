@@ -571,8 +571,9 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
     if (version !== undefined && batch.confirmedVersion === version + 1) close();
   }, [version, batch.confirmedVersion]);
 
+  const reply = batch.serviceResult?.clientReply;
   if (version === undefined) return <>
-    {batch.serviceResult?.clientReply?.decision === "changes" && focusEnabled && base &&
+    {(reply?.priorDecision?.decision ?? reply?.decision) === "changes" && focusEnabled && base &&
       <small>{day("clientNext")}</small>}
     <button ref={trigger} disabled={busy} className={batch.serviceResult?.clientReply ? undefined : s.primary}
       onClick={() => { setVersion(batch.version); requestAnimationFrame(() => field.current?.focus()); }}>
@@ -595,6 +596,7 @@ function ClientReply({ batch, flow, send, busy, focusEnabled, base }: BatchProps
         <option value="">{day("clientChoose")}</option>
         <option value="accepted">{day("clientAccepted")}</option>
         <option value="changes">{day("clientChanges")}</option>
+        <option value="update">{day("clientUpdate")}</option>
       </select>
     </label>
     <label>{day("clientNote")}

@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
-import { batchState, serviceUpdate } from "./world-flow";
+import { batchState, serviceUpdate, type ClientDecision, type ClientReplyKind } from "./world-flow";
 import {
   arrivalOrder, deliveryProofJoin, inTransit, readableFlows, serviceCompletion, serviceContext, serviceOpening, serviceReview, type ServiceHistory,
 } from "./world-operations";
@@ -183,7 +183,7 @@ async function clientFollowup(tx: Tx, workspaceId: string, { clientDesks, servic
   if (!clientDesks.size) return null;
   const rows = await tx.$queryRaw<(Load & {
     completedAt: Date | null; command: Prisma.JsonValue; version: number | null;
-    clientDecision: "accepted" | "changes" | null;
+    reply: ClientReplyKind | null; previous: ClientDecision | null;
   })[]>`
     WITH eligible AS (
       SELECT b.id, b."flowId", b.label, b.state, b.closed, b."updatedAt", b.version AS current_version,
@@ -202,13 +202,15 @@ async function clientFollowup(tx: Tx, workspaceId: string, { clientDesks, servic
     )
     SELECT b.id, b."flowId", b.label, b.state, b.command, b.version,
       COALESCE(completion."createdAt", e."createdAt") AS "completedAt",
-      CASE WHEN e.command->>'kind' = 'recordClientReply' THEN e.command->>'decision' END AS "clientDecision"
+      CASE WHEN e.command->>'kind' = 'recordClientReply' THEN e.command->>'decision' END AS reply,
+      last_decision.decision AS previous
     FROM eligible b LEFT JOIN "WorldFlowEvent" e ON b.closed AND e."workspaceId" = ${workspaceId}
       AND e."flowId" = b."flowId" AND e."batchId" = b.id AND e.version = b.current_version
     ${serviceCompletion}
     ORDER BY b.closed, b."updatedAt" DESC, b.id`;
   if (!rows.length && page === 1) return null;
-  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, completedAt, command, version, clientDecision }) => {
+  const items = rows.slice(0, pageSize).map(({ id, flowId, label, state, completedAt, command, version, reply, previous }) => {
+    const clientDecision = reply === "update" ? previous : reply;
     const { stage, supplier, units, received, delivery } = readState(state);
     const route = clientDesks.get(flowId);
     const update = version === null ? undefined : serviceUpdate(command, id, version);
@@ -217,6 +219,7 @@ async function clientFollowup(tx: Tx, workspaceId: string, { clientDesks, servic
     return { id, label, requester: supplier, units, received, unit: route.unit, stage: route.stages[stage],
       completedAt: completedAt?.toISOString() ?? null, change: update?.note,
       ...(clientDecision && { clientDecision }),
+      ...(reply === "update" && { clientUpdate: true }),
       flow: route.flow, flowPage: route.flowPage, expiresAt: route.expiresAt };
   });
   return { items, more: rows.length > pageSize };
