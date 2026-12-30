@@ -10,7 +10,7 @@ import { parseLotReference } from "./lot-reference";
 import { Inspector } from "./Inspector";
 import { watchVisiblePage } from "./revalidate";
 import {
-  acceptedTask, batchOutcome, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, matches, ownersChanged, personId, retireBatch, retireOffer, roomSize, sceneAt, watchAgents,
+  acceptedTask, batchOutcome, changedHandoffs, entryKey, forgetConversation, home, keyboardMatch, locate, lotsAt, makeIndex, navigationPath, ownersChanged, personId, retireBatch, retireOffer, roomSize, sceneAt, watchAgents,
   type Acceptance, type BatchCheck, type Data, type Focus, type HandoffScope, type PanelProps, type WorldUpdate,
 } from "./model";
 import { Pager, Rows, Switch, View } from "./View";
@@ -417,7 +417,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       ? next.id : undefined;
     if (pages.before || pages.peerId !== peerId) openInboxPage({ ...pages, before: undefined, peerId });
   }
-  function go(kind: string, id = "", stage?: number) {
+  function go(kind: string, id = "", stage?: number, clientRequest?: Focus["clientRequest"]) {
     if (kind === "handoff") {
       const item = data.inbox.items.find(m => m.id === id && m.recipientId === me && m.status === "pending");
       if (!item || sending.current) return;
@@ -429,16 +429,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       return;
     }
-    const next = { kind, id, stage };
-    if (kind === "home") return navigate([home]);
-    // Opening a person from search or history is independent of a role selection.
-    const prior = path.findIndex(f => !f.viaRole && matches(f, next));
-    const trail = ["receive", "create"].includes(focus.kind) ? path.slice(0, -1) : path;
-    navigate(prior === -1 ? [...trail, next] : path.slice(0, prior + 1));
+    navigate(navigationPath(path, { kind, id, stage, clientRequest }));
   }
-  function contactHolder(role: Data["roles"][number], id: string) {
+  function contactHolder(role: Data["roles"][number], id: string, clientRequest = focus.clientRequest) {
     const trail = focus.viaRole ? path.slice(0, -1) : path;
-    navigate([...trail, { kind: "person", id, viaRole: { roleId: role.id, circleId: role.circleId } }]);
+    navigate([...trail, { kind: "person", id, clientRequest, viaRole: { roleId: role.id, circleId: role.circleId } }]);
     requestAnimationFrame(() => focusRecovery(panel.current?.querySelector("h2") ?? panel.current));
   }
   async function pageWork(next: Pages) {

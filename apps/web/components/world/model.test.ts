@@ -5,10 +5,20 @@ import { createCompanyMap } from "./company/map";
 import { createTranslator } from "next-intl";
 import en from "../../messages/en.json";
 import es from "../../messages/es.json";
-import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffChoices, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffChoices, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, navigationPath, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
 
 const work = createTranslator({ locale: "en", messages: en.worldWork });
 const trabajo = createTranslator({ locale: "es", messages: es.worldWork });
+
+it("keeps the desk visit bound to the selected brief and out of directory lookups", () => {
+  const role = { kind: "role", id: "desk" };
+  const first = { ...role, clientRequest: { id: "first", version: 11 } };
+  const second = { ...role, clientRequest: { id: "second", version: 9 } };
+  const path = [home, first, { kind: "batch", id: "second" }];
+  expect(navigationPath(path, second).at(-1)).toEqual(second);
+  expect(navigationPath(path, role).at(-1)).toEqual(role);
+  expect(navigationPath([home, role], second).at(-1)).toEqual(second);
+});
 
 function organization(): Data {
   const people = Array.from({ length: 500 }, (_, i) => ({ id: String(i), name: "Member " + i }));

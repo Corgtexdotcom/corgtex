@@ -145,6 +145,7 @@ export function forgetConversation(data: Data, peer: string): Data {
 export type Focus = {
   kind: string; id: string; stage?: number; handoffId?: string;
   viaRole?: { roleId: string; circleId: string };
+  clientRequest?: { id: string; version: number };
 };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {
@@ -155,8 +156,8 @@ export type PanelProps = {
   changeReceipts?: (page?: number, holdPage?: number) => Promise<boolean>;
   data: Data;
   focus: Focus;
-  go: (kind: string, id?: string, stage?: number) => void;
-  contactHolder: (role: Data["roles"][number], memberId: string) => void;
+  go: (kind: string, id?: string, stage?: number, clientRequest?: Focus["clientRequest"]) => void;
+  contactHolder: (role: Data["roles"][number], memberId: string, clientRequest?: Focus["clientRequest"]) => void;
   busy: boolean;
   send: (command: Record<string, unknown>, success: string) => Promise<{flowId?: string; batchId?: string | null} | null>;
 };
@@ -201,6 +202,17 @@ export function agentPanel(agent: Data["agents"][number], selection: string | nu
 
 export function matches(entry: Focus, target: Focus) {
   return entry.kind === target.kind && entry.id === target.id && entry.stage === target.stage;
+}
+
+// Many requests share one desk. A fresh visit must use the selected
+// request, and an independent directory lookup must carry no request.
+export function navigationPath(path: Focus[], next: Focus) {
+  if (next.kind === "home") return [home];
+  const prior = next.clientRequest ? -1 : path.findIndex(f => !f.viaRole && !f.clientRequest && matches(f, next));
+  if (prior !== -1) return path.slice(0, prior + 1);
+  const focus = path.at(-1);
+  const trail = focus?.kind === "receive" || focus?.kind === "create" ? path.slice(0, -1) : path;
+  return [...trail, next];
 }
 
 export function personId(item: Data["inbox"]["items"][number], data: Data) {

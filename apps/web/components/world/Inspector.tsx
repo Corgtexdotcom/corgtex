@@ -9,6 +9,7 @@ import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
 import { agentPanel, agentStatus, conversationItems, dueFirst, entryKey, handoffDirectory, handoffChoices, incomingHandoffs, messageTime, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { chatContent, requestPath } from "./client-reply";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
 import { TaskPreview, useTaskDetail } from "./TaskPreview";
@@ -98,7 +99,7 @@ function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
       <button className={s.item} onClick={() => go("person", personId(recent, data))}>
         <MessageCircle size={18} />
         <span className={s.grow}>{index.people.get(personId(recent, data))}
-          <small className={s.truncate} style={{ display: "block" }}>{recent.body || recent.actionTitle || t("conversation")}</small>
+          <small className={s.truncate} style={{ display: "block" }}>{chatContent(recent).text || recent.actionTitle || t("conversation")}</small>
         </span>
         <ChevronRight size={15} />
       </button>
@@ -130,6 +131,7 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
       card.current?.scrollIntoView({ block: "center" });
     }
   }, [selected]);
+  const content = chatContent(item);
   const sent = item.senderId === data.viewer.id;
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
   const task = index.handoffTask(item);
@@ -168,7 +170,10 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
         onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
     {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
     {item.body && item.taskEdited && <strong>{t("editedAfterHandoff")}</strong>}
-    {item.body && <span className={s.copy}>{item.body}</span>}
+    {content.text && <span className={s.copy} dir="auto">{content.text}</span>}
+    {base && content.path && <a className={s.requestLink} href={base + content.path} target="_blank" rel="noopener noreferrer">
+      {t("openRequest", { version: content.version })} <ArrowUpRight size={15} aria-hidden />
+    </a>}
     {item.acceptedNote && <div className={s.preview}>
       <small>{t("privateNote")} · {sent ? index.people.get(item.recipientId) : t("you")} ·{" "}
         <time dateTime={item.acceptedNote.createdAt}>{messageTime(item.acceptedNote.createdAt, locale)}</time>
@@ -215,6 +220,11 @@ function Conversation(props: Props) {
   }
   const [selection, setSelection] = useState(() => offer ? selectTask(offer) : null);
   const [draft, setDraft] = useState("");
+  const [include, setInclude] = useState(true);
+  const source = !selection && props.base && via ? focus.clientRequest : undefined;
+  const request = source && index.company.records.get(source.id);
+  const body = draft.trim() + (include && request && source ? "\n" + requestPath(source.id, source.version) : "");
+  const overLimit = body.length > 2000;
   const [more, setMore] = useState(false);
   const action = selection && data.actions.find(a => a.id === selection.id && a.canComplete
     && a.version === selection.version && a.updatedAt === selection.updatedAt);
@@ -224,11 +234,11 @@ function Conversation(props: Props) {
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (changed || props.loadingInbox || (selection && !action)) return;
-    const text = { recipientId: peer, viaRole: via, body: draft.trim() };
+    if (changed || props.loadingInbox || overLimit || (selection ? !action : !draft.trim())) return;
+    const text = { recipientId: peer, viaRole: via, body };
     const result = await send(action ? { kind: "OFFER", ...text, ...actionRevision(action) } : { kind: "CHAT", ...text },
       t(action ? "offerSent" : "sent"));
-    if (result) { setDraft(""); setSelection(null); }
+    if (result) { setDraft(""); setSelection(null); setInclude(false); }
   }
   return <>
     {selected ? <Message key={selected.id} {...props} item={selected} selected /> :
@@ -252,10 +262,15 @@ function Conversation(props: Props) {
         </>}
         <small>{t("until")}</small>
       </>}
+      {request && source && <label className={s.includeRequest}>
+        <input type="checkbox" checked={include} disabled={busy || changed} onChange={e => setInclude(e.target.checked)} />
+        <span>{t("includeRequest", { version: source.version })}<small dir="auto">{request.label} · {request.supplier}</small></span>
+      </label>}
       <textarea value={draft} onChange={e => setDraft(e.target.value)} aria-label={t("privateMessage")} maxLength={2000} readOnly={changed}
         placeholder={t(selection ? "addNote" : "write")} required={!selection} />
+      {overLimit && <small role="alert">{t("shorten", { count: body.length - 2000 })}</small>}
       {!changed && <div className={s.row}>
-        <button className={s.primary} disabled={busy || props.loadingInbox || (selection ? !action : !draft.trim())}>
+        <button className={s.primary} disabled={busy || props.loadingInbox || overLimit || (selection ? !action : !draft.trim())}>
           <Send size={15} />{t(selection ? "offer" : "send")}
         </button>
         {selection ? <button type="button" onClick={() => setSelection(null)}>{world("cancel")}</button> :
@@ -630,7 +645,7 @@ export function Inspector(props: Props) {
       for (const m of data.inbox.items.slice().reverse()) {
         const id = personId(m, data);
         const entry = index.byKey.get(entryKey({ kind: "person", id }));
-        if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (m.body || m.actionTitle || t("handoff")).slice(0, 85) });
+        if (entry && !latest.has(id)) latest.set(id, { ...entry, detail: (chatContent(m).text || m.actionTitle || t("handoff")).slice(0, 85) });
       }
       return <><h2>{world("messages")}</h2>
         {offers.length > 0 && <><h3>{t("forYou")}</h3>

@@ -15,7 +15,7 @@ import {
   ArrowDown, ArrowRight, ArrowUp, ChevronRight, CirclePause, MapPinned, MessageCircle, Plus, Trash2,
 } from "lucide-react";
 import { deliveryHolds, loadDetails, visibleBatches } from "./company";
-import { stageResponsibility, type PanelProps } from "./model";
+import { stageResponsibility, type Focus, type PanelProps } from "./model";
 import { BatchFocusLink, DeliveryFields, formatUnits as count, inTransit, readArrival, readDispatch, Shipment, TrackingOption } from "./Shipping";
 import { Rows } from "./View";
 import s from "./world.module.css";
@@ -213,7 +213,9 @@ function Receive({ flow, busy, send, go }: RouteProps) {
   </>;
 }
 
-function Responsibility({ stage, data, go, contactHolder }: Pick<PanelProps, "data" | "go" | "contactHolder"> & { stage: Stage }) {
+function Responsibility({ stage, data, go, contactHolder, clientRequest }: Pick<PanelProps, "data" | "go" | "contactHolder"> & {
+  stage: Stage; clientRequest?: Focus["clientRequest"];
+}) {
   const t = useTranslations("world");
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(5);
@@ -222,14 +224,14 @@ function Responsibility({ stage, data, go, contactHolder }: Pick<PanelProps, "da
   const people = data.people.filter(p => members.has(p.id) && p.id !== data.viewer.id && p.name.toLowerCase().includes(search.toLowerCase()));
   return <div className={s.stack}>
     <h3>{t("owner")}</h3>
-    {circle ? <button type="button" className={s.link} onClick={() => role ? go("role", role.id) : go("circle", circle.id)}>
+    {circle ? <button type="button" className={s.link} onClick={() => role ? go("role", role.id, undefined, clientRequest) : go("circle", circle.id)}>
       {circle.name}{role ? ` · ${role.name}` : ""} <ChevronRight size={15} />
     </button> : <p>{t(stage.circleId ? "ownerMissing" : "admins")}</p>}
     {!stage.roleId && people.length > 0 && <small className={s.muted}>{t("shared")}</small>}
     {members.size > 5 && <input type="search" value={search} onChange={e => setSearch(e.target.value)}
       placeholder={t("find")} aria-label={t("findOwner")} />}
     {people.slice(0, limit).map(person => <button key={person.id} className={s.item}
-      onClick={() => role ? contactHolder(role, person.id) : go("person", person.id)}>
+      onClick={() => role ? contactHolder(role, person.id, clientRequest) : go("person", person.id)}>
       <MessageCircle size={15} /> {person.name}
     </button>)}
     {people.length > limit && <button className={s.link} onClick={() => setLimit(limit + 5)}>{t("more")}</button>}
@@ -694,7 +696,7 @@ function BatchDetails(props: BatchProps) {
     {service && batch.clientReplyAt && !batch.serviceResult && <div className={s.block} data-client-desk tabIndex={-1}>
       <ClientReplyNotice recordedAt={batch.clientReplyAt} version={batch.version} />
       <p>{day("askClientDesk")}</p>
-      <Responsibility {...props} stage={stage} />
+      <Responsibility {...props} stage={stage} clientRequest={{ id: batch.id, version: batch.version }} />
     </div>}
     {service && !closed && <>
       {batch.requestedChange && <div className={s.block}>
