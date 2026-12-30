@@ -8,6 +8,7 @@ import { getAction, listActionChecklistItems } from "./actions";
 import { invariant } from "./errors";
 import { completeWorldAction, readWorldDirectory, requireWorldAccess } from "./world-directory";
 import { commandWorldInbox, readInboxSignal, readWorldInbox } from "./world-inbox";
+import { retryWorldRead } from "./world-read";
 import { worldBatchId } from "./world-flow";
 import { commandWorldOperations, readWorldOperations } from "./world-operations";
 import { commandWorldAgent, readWorldAgents, worldAgentCommand } from "./world-agents";
@@ -192,23 +193,25 @@ export async function commandWorld(actor: AppActor, workspaceId: string, body: u
 
 // Inactive tabs should not rebuild an entire organization's directory to find
 // out if a colleague has replied. No titles, message content or peer IDs here.
-export async function worldInboxSignal(
+export function worldInboxSignal(
   actor: AppActor, workspaceId: string, watch?: string, selectedRole?: { circleId?: string; roleId?: string },
 ) {
-  const viewer = await requireWorldAccess(prisma, actor, workspaceId);
-  const { memberId, access } = viewer;
-  invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
-  const signal = access.members === "none" ? { event: null, chat: false, watchExpired: false }
-    : await readInboxSignal(workspaceId, memberId, watch);
-  let roleRevision: string | null | undefined;
-  if (selectedRole) {
-    const scope = z.strictObject({ circleId: id, roleId: id }).safeParse(selectedRole);
-    invariant(scope.success, 400, "INVALID_INPUT", "Invalid role selection.");
-    const directory = await readWorldDirectory(actor, workspaceId, scope.data);
-    // Missing, inaccessible and mismatched selections are indistinguishable.
-    roleRevision = directory.roles[0]?.revision ?? null;
-  }
-  return { memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer), ...signal, roleRevision };
+  return retryWorldRead(async () => {
+    const viewer = await requireWorldAccess(prisma, actor, workspaceId);
+    const { memberId, access } = viewer;
+    invariant(access.actions !== "none", 403, "FORBIDDEN", "Actions unavailable.");
+    const signal = access.members === "none" ? { event: null, chat: false, watchExpired: false }
+      : await readInboxSignal(workspaceId, memberId, watch);
+    let roleRevision: string | null | undefined;
+    if (selectedRole) {
+      const scope = z.strictObject({ circleId: id, roleId: id }).safeParse(selectedRole);
+      invariant(scope.success, 400, "INVALID_INPUT", "Invalid role selection.");
+      const directory = await readWorldDirectory(actor, workspaceId, scope.data);
+      // Missing, inaccessible and mismatched selections are indistinguishable.
+      roleRevision = directory.roles[0]?.revision ?? null;
+    }
+    return { memberId, workspaceId, accessRevision: accessRevision(workspaceId, viewer), ...signal, roleRevision };
+  });
 }
 
 // Details stay out of the organization-wide snapshot. Recheck the action
