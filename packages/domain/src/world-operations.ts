@@ -176,7 +176,7 @@ async function taskSources(
       JOIN "WorldBatch" stock ON stock.id = lots.id
         AND stock."workspaceId" = original."workspaceId" AND stock."flowId" = lots."flowId"
       ${deliveryProofJoin("stock")}
-      ${lock ? Prisma.sql`ORDER BY stock.id FOR SHARE OF stock` : Prisma.empty}
+      ${lock ? Prisma.sql`ORDER BY stock.id FOR SHARE OF stock NOWAIT` : Prisma.empty}
     ) stock GROUP BY source`;
   const orders = new Map(totals.map(row => [row.id, row]));
   for (const { id, stock } of links) {
@@ -211,11 +211,16 @@ export async function requireTaskBatchRevision(
     const origins = linked === undefined ? await taskOrigins(workspaceId, actionId, actor, tx) : linked;
     if (origins?.batches.length) {
       const { batches, replyVersions } = origins;
-      await tx.$queryRaw`SELECT id FROM "WorldBatch"
-        WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;
+      // Dispatch can hold the lot while checking workspace access. Completion
+      // already holds workspace locks, so never wait on the opposite order.
       try {
+        await tx.$queryRaw`SELECT id FROM "WorldBatch"
+          WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE NOWAIT`;
         current = batchRevision(await taskSources(tx, actor, workspaceId, batches, replyVersions, true));
       } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && error.meta?.code === "55P03") {
+          throw new AppError(409, "SOURCE_CHANGED", "The linked work is being updated. Check it before completing the task.");
+        }
         if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
       }
     }

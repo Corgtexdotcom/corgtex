@@ -210,6 +210,14 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
   const arrived = await task();
   expect(arrived.batches?.[0].stock?.order).toMatchObject({ shipped: 35, delivered: 35, inTransit: 0 });
   await expect(finish(sent.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  // Neither a busy earlier lot nor a busy final receipt may stall the
+  // dispatcher or allow a completion with an unchecked balance.
+  for (const id of [first.id, batchId]) {
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId} AND id = ${id} FOR UPDATE`;
+      await expect(finish(arrived.batchRevision)).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
+    }, { timeout: 10000 });
+  }
   await finish(arrived.batchRevision);
 });
 
