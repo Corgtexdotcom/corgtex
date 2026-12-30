@@ -952,6 +952,10 @@ describe("World production operations", () => {
     expect(partial.get(batchId)).toEqual({ carrier: "Local Freight", due: 65, unit: "kits" });
     expect(partial.get(other)).toEqual({ carrier: "City Freight", due: 100, unit: "kits" });
     expect(partial.get(stock)).toEqual({ carrier: "Local Freight", due: 0, unit: "kits" });
+    const sources = await taskBatchLinks(partner.actor, workspaceId, [batchId, other, stock]);
+    expect(sources.filter(link => link.stock?.order)).toMatchObject([
+      { id: batchId, stock: { order: { received: 35, expected: 100, held: 0 } } },
+    ]);
     await command(owner.actor, workspaceId, { kind: "arrive", requestId: randomUUID(), batchId, version: 2 });
     expect((await links()).get(batchId)).toEqual(partial.get(stock));
   });
@@ -982,6 +986,9 @@ describe("World production operations", () => {
     await submit(advance(seventh.id, 2, 10));
     await command(partner.actor, workspaceId, advance(seventh.id, 3, 7));
     const page = await view(1, 2);
+    const [link] = await taskBatchLinks(partner.actor, workspaceId, [batchId]);
+    expect(link.stock?.order).toMatchObject({ received: 100, expected: 100, held: 60 });
+    expect(JSON.stringify(link.stock?.order)).not.toContain("Check seal");
     expect(page.items.map(item => item.id)).toEqual([seventh.id]);
     expect(page.holds).toMatchObject({ page: 1, pages: 2, items: [
       { id: first.id, question: "Check fasteners", units: 10 },

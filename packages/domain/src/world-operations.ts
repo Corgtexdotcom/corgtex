@@ -87,6 +87,7 @@ type TaskProgress = Pick<WorldBatch, "version" | "units" | "status" | "question"
 };
 type TaskStock = TaskProgress & {
   tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
+  order?: { expected: number; received: number; held: number; holdRevision?: string };
 };
 type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange" | "clientReplyAt"> & {
   minYield?: number;
@@ -133,11 +134,57 @@ async function visibleBatchLinks(
   });
 }
 
+// Only original orders have partial receipt events. A portion linked on
+// its own stays local to that lot, even if a sibling is held. Aggregate all
+// visible orders together, without pulling questions or receipt pages.
+async function taskSources(
+  tx: Tx, actor: AppActor, workspaceId: string, ids: string[], replies?: Map<string, number[]>, lock = false,
+) {
+  const links = await visibleBatchLinks(tx, actor, workspaceId, ids, replies);
+  const physical = links.flatMap(({ id, stock }) => stock && stock.version > 1 ? [id] : []);
+  if (!physical.length) return links;
+
+  // The parent is already locked on completion. Lock every earlier lot
+  // before filtering for holds so a new hold cannot race the final check.
+  const portions = await tx.$queryRaw<{
+    id: string; expected: number; held: number; holds: string | null;
+  }[]>`
+    SELECT source AS id, MAX(expected) AS expected,
+      COALESCE(SUM(units) FILTER (WHERE held), 0)::int AS held,
+      string_agg(id || ':' || version, ',' ORDER BY id) FILTER (WHERE held) AS holds
+    FROM (
+      SELECT e."batchId" AS source, (original.command->>'units')::int AS expected,
+        lot.id, lot.version, lot.state->>'status' = 'held' AS held, (lot.state->>'units')::int AS units
+      FROM "WorldFlowEvent" e
+      JOIN "WorldFlowEvent" original ON original."workspaceId" = e."workspaceId" AND original."flowId" = e."flowId"
+        AND original."batchId" = e."batchId" AND original.version = 1 AND original.command->>'kind' = 'expect'
+      JOIN "WorldBatch" lot ON lot.id = e.command->>'receiptBatchId'
+        AND lot."workspaceId" = e."workspaceId" AND lot."flowId" = e."flowId"
+      WHERE e."workspaceId" = ${workspaceId} AND e."batchId" = ANY(${physical}::text[])
+        AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
+      ${lock ? Prisma.sql`ORDER BY lot.id FOR SHARE OF lot` : Prisma.empty}
+    ) earlier GROUP BY source`;
+  const orders = new Map(portions.map(row => [row.id, row]));
+  for (const { id, stock } of links) {
+    const order = orders.get(id);
+    if (!stock || !order) continue;
+    // Until arrival the parent carries only the balance. Afterwards it
+    // represents the final receipt and can itself be held or shipped.
+    const received = order.expected - (stock.status === "incoming" ? stock.units : 0);
+    const held = order.held + (stock.status === "held" ? stock.units : 0);
+    stock.order = { expected: order.expected, received, held,
+      // Two different lots can be held for the same quantity.
+      ...(order.holds && { holdRevision: createHash("sha256").update(order.holds).digest("hex") }) };
+  }
+  return links;
+}
+
 // Links are ordered by ID. A change of service role can also change which
 // instructions the assignee sees without advancing the request itself.
 export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks>>) {
   const versions = links.map(({ id, stock, service }) => service
-    ? [id, service.version, service.canAct, ...(service.replyVersions ?? [])] : [id, stock?.version]);
+    ? [id, service.version, service.canAct, ...(service.replyVersions ?? [])]
+    : stock?.order ? [id, stock.version, stock.order] : [id, stock?.version]);
   return versions.length ? createHash("sha256").update(JSON.stringify(versions)).digest("hex") : undefined;
 }
 
@@ -155,7 +202,7 @@ export async function requireTaskBatchRevision(
       await tx.$queryRaw`SELECT id FROM "WorldBatch"
         WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;
       try {
-        current = batchRevision(await visibleBatchLinks(tx, actor, workspaceId, batches, replyVersions));
+        current = batchRevision(await taskSources(tx, actor, workspaceId, batches, replyVersions, true));
       } catch (error) {
         if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
       }
@@ -213,7 +260,7 @@ export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: 
   if (!ids.length || !worldEnabledForWorkspace(workspaceId)) return [];
   try {
     return await prisma.$transaction(async tx => {
-      const links = await visibleBatchLinks(tx, actor, workspaceId, ids, replies);
+      const links = await taskSources(tx, actor, workspaceId, ids, replies);
       const updates = await serviceUpdates(tx, workspaceId, links.flatMap(link => link.service ? [link.id] : []));
       for (const { id, service } of links) {
         const context = updates.get(id);

@@ -158,6 +158,47 @@ it("binds a shared follow-up to one visible lot through retry, paging and withdr
   expect((await detail()).taskBatches).toEqual([]);
 });
 
+it("rechecks the earlier lots behind an order even when the final receipt has not changed", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_WORLD", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const [{ workspaceId, admin }] = await seedCommitmentOrganizations(["startup"]);
+  auth.mockResolvedValue(admin.actor);
+  const { id: flowId } = await prisma.worldFlow.create({ data: {
+    workspaceId, createdByMemberId: admin.memberId, title: "Receiving",
+    definition: { unit: "kits", output: "Kits", stages: [{ name: "Inspect" }] },
+  } });
+  const submit = (command: object) => commandWorld(admin.actor, workspaceId, {
+    memberId: admin.memberId, command: { requestId: randomUUID(), ...command },
+  });
+  await submit({ kind: "expect", flowId, label: "Lot 19", supplier: "North Mill", units: 125,
+    eta: new Date(Date.now() + 3600000).toISOString() });
+  const { id: batchId } = await prisma.worldBatch.findFirstOrThrow({ where: { workspaceId, flowId } });
+  for (const version of [1, 2]) await submit({ kind: "arrive", batchId, version, units: 45 });
+  await submit({ kind: "arrive", batchId, version: 3 });
+  const [first, second] = await prisma.worldBatch.findMany({ where: { workspaceId, flowId, id: { not: batchId } } });
+  const hold = (id: string) => submit({ kind: "hold", batchId: id, version: 1, question: "Check the seal." });
+  await hold(first.id);
+  const saved = await publishOwnWork({ workspaceId, memberId: admin.memberId, batchId, requestId: randomUUID(),
+    title: "Check the order", bodyMd: "Confirm the remaining holds.", dueAt: "" });
+  if (saved.status !== "saved") throw new Error("Missing follow-up");
+  const task = () => readWorldTask(admin.actor, workspaceId, saved.actionId);
+  const before = await task();
+  const finish = (expectedBatchRevision: string | undefined) => submit({ kind: "COMPLETE", actionId: saved.actionId,
+    expectedBatchRevision, expectedVersion: before.version, expectedUpdatedAt: before.updatedAt,
+    expectedDiscussionRevision: before.discussionRevision, completedVia: "Reviewed the second hold." });
+  expect(before.batches?.[0].stock).toMatchObject({ units: 35, order: { expected: 125, received: 125, held: 45 } });
+  await submit({ kind: "resolve", batchId: first.id, version: 2, decision: "release", note: "Seal verified." });
+  expect((await task()).batches?.[0].stock?.order?.held).toBe(0);
+  await expect(finish(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  await hold(second.id);
+  const after = await task();
+  expect(after.batches?.[0].stock?.order?.held).toBe(45);
+  expect(after.batchRevision).not.toBe(before.batchRevision);
+  await expect(finish(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  await finish(after.batchRevision);
+});
+
 it("keeps the exact reply that prompted shared work as the client conversation moves on", async () => {
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
   vi.stubEnv("CORGTEX_WORLD", "1");

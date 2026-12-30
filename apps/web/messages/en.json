@@ -309,6 +309,7 @@
     "firstOrSecond": "Choose the first or second arrival.",
     "future": "Choose a valid local arrival time in the future.",
     "newTime": "Choose a different arrival time.",
+    "orderHeld": "{count} {unit} on hold",
     "arrivedPart": "{count} of {expected} {unit} received",
     "duePart": "{count} still due",
     "dueAt": "{count} {unit} expected at {stage}",
