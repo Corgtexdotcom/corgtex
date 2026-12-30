@@ -184,9 +184,11 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
   if (saved.status !== "saved") throw new Error("Missing follow-up");
   const task = () => readWorldTask(admin.actor, workspaceId, saved.actionId);
   const before = await task();
-  const finish = (expectedBatchRevision: string | undefined) => submit({ kind: "COMPLETE", actionId: saved.actionId,
-    expectedBatchRevision, expectedVersion: before.version, expectedUpdatedAt: before.updatedAt,
-    expectedDiscussionRevision: before.discussionRevision, completedVia: "Reviewed the second hold." });
+  const finish = (expectedBatchRevision?: string) => commandWorld(admin.actor, workspaceId, {
+    memberId: admin.memberId, command: { kind: "COMPLETE", actionId: saved.actionId,
+      expectedBatchRevision, expectedVersion: before.version, expectedUpdatedAt: before.updatedAt,
+      expectedDiscussionRevision: before.discussionRevision, completedVia: "Reviewed the second hold." },
+  });
   expect(before.batches?.[0].stock).toMatchObject({ units: 35, order: { expected: 125, received: 125, held: 45 } });
   await submit({ kind: "resolve", batchId: first.id, version: 2, decision: "release", note: "Seal verified." });
   expect((await task()).batches?.[0].stock?.order?.held).toBe(0);

@@ -966,6 +966,7 @@ describe("World production operations", () => {
     const submit = (move: object) => command(owner.actor, workspaceId, { requestId: randomUUID(), ...move });
     const order = () => submit({ ...receive(flowId), kind: "expect", eta: new Date(Date.now() + 3600000).toISOString() });
     const { batchId } = await order();
+    if (!batchId) throw new Error("Missing order");
     const other = await order();
     const view = async (holdPage = 1, receiptPage = 1) => (await readWorldUpdate(owner.actor, workspaceId, {
       part: "operations", batchId, receiptPage, holdPage,
