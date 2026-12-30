@@ -417,6 +417,9 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       ? next.id : undefined;
     if (pages.before || pages.peerId !== peerId) openInboxPage({ ...pages, before: undefined, peerId });
   }
+  // Keep the revision the sender saw, including when they inspect the
+  // responsible role first or explicitly choose a replacement holder.
+  const clientRequest = batch?.clientReplyAt ? { id: batch.id, version: batch.version } : focus.clientRequest;
   function go(kind: string, id = "", stage?: number) {
     if (kind === "handoff") {
       const item = data.inbox.items.find(m => m.id === id && m.recipientId === me && m.status === "pending");
@@ -429,7 +432,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
       }
       return;
     }
-    const next = { kind, id, stage };
+    const next = { kind, id, stage, clientRequest: kind === "role" && batch ? clientRequest : undefined };
     if (kind === "home") return navigate([home]);
     // Opening a person from search or history is independent of a role selection.
     const prior = path.findIndex(f => !f.viaRole && matches(f, next));
@@ -438,7 +441,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
   }
   function contactHolder(role: Data["roles"][number], id: string) {
     const trail = focus.viaRole ? path.slice(0, -1) : path;
-    navigate([...trail, { kind: "person", id, viaRole: { roleId: role.id, circleId: role.circleId } }]);
+    navigate([...trail, { kind: "person", id, clientRequest, viaRole: { roleId: role.id, circleId: role.circleId } }]);
     requestAnimationFrame(() => focusRecovery(panel.current?.querySelector("h2") ?? panel.current));
   }
   async function pageWork(next: Pages) {

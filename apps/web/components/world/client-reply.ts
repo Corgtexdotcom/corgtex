@@ -1,3 +1,18 @@
+// Use a plain workspace-relative link so the message carries no client
+// text or sender URL. The destination checks the reader's live access.
+export function requestPath(id: string, version?: number) {
+  return "/world?batchId=" + encodeURIComponent(id) + (version ? "&replyVersion=" + version : "");
+}
+
+// Recognize just our final line in a private chat. Keep offers, arbitrary
+// URLs and notes untouched. Never use the sender's text as the anchor URL.
+export function chatContent({ kind, body }: { kind: string; body: string }) {
+  const link = kind === "CHAT" && /\n\/world\?batchId=([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})&replyVersion=([1-9]\d{0,9})$/i.exec(body);
+  if (!link || !link.index) return { text: body };
+  const version = Number(link[2]);
+  return { text: body.slice(0, link.index), path: requestPath(link[1], version), version };
+}
+
 type Reply = { clientReplyAt?: string; version: number };
 
 // The task can cite several replies, even on one request. Compare each

@@ -159,6 +159,13 @@
 .bubble, .outgoing { background: var(--wash); border-radius: 15px 15px 15px 4px; padding: 12px 14px; align-self: flex-start; max-width: 97%; display: grid; gap: 6px; }
 .outgoing { background: #dff3ea; align-self: flex-end; border-radius: 15px 15px 4px 15px; }
 .bubble small, .outgoing small { font-size: 12px; }
+.root .requestLink { min-height: 44px; border-top: 1px solid var(--line); scroll-margin-block: 96px; }
+.root .includeRequest {
+  flex-direction: row; align-items: center; gap: 10px; padding: 10px;
+  background: var(--wash); border-radius: 9px; cursor: pointer;
+}
+.root .includeRequest input { width: 18px; min-height: 18px; flex: none; accent-color: var(--teal); }
+.includeRequest small { display: block; font-weight: 400; }
 .panel [data-selected] { box-shadow: inset 0 0 0 2px var(--teal); scroll-margin-block: 90px; }
 .receipts { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
 .receipts :is(a,button,h3), .panel .warning[tabindex], .panel [id="world-shipment"] { scroll-margin-block: 90px; }

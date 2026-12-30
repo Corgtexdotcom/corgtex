@@ -145,6 +145,7 @@ export function forgetConversation(data: Data, peer: string): Data {
 export type Focus = {
   kind: string; id: string; stage?: number; handoffId?: string;
   viaRole?: { roleId: string; circleId: string };
+  clientRequest?: { id: string; version: number };
 };
 export const home: Focus = { kind: "home", id: "" };
 export type PanelProps = {

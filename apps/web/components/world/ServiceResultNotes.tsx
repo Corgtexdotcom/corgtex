@@ -26,7 +26,7 @@ function Reply({ item, linked, base, followUps }: Work & { item: History["items"
   }, [linked]);
   return <>
     {linked && <strong ref={marker} className={styles.source} data-linked-reply={item.version}>
-      {t("linkedReply", { version: item.version })}
+      {t("referencedReply", { version: item.version })}
     </strong>}
     <strong>{t(replyLabel[item.decision])}</strong>
     <p dir="auto">{item.note}</p>

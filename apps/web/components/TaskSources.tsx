@@ -1,7 +1,7 @@
 import type { WorldTask } from "@corgtex/domain";
 import { ArrowUpRight, Bot, MapPin, Vote } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
-import { hasNewerReply } from "./world/client-reply";
+import { hasNewerReply, requestPath } from "./world/client-reply";
 import { ClientReplyNotice } from "./world/ClientReplyNotice";
 import { LotReference } from "./world/LotReference";
 import { holdQuestion } from "./world/hold";
@@ -128,7 +128,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
     {batches?.flatMap(batch => (batch.service?.replyVersions ?? [undefined]).map(version => {
       const newer = hasNewerReply(batch.service, version);
       return <a key={batch.id + ":" + version} data-task-batch={batch.id} data-task-reply={version} className={styles.batch}
-        href={base + "/world?batchId=" + encodeURIComponent(batch.id) + (version ? "&replyVersion=" + version : "")}
+        href={base + requestPath(batch.id, version)}
         {...target}>
         <MapPin size={17} aria-hidden />
         <span><strong dir="auto">{batch.label} · {batch.supplier}</strong>
