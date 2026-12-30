@@ -225,7 +225,7 @@ it("keeps the exact reply that prompted shared work as the client conversation m
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
   vi.stubEnv("CORGTEX_WORLD", "1");
   const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
-  const [{ workspaceId, admin, owner }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
+  const [{ workspaceId, admin, owner, partner }, other] = await seedCommitmentOrganizations(["startup", "consultancy"]);
   const { role } = await prisma.roleAssignment.findFirstOrThrow({
     where: { memberId: owner.memberId, role: { circle: { workspaceId } } }, include: { role: true },
   });
@@ -313,6 +313,12 @@ it("keeps the exact reply that prompted shared work as the client conversation m
   if (published.status !== "saved") throw new Error("Missing change task");
   const source = await readWorldTask(owner.actor, workspaceId, published.actionId);
   expect(source.batches).toMatchObject([{ id: batchId, service: { version: 7, replyVersions: [5] } }]);
+  const offer = await submit({ kind: "OFFER", actionId: source.id, recipientId: partner.memberId,
+    expectedVersion: source.version, expectedUpdatedAt: source.updatedAt, body: "Prepare the replacement proof." });
+  if (!("id" in offer)) throw new Error("Missing offer");
+  const preview = () => readWorldTask(partner.actor, workspaceId, source.id);
+  const initial = await preview();
+  expect(initial.batchRevision).toBeDefined();
   await update(7, "update");
   expect(await publishOwnWork(decision)).toEqual(published);
   expect(await publishOwnWork({ ...decision, reviewedVersion: 8 })).toEqual({ status: "conflict" });
@@ -322,6 +328,27 @@ it("keeps the exact reply that prompted shared work as the client conversation m
   expect(await publishOwnWork(fresh)).toEqual({ status: "conflict" });
   expect(await publishOwnWork({ ...fresh, replyVersion: 9 })).toEqual({ status: "conflict" });
   expect(await publishOwnWork(decision)).toEqual(published);
+
+  // Approval changed the request, not the Action. The recipient must review
+  // the new context before accepting, without seeing the private decision.
+  const requestId = randomUUID();
+  const accept = (expectedBatchRevision?: string) => commandWorld(partner.actor, workspaceId, {
+    memberId: partner.memberId, command: { kind: "ACCEPT", requestId, offerId: offer.id, expectedBatchRevision },
+  });
+  for (const revision of [undefined, initial.batchRevision]) {
+    await expect(accept(revision)).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
+  }
+  expect(await prisma.worldInboxEvent.count({ where: { workspaceId, offerId: offer.id } })).toBe(0);
+  const reviewed = await preview();
+  expect(reviewed).toMatchObject({ version: initial.version, updatedAt: initial.updatedAt,
+    batches: [{ service: { version: 10, replyVersions: [5] } }] });
+  expect(JSON.stringify(reviewed)).not.toContain("Client call");
+  const receipt = await accept(reviewed.batchRevision);
+  await update(10, "update");
+  expect(await accept(reviewed.batchRevision)).toEqual(receipt);
+  expect(await prisma.action.findUniqueOrThrow({ where: { id: source.id } }))
+    .toMatchObject({ assigneeMemberId: partner.memberId, version: source.version + 1 });
+  expect(await prisma.worldInboxEvent.count({ where: { workspaceId, offerId: offer.id } })).toBe(1);
   await prisma.roleAssignment.updateMany({ where: { memberId: owner.memberId, roleId: role.id }, data: { expiresAt: new Date(0) } });
   expect(await publishOwnWork(request)).toEqual({ status: "unavailable" });
   expect(await publishOwnWork(decision)).toEqual({ status: "unavailable" });

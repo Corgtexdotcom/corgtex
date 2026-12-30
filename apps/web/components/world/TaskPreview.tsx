@@ -8,7 +8,7 @@ import type { Data } from "./model";
 import { watchVisiblePage } from "./revalidate";
 import s from "./world.module.css";
 
-type Task = Data["actions"][number];
+type Task = Pick<Data["actions"][number], "id" | "version" | "updatedAt">;
 type Context = {
   base?: string;
   api: string;
@@ -21,6 +21,7 @@ type Context = {
 // Keep notes out of the directory and off the offer itself.
 export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, invalidateTask }: Context) {
   const [result, setResult] = useState<{ refresh: number; revision: string; id: string; detail: WorldTask | null; stale?: boolean }>();
+  const [attempt, setAttempt] = useState(0);
   const id = task?.id;
   const revision = task?.updatedAt;
   const version = task?.version;
@@ -36,7 +37,7 @@ export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, 
     };
     const read = async (signal: AbortSignal) => {
       try {
-        const response = await fetch(url, { cache: "no-store", signal });
+        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
         if (signal.aborted) return;
         if (response.status === 401) return invalidateTask("access");
         if ([403, 404, 409].includes(response.status)) return stale();
@@ -53,34 +54,38 @@ export function useTaskDetail(task: Task | undefined, { api, data, taskRefresh, 
       }
     };
     return watchVisiblePage(read, 12000, true);
-  }, [api, memberId, workspaceId, access, id, revision, version, taskRefresh, invalidateTask]);
+  }, [api, memberId, workspaceId, access, id, revision, version, taskRefresh, invalidateTask, attempt]);
   const latest = result?.id === id && result?.refresh === taskRefresh && result?.revision === revision ? result : undefined;
   const detail = latest?.detail;
   const current = detail?.memberId === memberId && detail.workspaceId === workspaceId && detail.accessRevision === access
     && detail.id === id && detail.version === version ? detail : undefined;
-  return { current, stale: latest?.stale, failed: detail === null };
+  return { current, stale: latest?.stale, failed: detail === null, retry: () => {
+    setResult(undefined);
+    setAttempt(n => n + 1);
+  } };
 }
 
-export function TaskPreview({ task, context, composing, noteAt }: {
-  task: Task; context: Context; composing?: boolean; noteAt?: string;
+export function TaskPreview({ taskId, base, detail, composing, noteAt }: {
+  taskId: string; base?: string; detail: ReturnType<typeof useTaskDetail>; composing?: boolean; noteAt?: string;
 }) {
   const t = useTranslations("worldWork");
-  const { current, stale, failed } = useTaskDetail(task, context);
+  const { current, stale, failed } = detail;
   const notes = current?.body?.trim();
-  const summary = notes && notes.length > 240 ? <details className={s.preview} data-task-preview={task.id}>
+  const summary = notes && notes.length > 240 ? <details className={s.preview} data-task-preview={taskId}>
     <summary>{t("taskNotes")} · {notes.slice(0, 180)}…</summary>
     <span className={s.copy}>{notes}</span>
-  </details> : <div className={s.preview} role="status" data-task-preview={task.id}>
+  </details> : <div className={s.preview} role="status" data-task-preview={taskId}>
     <small>{t("taskNotes")}</small>
     {current ? <span className={s.copy}>{notes || t("noNotes")}</span>
       : <small>{t(stale ? "staleTask" : failed ? "failedTask" : "loadingTask")}</small>}
+    {failed && <button type="button" onClick={detail.retry}>{t("refresh")}</button>}
   </div>;
   return <>
     {summary}
-    {context.base && current?.proposal && <TaskProposal base={context.base} proposal={current.proposal} newTab />}
-    {context.base && current && <TaskSources base={context.base} practices={current.practices}
+    {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} newTab />}
+    {base && current && <TaskSources base={base} practices={current.practices}
       batches={current.batches} reviews={current.reviews} newTab />}
     {noteAt && <HandoffReplyNotice batches={current?.batches} createdAt={noteAt} />}
-    {composing && context.base && !!current?.reviews?.length && <small>{t("reviewPrivacy")}</small>}
+    {composing && base && !!current?.reviews?.length && <small>{t("reviewPrivacy")}</small>}
   </>;
 }

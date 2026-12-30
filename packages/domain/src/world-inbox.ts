@@ -13,6 +13,7 @@ import { readableArtifactIds } from "./source-lineage";
 import { readWorkItemListSnapshot, type WorkItemReadRelease } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
+import { requireTaskBatchRevision } from "./world-operations";
 
 type Tx = Prisma.TransactionClient;
 const id = z.string().trim().min(1).max(191).regex(/^[^\0]+$/);
@@ -25,7 +26,9 @@ const command = z.discriminatedUnion("kind", [
     kind: z.literal("OFFER"), requestId: uuid, recipientId: id, viaRole, body, actionId: id,
     expectedVersion: z.number().int().positive(), expectedUpdatedAt: z.iso.datetime().transform(s => new Date(s).toISOString()),
   }),
-  z.strictObject({ kind: z.enum(["ACCEPT", "DECLINE", "WITHDRAW"]), requestId: uuid, offerId: uuid }),
+  z.strictObject({ kind: z.literal("ACCEPT"), requestId: uuid, offerId: uuid,
+    expectedBatchRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  z.strictObject({ kind: z.enum(["DECLINE", "WITHDRAW"]), requestId: uuid, offerId: uuid }),
 ]);
 const optionsSchema = z.strictObject({ peerId: id.optional(), before: uuid.optional() });
 
@@ -44,6 +47,7 @@ export type WorldInboxItem = {
   actionDue: string | null;
   actionStatus: Action["status"] | null;
   actionUpdatedAt: string | null;
+  actionVersion?: number;
   status: "pending" | "stale" | "accepted" | "declined" | "withdrawn" | null;
   createdAt: string;
 };
@@ -192,6 +196,9 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
           LIMIT 1`;
         invariant(!open.length, 409, "OFFER_PENDING", "This colleague already has your offer.");
       } else {
+        // A client reply or delivery can change the brief without editing the Action.
+        // Check the recipient's view under the same locks as the assignment.
+        await requireTaskBatchRevision(tx, actor, workspaceId, actionId, data.expectedBatchRevision);
         // Keep the canonical writer's authorization, lineage, history, audit and outbox in this transaction.
         await updateAction(actor, { workspaceId, actionId, expectedVersion: actionVersion, assigneeMemberId: me.id, _tx: tx });
       }
@@ -413,6 +420,7 @@ function project(row: Row, action: Action | undefined, edited: Set<string>): Wor
     // admitted task, even when it is no longer in the open-work directory.
     actionDue: action?.dueAt?.toISOString() ?? null,
     actionStatus: action?.status ?? null, actionUpdatedAt: action?.updatedAt.toISOString() ?? null,
+    ...(status === "pending" && action && { actionVersion: action.version }),
   };
 }
 

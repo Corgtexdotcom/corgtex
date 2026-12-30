@@ -200,8 +200,8 @@ export function batchRevision(links: Awaited<ReturnType<typeof visibleBatchLinks
   return versions.length ? createHash("sha256").update(JSON.stringify(versions)).digest("hex") : undefined;
 }
 
-// The caller has locked the assigned Action. Hold its sources through
-// completion so a concurrent review cannot slip past the check.
+// The caller has locked the Action. Hold the sources through assignment
+// or completion so a concurrent review cannot slip past the check.
 export async function requireTaskBatchRevision(
   tx: Tx, actor: AppActor, workspaceId: string, actionId: string, expected?: string,
   linked?: Awaited<ReturnType<typeof taskOrigins>> | null,
@@ -211,21 +211,21 @@ export async function requireTaskBatchRevision(
     const origins = linked === undefined ? await taskOrigins(workspaceId, actionId, actor, tx) : linked;
     if (origins?.batches.length) {
       const { batches, replyVersions } = origins;
-      // Dispatch can hold the lot while checking workspace access. Completion
-      // already holds workspace locks, so never wait on the opposite order.
+      // Dispatch can hold the lot while checking workspace access. Never
+      // wait on the opposite lock order while writing the Action.
       try {
         await tx.$queryRaw`SELECT id FROM "WorldBatch"
           WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE NOWAIT`;
         current = batchRevision(await taskSources(tx, actor, workspaceId, batches, replyVersions, true));
       } catch (error) {
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && error.meta?.code === "55P03") {
-          throw new AppError(409, "SOURCE_CHANGED", "The linked work is being updated. Check it before completing the task.");
+          throw new AppError(409, "SOURCE_CHANGED", "The linked work is being updated. Check it before continuing.");
         }
         if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
       }
     }
   }
-  invariant(expected === current, 409, "SOURCE_CHANGED", "Check the linked work before completing the task.");
+  invariant(expected === current, 409, "SOURCE_CHANGED", "Check the linked work before continuing.");
 }
 
 export async function requireBatchSource(tx: Tx, actor: AppActor, workspaceId: string, batchId: string) {

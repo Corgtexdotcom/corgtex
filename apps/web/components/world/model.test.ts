@@ -5,7 +5,7 @@ import { createCompanyMap } from "./company/map";
 import { createTranslator } from "next-intl";
 import en from "../../messages/en.json";
 import es from "../../messages/es.json";
-import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffChoices, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, navigationPath, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
+import { acceptedTask, agentPanel, batchOutcome, changedHandoffs, conversationItems, entryKey, forgetConversation, handoffDirectory, handoffChoices, handoffPreview, home, incomingHandoffs, keyboardMatch, locate, lotsAt, makeIndex, navigationPath, ownersChanged, retireBatch, retireOffer, roleStages, sceneAt, stageResponsibility, watchAgents, type Data } from "./model";
 
 const work = createTranslator({ locale: "en", messages: en.worldWork });
 const trabajo = createTranslator({ locale: "es", messages: es.worldWork });
@@ -560,6 +560,11 @@ describe("handoff revalidation", () => {
       senderId: "1", recipientId: "0", body: "", status: "pending", offerId: null, createdAt: "2026-12-23T21:15:00Z",
     }));
     expect(incomingHandoffs(data, makeIndex(data), "en", work).map(row => row.due)).toEqual(due);
+    const index = makeIndex(data);
+    const pending = { ...data.inbox.items[1], actionVersion: 4 };
+    expect(handoffPreview(pending, index)).toEqual({ id: "missing1", version: 4, updatedAt: open.actionUpdatedAt });
+    expect(handoffPreview({ ...pending, status: "stale" }, index)).toBeUndefined();
+    expect(handoffPreview(undefined, index)).toBeUndefined();
   });
 
   it("distinguishes matching task choices in Spanish without disclosing ids or shifting a UTC deadline", () => {

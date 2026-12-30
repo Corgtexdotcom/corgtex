@@ -357,6 +357,8 @@
     "review": "Requiere revisión",
     "offered": "{name} te ofrece una tarea",
     "offerNumber": "Oferta {number}",
+    "offerChanged": "El trabajo vinculado cambió. Aún no has aceptado la tarea. Revisa los detalles antes de aceptarla.",
+    "originalNote": "Esta es la nota original. Consulta la tarea para ver las instrucciones actuales.",
     "choice": "{number} de {total} · {label}",
     "handoff": "Traspaso",
     "taskDue": "Vence",
