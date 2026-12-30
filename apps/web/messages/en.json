@@ -390,6 +390,8 @@
     "sent": "Message sent",
     "pending": "Pending handoff",
     "reviewOffer": "Review this offer",
+    "offerChanged": "The linked work changed. You haven’t accepted the task. Check the updated details before accepting.",
+    "originalNote": "This is the original note. Check the task for current instructions.",
     "stale": "Handoff no longer available",
     "accepted": "Accepted",
     "declined": "Declined",

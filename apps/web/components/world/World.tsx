@@ -23,7 +23,7 @@ type Pages = {
 };
 const first = { flowPage: 1, batchPage: 1 };
 type Part = "inbox" | "agents" | "operations";
-type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string; batchId?: string };
+type Notice = { text: string; error?: boolean; stale?: boolean; failedPart?: Part; handoff?: string; batchId?: string; review?: string };
 
 // Default focus scrolling can leave a button behind the fixed mobile navigation.
 function focusRecovery(target: HTMLElement | null, from?: HTMLElement | null) {
@@ -528,9 +528,10 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           return null;
         }
         if ((completionId || stepActionId || batchId || offerId) && response.status >= 500) throw Error();
-        // Replies do not change the directory's task revision. Re-read the
-        // selected task immediately and keep its result draft for review.
-        if (completionId && response.status === 409 && code === "SOURCE_CHANGED") {
+        // Replies do not change the directory revision. Keep the draft or
+        // pending offer and re-read its sources before the next decision.
+        if ((completionId || (kind === "ACCEPT" && offerId)) && response.status === 409 && code === "SOURCE_CHANGED") {
+          if (offerId) setNotice({ error: true, review: offerId, text: work("offerChanged") });
           setTaskRefresh(previous => previous + 1);
           return null;
         }
@@ -727,6 +728,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
           {base && <a href={base + "/actions"}>{t("actions")}</a>}
         </div> : <>
           <Inspector api={api} flowPage={pages.flowPage} taskRefresh={taskRefresh} invalidateTask={invalidateTask}
+            reviewNotice={notice?.review ? { id: notice.review, text: notice.text } : undefined}
             key={focus.viaRole ? "contact/" + focus.viaRole.roleId : entryKey(focus)} {...props} index={index} base={base} focusEnabled={focusEnabled}
             contactHolder={contactHolder} retryRole={() => void refresh(pages)}
             receiptPage={pages.receipts?.batchId === focus.id ? pages.receipts.page : undefined}
@@ -756,7 +758,7 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         </>}
       </aside>
     </div>
-    {notice && !notice.handoff && !pendingBatch && <div className={s.toast} role={notice.error ? "alert" : "status"}>
+    {notice && !notice.handoff && !notice.review && !pendingBatch && <div className={s.toast} role={notice.error ? "alert" : "status"}>
       {notice.text}<button aria-label={t("dismiss")} onClick={() => setNotice(undefined)}><X size={16} /></button>
     </div>}
   </div>;

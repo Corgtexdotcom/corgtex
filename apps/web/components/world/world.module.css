@@ -159,6 +159,10 @@
 .bubble, .outgoing { background: var(--wash); border-radius: 15px 15px 15px 4px; padding: 12px 14px; align-self: flex-start; max-width: 97%; display: grid; gap: 6px; }
 .outgoing { background: #dff3ea; align-self: flex-end; border-radius: 15px 15px 4px 15px; }
 .bubble small, .outgoing small { font-size: 12px; }
+.root [data-offer-actions] button, .root [data-task-preview] button {
+  min-height: 44px;
+  scroll-margin-block: 96px;
+}
 .root .requestLink { min-height: 44px; border-top: 1px solid var(--line); scroll-margin-block: 96px; }
 .root .includeRequest {
   flex-direction: row; align-items: center; gap: 10px; padding: 10px;

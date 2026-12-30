@@ -2,13 +2,13 @@ import type { WorldTask } from "@corgtex/domain";
 import { useLocale, useTranslations } from "next-intl";
 import { AgentReviewPair, separateTab } from "../AgentReviewPair";
 import { TaskProposal } from "../TaskProposal";
-import { TaskHandoff } from "../TaskHandoff";
+import { HandoffReplyNotice, TaskHandoff } from "../TaskHandoff";
 import { resultSources, sourceChangeMessage, TaskSources, type ResultSources } from "../TaskSources";
 import { TaskAgreement, taskHistoryHref } from "../TaskAgreement";
 import { TaskInvitations } from "../TaskInvitations";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowRightLeft, ArrowUpRight, Bot, Check, ChevronRight, CircleHelp, MessageCircle, Plus, Send } from "lucide-react";
-import { agentPanel, agentStatus, conversationItems, dueFirst, entryKey, handoffDirectory, handoffChoices, incomingHandoffs, messageTime, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
+import { agentPanel, agentStatus, conversationItems, dueFirst, entryKey, handoffDirectory, handoffChoices, handoffPreview, incomingHandoffs, messageTime, personId, roleStages, taskDate, type Data, type Entry, type PanelProps, type WorldIndex } from "./model";
 import { chatContent, requestPath } from "./client-reply";
 import { CompanyPanel, InTransit } from "./CompanyPanel";
 import { Operations } from "./Operations";
@@ -23,6 +23,7 @@ type Props = PanelProps & {
   retryRole: () => void;
   loadingInbox: boolean;
   returnOffer?: string;
+  reviewNotice?: { id: string; text: string };
   directoryStatus: "ready" | "checking" | "failed";
   invalidateTask: (reason: "access" | "task") => void;
 };
@@ -118,19 +119,21 @@ function Start({ data, index, go, base, focusEnabled, returnOffer }: Props) {
   </>;
 }
 
-function Message(props: Props & { item: Item; selected?: boolean }) {
-  const { item, data, index, send, busy, go, base, selected } = props;
+function Message(props: Props & { item: Item; review?: ReturnType<typeof useTaskDetail> }) {
+  const { item, data, index, send, busy, go, base, review } = props;
+  const selected = !!review;
   const t = useTranslations("worldWork");
   const locale = useLocale();
   const day = useTranslations("memberDay");
   const world = useTranslations("world");
   const card = useRef<HTMLDivElement>(null);
+  const changed = item.status === "pending" && props.reviewNotice?.id === item.id;
   useEffect(() => {
     if (selected && document.activeElement === document.body) {
       card.current?.focus({ preventScroll: true });
       card.current?.scrollIntoView({ block: "center" });
     }
-  }, [selected]);
+  }, [selected, changed]);
   const content = chatContent(item);
   const sent = item.senderId === data.viewer.id;
   const accepted = item.kind === "ACCEPT" || item.status === "accepted";
@@ -141,8 +144,14 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
   const owner = task && task.assigneeId && index.people.get(task.assigneeId);
   const result = item.status ?? ({ ACCEPT: "accepted", DECLINE: "declined", WITHDRAW: "withdrawn",
     CHAT: null, OFFER: "handoff" } as const)[item.kind];
-  const answer = (kind: "ACCEPT" | "DECLINE" | "WITHDRAW") => send({ kind, offerId: item.id },
-    t(kind === "ACCEPT" ? "acceptedNotice" : kind === "DECLINE" ? "declinedNotice" : "withdrawnNotice"));
+  const answer = (kind: "DECLINE" | "WITHDRAW") => send({ kind, offerId: item.id },
+    t(kind === "DECLINE" ? "declinedNotice" : "withdrawnNotice"));
+  const accept = () => review?.current && send({
+    kind: "ACCEPT", offerId: item.id, expectedBatchRevision: review.current.batchRevision,
+  }, t("acceptedNotice"));
+  const noteWarning = accepted && (item.acceptedNote || item.body) && (review?.current
+    ? <HandoffReplyNotice batches={review.current.batches} createdAt={item.acceptedNote?.createdAt ?? item.createdAt} />
+    : <small>{t("originalNote")}</small>);
   return <div className={sent ? s.outgoing : s.bubble} data-handoff={item.offerId ?? item.id}
     ref={card} tabIndex={selected ? -1 : undefined} data-selected={selected || undefined}
     role={item.actionTitle ? "group" : undefined}
@@ -150,6 +159,7 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
     <small>{sent ? t("you") : index.people.get(item.senderId)} · <time dateTime={item.createdAt}>
       {messageTime(item.createdAt, locale)}</time></small>
     {result && <strong>{t(result)}</strong>}
+    {changed && <strong role="alert" className={s.warning}>{props.reviewNotice?.text}</strong>}
     {accepted && item.actionId && item.actionStatus === "COMPLETED" ? <>
       <span>{item.actionTitle}</span>
       <strong className={s.finished}><Check size={15} aria-hidden /> {day("taskCompleted")}</strong>
@@ -163,13 +173,11 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
       {circle}{circle && due && " · "}
       {due && item.actionDue && <strong>{dateLabel} <time dateTime={item.actionDue}>{due}</time></strong>}
     </small>}
-    {selected && task && item.status === "pending" && <TaskPreview task={task} context={props}
+    {review && item.actionId && item.status === "pending" && <TaskPreview taskId={item.actionId} base={base} detail={review}
       noteAt={item.body ? item.createdAt : undefined} />}
-    {!selected && !sent && !props.history && task && item.status === "pending" &&
-      <button className={s.link} disabled={busy || props.loadingInbox}
-        onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
     {item.body && item.kind === "OFFER" && <small>{t("privateNote")}</small>}
     {item.body && item.taskEdited && <strong>{t("editedAfterHandoff")}</strong>}
+    {item.kind === "OFFER" && noteWarning}
     {content.text && <span className={s.copy} dir="auto">{content.text}</span>}
     {base && content.path && <a className={s.requestLink} href={base + content.path} target="_blank" rel="noopener noreferrer">
       {t("openRequest", { version: content.version })} <ArrowUpRight size={15} aria-hidden />
@@ -179,12 +187,16 @@ function Message(props: Props & { item: Item; selected?: boolean }) {
         <time dateTime={item.acceptedNote.createdAt}>{messageTime(item.acceptedNote.createdAt, locale)}</time>
       </small>
       {item.taskEdited && <strong>{t("editedAfterHandoff")}</strong>}
+      {noteWarning}
       <span className={s.copy} dir="auto">{item.acceptedNote.body}</span>
     </div>}
     {item.status === "pending" && (sent ?
       <button disabled={busy} onClick={() => answer("WITHDRAW")}>{t("withdraw")}</button> :
-      <div className={s.row}>
-        <button className={s.primary} disabled={busy} onClick={() => answer("ACCEPT")}>{t("accept")}</button>
+      <div className={s.row} data-offer-actions>
+        {selected
+          ? <button className={s.primary} disabled={busy || !review.current} onClick={accept}>{t("accept")}</button>
+          : <button className={s.primary} disabled={busy || props.loadingInbox}
+            onClick={() => go("handoff", item.id)}>{t("reviewOffer")}</button>}
         <button disabled={busy} onClick={() => answer("DECLINE")}>{t("decline")}</button>
       </div>)}
   </div>;
@@ -230,8 +242,10 @@ function Conversation(props: Props) {
     && a.version === selection.version && a.updatedAt === selection.updatedAt);
   const labels = useMemo(() => selection && handoffChoices(index.mine, locale, t("taskDue"), values => t("choice", values)),
     [index.mine, locale, selection, t]);
-  const handoffId = props.history ? undefined : focus.handoffId;
+  const handoffId = focus.handoffId;
   const { selected, pending, regular } = conversationItems(data, peer, handoffId);
+  const review = useTaskDetail(handoffPreview(selected, index), props);
+  const composing = useTaskDetail(action || undefined, props);
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (changed || props.loadingInbox || overLimit || (selection ? !action : !draft.trim())) return;
@@ -241,9 +255,9 @@ function Conversation(props: Props) {
     if (result) { setDraft(""); setSelection(null); setInclude(false); }
   }
   return <>
-    {selected ? <Message key={selected.id} {...props} item={selected} selected /> :
-      handoffId && !props.loadingInbox && <p role="status">{t("gone")}</p>}
-    {handoffId && pending.length > 0 && <h3>{t("other")}</h3>}
+    {selected ? <Message key={selected.id} {...props} item={selected} review={review} /> :
+      handoffId && !props.history && !props.loadingInbox && <p role="status">{t("gone")}</p>}
+    {selected && pending.length > 0 && <h3>{t("other")}</h3>}
     {pending.map(m => <Message key={m.id} {...props} item={m} />)}
     {regular.slice(0, 1).map(m => <Message key={m.id} {...props} item={m} />)}
     <form onSubmit={submit}>
@@ -258,7 +272,7 @@ function Conversation(props: Props) {
         {selection.id && !action && <p role="alert">{t("taskChanged")}</p>}
         {action && <>
           <strong>{labels?.get(action.id)}</strong>
-          <TaskPreview key={action.id} task={action} context={props} composing />
+          <TaskPreview key={action.id} taskId={action.id} base={props.base} detail={composing} composing />
         </>}
         <small>{t("until")}</small>
       </>}

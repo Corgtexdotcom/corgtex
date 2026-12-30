@@ -113,6 +113,18 @@ export function incomingHandoffs(data: Data, { people, handoffTask, circleNames 
   });
 }
 
+// The inbox can receive an offer before the full directory has caught up.
+// Admit only the offered revision, and only for the card being reviewed.
+export function handoffPreview(item: Message | undefined, index: WorldIndex) {
+  if (!item) return;
+  if (item.status === "pending" && item.actionId && item.actionUpdatedAt && item.actionVersion) {
+    return { id: item.actionId, version: item.actionVersion, updatedAt: item.actionUpdatedAt };
+  }
+  if (item.status === "pending" || item.acceptedNote || (item.status === "accepted" && item.body)) {
+    return index.handoffTask(item);
+  }
+}
+
 // Show the note once, with its acceptance, even when both events share a page.
 export function conversationItems(data: Data, peer: string, handoffId?: string) {
   const messages = data.inbox.items.filter(m => personId(m, data) === peer).reverse();
