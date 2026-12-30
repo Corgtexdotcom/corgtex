@@ -147,7 +147,7 @@ function Message(props: Props & { item: Item; review?: ReturnType<typeof useTask
   const answer = (kind: "DECLINE" | "WITHDRAW") => send({ kind, offerId: item.id },
     t(kind === "DECLINE" ? "declinedNotice" : "withdrawnNotice"));
   const accept = () => review?.current && send({
-    kind: "ACCEPT", offerId: item.id, expectedBatchRevision: review.current.batchRevision,
+    kind: "ACCEPT", offerId: item.id, ...resultSources(review.current),
   }, t("acceptedNotice"));
   const noteWarning = accepted && (item.acceptedNote || item.body) && (review?.current
     ? <HandoffReplyNotice batches={review.current.batches} createdAt={item.acceptedNote?.createdAt ?? item.createdAt} />

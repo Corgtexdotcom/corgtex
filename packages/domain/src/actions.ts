@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { prisma } from "@corgtex/shared";
 import { getMcpOrigin } from "../../shared/src/mcp-context";
 import type { AppActor, MembershipSummary } from "@corgtex/shared";
-import type { ActionStatus, MeetingInsight, Prisma, Proposal } from "@prisma/client";
+import type { Action, ActionStatus, MeetingInsight, Prisma, Proposal } from "@prisma/client";
 import { appendEvents } from "./events";
 import { actorUserIdForWorkspace, requireWorkspaceMembership } from "./auth";
 import { recordAudit } from "./audit-trail";
@@ -526,8 +526,7 @@ function taskProposalLink(workspaceId: string, proposal?: Proposal) {
   return { id, title, version, revision, state: status === "OPEN" ? status : resolutionOutcome ?? status };
 }
 
-// Both composers hold the assigned Action. Keep the decision stable from
-// this read through completion and apply the same visibility test as detail.
+// Keep the decision stable through the write, using the same visibility test as detail.
 export async function requireTaskProposalRevision(
   tx: Prisma.TransactionClient, actor: AppActor, workspaceId: string, visibleProposalId: string | null, expected?: string,
 ) {
@@ -542,7 +541,33 @@ export async function requireTaskProposalRevision(
       current = taskProposalLink(workspaceId, records[0])?.revision;
     }
   }
-  invariant(current === expected, 409, "SOURCE_CHANGED", "Review the linked proposal before completing the task.");
+  invariant(current === expected, 409, "SOURCE_CHANGED", "Review the linked proposal before continuing.");
+}
+
+type TaskSourceRevisions = {
+  batchRevision?: string;
+  proposalRevision?: string;
+  practiceRevision?: string;
+};
+
+// Both acceptance and completion lock the Action first. Its version alone
+// cannot detect a changed ruling or a mandate expiring without a write.
+export async function requireTaskSourceRevisions(
+  tx: Prisma.TransactionClient, actor: AppActor, action: Action,
+  member: Pick<MembershipSummary, "id" | "role"> | null, review: TaskSourceRevisions,
+) {
+  const { workspaceId, proposalId } = action;
+  const shared = !action.isPrivate && action.status !== "DRAFT";
+  const origins = shared && (worldEnabledForWorkspace(workspaceId) || decisionWorkEnabled(actor))
+    ? await taskOrigins(workspaceId, action.id, actor, tx) : null;
+  await requireTaskBatchRevision(tx, actor, workspaceId, action.id, review.batchRevision, origins);
+  const practices = await taskPracticeLinks(actor, workspaceId, origins?.practices ?? [], tx);
+  invariant(practiceRevision(practices) === review.practiceRevision, 409, "SOURCE_CHANGED", "Review the current decision.");
+  const access = proposalId && member ? await resolveWorkspaceModuleAccess({
+    workspaceId, memberId: member.id, role: member.role, db: tx,
+  }) : null;
+  await requireTaskProposalRevision(tx, actor, workspaceId,
+    (access?.proposals ?? "none") === "none" ? null : proposalId, review.proposalRevision);
 }
 
 async function readAction(actor: AppActor, params: {
@@ -1130,11 +1155,8 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
   isPrivate?: boolean;
   completedVia?: string | null;
   evidenceDocumentIds?: string[] | null;
-  completionReview?: {
+  completionReview?: TaskSourceRevisions & {
     updatedAt: string;
-    batchRevision?: string;
-    proposalRevision?: string;
-    practiceRevision?: string;
     insertEvidence?: () => Promise<string>;
   };
   expectedVersion?: number;
@@ -1170,17 +1192,7 @@ async function updateActionRecord(actor: AppActor, params: ProducerLineageParams
         action.updatedAt.toISOString() === review.updatedAt && action.version === params.expectedVersion,
       409, "SOURCE_CHANGED", "Check the current Action before completing it.");
       const current = await requireWorkspaceOperation({ actor, workspaceId: params.workspaceId, operation: "update_action", tx });
-      const shared = !action.isPrivate && action.status !== "DRAFT";
-      const origins = shared && (worldEnabledForWorkspace(params.workspaceId) || decisionWorkEnabled(actor))
-        ? await taskOrigins(params.workspaceId, action.id, actor, tx) : null;
-      await requireTaskBatchRevision(tx, actor, params.workspaceId, action.id, review.batchRevision, origins);
-      const practices = await taskPracticeLinks(actor, params.workspaceId, origins?.practices ?? [], tx);
-      invariant(practiceRevision(practices) === review.practiceRevision, 409, "SOURCE_CHANGED", "Review the current decision.");
-      const access = action.proposalId && current ? await resolveWorkspaceModuleAccess({
-        workspaceId: params.workspaceId, memberId: current.id, role: current.role, db: tx,
-      }) : null;
-      await requireTaskProposalRevision(tx, actor, params.workspaceId,
-        (access?.proposals ?? "none") === "none" ? null : action.proposalId, review.proposalRevision);
+      await requireTaskSourceRevisions(tx, actor, action, current, review);
     }
 
     const data: Record<string, unknown> = {};

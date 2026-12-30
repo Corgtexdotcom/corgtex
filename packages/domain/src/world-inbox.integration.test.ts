@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@corgtex/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  actionRequestSource,
   createAction, createActionChecklistItem, deleteActionChecklistItem, getAction, returnActionToDraft, updateAction, updateActionChecklistItem,
 } from "./actions";
+import { runWithPracticeClock, submitPractice } from "./practices";
+import { createProposal, reopenProposal, resolveProposal } from "./proposals";
 import { reassignRole } from "./roles";
 import { seedCommitmentOrganizations } from "./testing/commitment-fixtures";
 import { readWorld, readWorldTask, readWorldUpdate, worldInboxSignal } from "./world";
@@ -95,6 +98,56 @@ describe("direct conversations and consensual action handoffs", () => {
     await expect(commandWorldInbox(owner.actor, workspaceId, {
       ...chat, requestId: randomUUID(), recipientId: owner.memberId,
     })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("requires a fresh review after expiry or a new ruling, but can replay a committed handoff", async () => {
+    vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+    vi.stubEnv("CORGTEX_PRACTICES", "1");
+    const [{ workspaceId, admin, owner, observer, partner }] = await seedCommitmentOrganizations(["startup"]);
+    const caseId = randomUUID(), endsAt = "2027-04-15T09:00:00.000Z";
+    const submit = (person: typeof owner, expectedVersion: number, step: Parameters<typeof submitPractice>[2]["step"]) =>
+      submitPractice(person.actor, workspaceId, { caseId, requestId: randomUUID(), expectedVersion, step });
+    await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
+    const proposal = await createProposal(admin.actor, { workspaceId, title: "Gate access", bodyMd: "Check in", isPrivate: false });
+    const link = { workspaceId, proposalId: proposal.id };
+    const adopt = (decisionMd: string) => resolveProposal(admin.actor, { ...link, outcome: "ADOPTED", decisionMd });
+    await adopt("Use the intercom");
+    const { action, sent, initial } = await runWithPracticeClock("2027-04-15T08:00:00.000Z", async () => {
+      await submit(admin, 0, { kind: "OPEN", method: "CONSENT", title: "Pickup", source: "Roster", terms: "Gate B",
+        fallback: "Gate A", leadId: owner.memberId, eligibleIds: [observer.memberId], endsAt });
+      await submit(observer, 1, { kind: "RESPOND", choice: "YES", evidence: "Available" });
+      await submit(owner, 2, { kind: "DECIDE", evidence: "Agreed" });
+      const action = await createAction(owner.actor, {
+        ...link, title: "Coordinate pickup", assigneeMemberId: owner.memberId, isPrivate: false,
+        source: { ...actionRequestSource("WEB_REQUEST", owner.actor.user.id, "own-work:" + randomUUID()), groupId: "practice:" + caseId },
+      });
+      const sent = await commandWorldInbox(owner.actor, workspaceId, {
+        kind: "OFFER", requestId: randomUUID(), recipientId: partner.memberId, body: "Confirm access",
+        actionId: action.id, expectedVersion: action.version, expectedUpdatedAt: action.updatedAt.toISOString(),
+      });
+      return { action, sent, initial: await readWorldTask(partner.actor, workspaceId, action.id) };
+    });
+    const replyCommand = reply("ACCEPT", sent.id);
+    const accept = (review?: typeof initial) => commandWorldInbox(partner.actor, workspaceId, {
+      ...replyCommand, expectedPracticeRevision: review?.practiceRevision, expectedProposalRevision: review?.proposal?.revision,
+    });
+    await runWithPracticeClock(endsAt, async () => {
+      const conflict = { status: 409, code: "SOURCE_CHANGED" };
+      await expect(accept()).rejects.toMatchObject(conflict);
+      await expect(accept(initial)).rejects.toMatchObject(conflict);
+      const expired = await readWorldTask(partner.actor, workspaceId, action.id);
+      expect(expired.practices).toMatchObject([{ phase: "EXPIRED" }]);
+      await reopenProposal(admin.actor, link);
+      await adopt("Call the desk instead");
+      await expect(accept(expired)).rejects.toMatchObject(conflict);
+      expect(await prisma.action.findUniqueOrThrow({ where: { id: action.id } })).toEqual(action);
+      const fresh = await readWorldTask(partner.actor, workspaceId, action.id);
+      const receipt = await accept(fresh);
+      await reopenProposal(admin.actor, link);
+      expect(await accept(fresh)).toEqual(receipt);
+      expect(await prisma.action.findUniqueOrThrow({ where: { id: action.id } }))
+        .toMatchObject({ assigneeMemberId: partner.memberId, version: action.version + 1 });
+    });
   });
 
   it("transfers the original action exactly once when the named recipient accepts", async () => {

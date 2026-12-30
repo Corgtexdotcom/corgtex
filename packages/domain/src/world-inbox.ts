@@ -1,7 +1,7 @@
 import { prisma, type AppActor } from "@corgtex/shared";
 import { Prisma, type Action, type WorldInboxEvent } from "@prisma/client";
 import { z } from "zod";
-import { updateAction } from "./actions";
+import { requireTaskSourceRevisions, updateAction } from "./actions";
 import { captureReadableDigestInputs } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
 import { taggedMemberName } from "./member-roster";
@@ -13,11 +13,11 @@ import { readableArtifactIds } from "./source-lineage";
 import { readWorkItemListSnapshot, type WorkItemReadRelease } from "./work-item-readable-page";
 import { acquireWorkItemAdvisoryLock } from "./work-item-versions";
 import { readWorldDirectory, requireWorldAccess, worldEnabledForWorkspace } from "./world-directory";
-import { requireTaskBatchRevision } from "./world-operations";
 
 type Tx = Prisma.TransactionClient;
 const id = z.string().trim().min(1).max(191).regex(/^[^\0]+$/);
 const uuid = z.string().uuid();
+const revision = z.string().regex(/^[a-f0-9]{64}$/).optional();
 const body = z.string().trim().max(2000).regex(/^[^\0]*$/);
 const viaRole = z.strictObject({ circleId: id, roleId: id }).optional();
 const command = z.discriminatedUnion("kind", [
@@ -27,7 +27,7 @@ const command = z.discriminatedUnion("kind", [
     expectedVersion: z.number().int().positive(), expectedUpdatedAt: z.iso.datetime().transform(s => new Date(s).toISOString()),
   }),
   z.strictObject({ kind: z.literal("ACCEPT"), requestId: uuid, offerId: uuid,
-    expectedBatchRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+    expectedBatchRevision: revision, expectedPracticeRevision: revision, expectedProposalRevision: revision }),
   z.strictObject({ kind: z.enum(["DECLINE", "WITHDRAW"]), requestId: uuid, offerId: uuid }),
 ]);
 const optionsSchema = z.strictObject({ peerId: id.optional(), before: uuid.optional() });
@@ -196,9 +196,11 @@ export async function commandWorldInbox(actor: AppActor, workspaceId: string, in
           LIMIT 1`;
         invariant(!open.length, 409, "OFFER_PENDING", "This colleague already has your offer.");
       } else {
-        // A client reply or delivery can change the brief without editing the Action.
-        // Check the recipient's view under the same locks as the assignment.
-        await requireTaskBatchRevision(tx, actor, workspaceId, actionId, data.expectedBatchRevision);
+        await requireTaskSourceRevisions(tx, actor, action, me, {
+          batchRevision: data.expectedBatchRevision,
+          practiceRevision: data.expectedPracticeRevision,
+          proposalRevision: data.expectedProposalRevision,
+        });
         // Keep the canonical writer's authorization, lineage, history, audit and outbox in this transaction.
         await updateAction(actor, { workspaceId, actionId, expectedVersion: actionVersion, assigneeMemberId: me.id, _tx: tx });
       }
