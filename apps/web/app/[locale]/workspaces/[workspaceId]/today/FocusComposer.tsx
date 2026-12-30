@@ -132,7 +132,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
         appendNote: drafts.note.trim(), expectedDiscussionRevision: detail.discussionRevision,
       }, item.updatedAt);
       if (intent === "step") return updateFocusTask(workspaceId, item.id, item.version, {
-        checklistItemId: detail.checklist.nextId!,
+        checklistItemId: detail.checklist.nextId!, ...resultSources(detail),
       }, item.updatedAt);
       if (intent === "edit") return updateFocusTask(workspaceId, item.id, item.version, changes, item.updatedAt);
       if (intent === "start") return updateFocusTask(workspaceId, item.id, item.version, { status: "IN_PROGRESS" }, item.updatedAt);

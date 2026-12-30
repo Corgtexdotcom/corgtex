@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@corgtex/shared";
-import { commandWorld, getAction, listPractices, readClientReplyHistory, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, resolveActionDuplicate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
+import { commandWorld, createActionChecklistItem, getAction, listPractices, readClientReplyHistory, readWorldMap, readWorldQuestion, readWorldTask, readWorldUpdate, resolveActionDuplicate, returnActionToDraft, submitAgentFeedback, submitPractice, updateAction } from "@corgtex/domain";
 import { readMemberDay } from "@/lib/member-day";
 import { publishOwnWork } from "@/lib/own-work";
 import { shortageTitle } from "@/lib/shortage-title";
@@ -182,12 +182,19 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
   const saved = await publishOwnWork({ workspaceId, memberId: admin.memberId, batchId, requestId: randomUUID(),
     title: "Check the order", bodyMd: "Confirm the remaining holds.", dueAt: "" });
   if (saved.status !== "saved") throw new Error("Missing follow-up");
+  const item = await createActionChecklistItem(admin.actor, {
+    workspaceId, actionId: saved.actionId, title: "Verify which pallet is on hold",
+  });
   const task = () => readWorldTask(admin.actor, workspaceId, saved.actionId);
   const before = await task();
-  const finish = (expectedBatchRevision?: string) => commandWorld(admin.actor, workspaceId, {
+  const step = (expectedBatchRevision?: string) => commandWorld(admin.actor, workspaceId, {
+    memberId: admin.memberId, command: { kind: "STEP", actionId: saved.actionId, checklistItemId: item.id,
+      expectedVersion: before.version, expectedUpdatedAt: before.updatedAt, expectedBatchRevision },
+  });
+  const finish = (expectedBatchRevision?: string, reviewed = before) => commandWorld(admin.actor, workspaceId, {
     memberId: admin.memberId, command: { kind: "COMPLETE", actionId: saved.actionId,
-      expectedBatchRevision, expectedVersion: before.version, expectedUpdatedAt: before.updatedAt,
-      expectedDiscussionRevision: before.discussionRevision, completedVia: "Reviewed the second hold." },
+      expectedBatchRevision, expectedVersion: reviewed.version, expectedUpdatedAt: reviewed.updatedAt,
+      expectedDiscussionRevision: reviewed.discussionRevision, completedVia: "Reviewed the second hold." },
   });
   expect(before.batches?.[0].stock).toMatchObject({ units: 35, order: { expected: 125, received: 125, held: 45 } });
   await submit({ kind: "resolve", batchId: first.id, version: 2, decision: "release", note: "Seal verified." });
@@ -197,6 +204,9 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
   const after = await task();
   expect(after.batches?.[0].stock?.order?.held).toBe(45);
   expect(after.batchRevision).not.toBe(before.batchRevision);
+  await expect(step()).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
+  await expect(step(before.batchRevision)).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
+  expect((await task()).next?.id).toBe(item.id);
   await expect(finish(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
   // Only the earlier lot moves. Supplier receipt and remaining holds stay the same.
   const delivery = { destination: "Cedar", eta: new Date(Date.now() + 3600000).toISOString() };
@@ -218,7 +228,10 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
       await expect(finish(arrived.batchRevision)).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
     }, { timeout: 10000 });
   }
-  await finish(arrived.batchRevision);
+  await step(arrived.batchRevision);
+  const checked = await task();
+  expect(checked).toMatchObject({ done: 1, total: 1 });
+  await finish(checked.batchRevision, checked);
 });
 
 it("keeps the exact reply that prompted shared work as the client conversation moves on", async () => {

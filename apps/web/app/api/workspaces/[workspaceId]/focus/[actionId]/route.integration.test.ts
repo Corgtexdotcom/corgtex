@@ -172,6 +172,28 @@ it("checks a new decision on the same proposal text before accepting a task resu
   await expect(saveDialog(current.proposal?.revision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
 });
 
+it("rechecks a gate decision before recording the same checklist step", async () => {
+  const { workspaceId, actionId, owner, partner, request, version } = await fixture();
+  await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
+  const proposal = await createProposal(partner.actor, {
+    workspaceId, title: "Delivery access", bodyMd: "Issue a gate pass.", isPrivate: false,
+  });
+  const link = { workspaceId, proposalId: proposal.id };
+  await updateAction(partner.actor, { ...link, actionId, expectedVersion: version });
+  const item = await createActionChecklistItem(owner.actor, { workspaceId, actionId, title: "Verify the driver" });
+  const before = await (await request("GET")).json();
+  const check = (expectedProposalRevision?: string) => request("PATCH", {
+    expectedVersion: before.version, expectedUpdatedAt: before.updatedAt, checklistItemId: item.id, expectedProposalRevision,
+  });
+  await returnProposalToDraft(partner.actor, link);
+  expect((await check(before.proposal.revision)).status).toBe(409);
+  const fresh = await (await request("GET")).json();
+  expect(fresh).toMatchObject({ updatedAt: before.updatedAt, proposal: null, checklist: { done: 0, nextId: item.id } });
+  expect((await check()).status).toBe(200);
+  expect((await check()).status).toBe(409);
+  expect((await (await request("GET")).json()).checklist.done).toBe(1);
+});
+
 it("works on one assigned action, with the same discussion, edits and completion note as Actions", async () => {
   const { workspaceId, actionId, owner, partner, request } = await fixture();
   await createActionChecklistItem(owner.actor, { workspaceId, actionId, title: "Call key holder" });
