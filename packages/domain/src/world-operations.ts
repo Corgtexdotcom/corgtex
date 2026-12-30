@@ -86,9 +86,10 @@ function stockDecision(batchId: string, version: number, command: unknown) {
 type TaskProgress = Pick<WorldBatch, "version" | "units" | "status" | "question"> & {
   stage: string; unit: string;
 };
+type OrderTotals = Pick<NonNullable<WorldBatch["receipts"]>["balance"], "scrap" | "shipped" | "delivered" | "inTransit">;
 type TaskStock = TaskProgress & {
   tracked: boolean; delivered: boolean; decision?: WorldBatch["stockDecision"];
-  order?: { expected: number; received: number; held: number; holdRevision?: string };
+  order?: OrderTotals & { expected: number; received: number; held: number; holdRevision?: string };
 };
 type TaskService = TaskProgress & Pick<WorldBatch, "canAct" | "proposedUnits" | "serviceUpdate" | "requestedChange" | "clientReplyAt"> & {
   minYield?: number;
@@ -145,37 +146,47 @@ async function taskSources(
   const physical = links.flatMap(({ id, stock }) => stock && stock.version > 1 ? [id] : []);
   if (!physical.length) return links;
 
-  // The parent is already locked on completion. Lock every earlier lot
-  // before filtering for holds so a new hold cannot race the final check.
-  const portions = await tx.$queryRaw<{
+  // One query for every linked split order, including its final receipt.
+  // Lock the contributing lots on completion, even if none are on hold.
+  const totals = await tx.$queryRaw<(OrderTotals & {
     id: string; expected: number; held: number; holds: string | null;
-  }[]>`
-    SELECT source AS id, MAX(expected) AS expected,
-      COALESCE(SUM(units) FILTER (WHERE held), 0)::int AS held,
-      string_agg(id || ':' || version, ',' ORDER BY id) FILTER (WHERE held) AS holds
-    FROM (
-      SELECT e."batchId" AS source, (original.command->>'units')::int AS expected,
-        lot.id, lot.version, lot.state->>'status' = 'held' AS held, (lot.state->>'units')::int AS units
+  })[]>`
+    WITH portions AS (
+      SELECT e."batchId" AS source, e."flowId", e.command->>'receiptBatchId' AS id
       FROM "WorldFlowEvent" e
-      JOIN "WorldFlowEvent" original ON original."workspaceId" = e."workspaceId" AND original."flowId" = e."flowId"
-        AND original."batchId" = e."batchId" AND original.version = 1 AND original.command->>'kind' = 'expect'
-      JOIN "WorldBatch" lot ON lot.id = e.command->>'receiptBatchId'
-        AND lot."workspaceId" = e."workspaceId" AND lot."flowId" = e."flowId"
       WHERE e."workspaceId" = ${workspaceId} AND e."batchId" = ANY(${physical}::text[])
         AND e.command->>'kind' = 'arrive' AND e.command->>'receiptBatchId' IS NOT NULL
-      ${lock ? Prisma.sql`ORDER BY lot.id FOR SHARE OF lot` : Prisma.empty}
-    ) earlier GROUP BY source`;
-  const orders = new Map(portions.map(row => [row.id, row]));
+    ), lots AS (
+      SELECT source, "flowId", id FROM portions
+      UNION SELECT source, "flowId", source FROM portions
+    )
+    SELECT source AS id, MAX(expected) AS expected, SUM(scrap)::int AS scrap,
+      COALESCE(SUM(units) FILTER (WHERE status = 'held'), 0)::int AS held,
+      string_agg(id || ':' || version, ',' ORDER BY id) FILTER (WHERE status = 'held') AS holds,
+      COALESCE(SUM(units) FILTER (WHERE status = 'shipped'), 0)::int AS shipped,
+      COALESCE(SUM(units) FILTER (WHERE status = 'shipped' AND delivered), 0)::int AS delivered,
+      COALESCE(SUM(units) FILTER (WHERE status = 'shipped' AND NOT delivered), 0)::int AS "inTransit"
+    FROM (
+      SELECT lots.source, (original.command->>'units')::int AS expected, stock.id, stock.version,
+        stock.state->>'status' AS status, (stock.state->>'units')::int AS units,
+        (stock.state->>'scrap')::int AS scrap, ${deliveryConfirmation} AS delivered
+      FROM lots
+      JOIN "WorldFlowEvent" original ON original."workspaceId" = ${workspaceId} AND original."flowId" = lots."flowId"
+        AND original."batchId" = lots.source AND original.version = 1 AND original.command->>'kind' = 'expect'
+      JOIN "WorldBatch" stock ON stock.id = lots.id
+        AND stock."workspaceId" = original."workspaceId" AND stock."flowId" = lots."flowId"
+      ${deliveryProofJoin("stock")}
+      ${lock ? Prisma.sql`ORDER BY stock.id FOR SHARE OF stock NOWAIT` : Prisma.empty}
+    ) stock GROUP BY source`;
+  const orders = new Map(totals.map(row => [row.id, row]));
   for (const { id, stock } of links) {
     const order = orders.get(id);
     if (!stock || !order) continue;
-    // Until arrival the parent carries only the balance. Afterwards it
-    // represents the final receipt and can itself be held or shipped.
-    const received = order.expected - (stock.status === "incoming" ? stock.units : 0);
-    const held = order.held + (stock.status === "held" ? stock.units : 0);
-    stock.order = { expected: order.expected, received, held,
+    const { expected, held, holds, scrap, shipped, delivered, inTransit } = order;
+    const received = expected - (stock.status === "incoming" ? stock.units : 0);
+    stock.order = { expected, received, held, scrap, shipped, delivered, inTransit,
       // Two different lots can be held for the same quantity.
-      ...(order.holds && { holdRevision: createHash("sha256").update(order.holds).digest("hex") }) };
+      ...(holds && { holdRevision: createHash("sha256").update(holds).digest("hex") }) };
   }
   return links;
 }
@@ -200,11 +211,16 @@ export async function requireTaskBatchRevision(
     const origins = linked === undefined ? await taskOrigins(workspaceId, actionId, actor, tx) : linked;
     if (origins?.batches.length) {
       const { batches, replyVersions } = origins;
-      await tx.$queryRaw`SELECT id FROM "WorldBatch"
-        WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE`;
+      // Dispatch can hold the lot while checking workspace access. Completion
+      // already holds workspace locks, so never wait on the opposite order.
       try {
+        await tx.$queryRaw`SELECT id FROM "WorldBatch"
+          WHERE "workspaceId" = ${workspaceId} AND id = ANY(${batches}::text[]) ORDER BY id FOR SHARE NOWAIT`;
         current = batchRevision(await taskSources(tx, actor, workspaceId, batches, replyVersions, true));
       } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && error.meta?.code === "55P03") {
+          throw new AppError(409, "SOURCE_CHANGED", "The linked work is being updated. Check it before completing the task.");
+        }
         if (!(error instanceof AppError && [403, 404].includes(error.status))) throw error;
       }
     }
@@ -385,14 +401,18 @@ export function deliveryProofJoin(alias: "b" | "stock") {
     AND proof.command->>'kind' = 'recordDeliveryProof'`;
 }
 
+// False means a tracked trip is still on the way. NULL has no tracking or proof.
+const deliveryConfirmation = Prisma.sql`CASE
+  WHEN stock.state->'delivery'->>'direction' = 'outbound' THEN stock.state->'delivery'->>'arrivedAt' IS NOT NULL
+  WHEN proof.id IS NOT NULL THEN true END`;
+
 async function deliveryBalance(tx: Tx, workspaceId: string, source: WorldBatch, flow: WorldFlow) {
   const rows = await tx.$queryRaw<{
     delivered: boolean | null;
     stage: number; status: WorldBatch["status"]; id: string; batches: bigint; units: bigint; scrap: bigint;
   }[]>`
     SELECT (state->>'stage')::int AS stage, state->>'status' AS status,
-      CASE WHEN state->'delivery'->>'direction' = 'outbound' THEN state->'delivery'->>'arrivedAt' IS NOT NULL
-        WHEN proof.id IS NOT NULL THEN true END AS delivered,
+      ${deliveryConfirmation} AS delivered,
       MIN(stock.id) AS id, COUNT(*) AS batches, SUM((state->>'units')::int) AS units, SUM((state->>'scrap')::int) AS scrap
     ${deliveryLots(workspaceId, source)}
     ${deliveryProofJoin("stock")}

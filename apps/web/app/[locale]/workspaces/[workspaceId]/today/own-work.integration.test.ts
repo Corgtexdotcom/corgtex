@@ -198,7 +198,27 @@ it("rechecks the earlier lots behind an order even when the final receipt has no
   expect(after.batches?.[0].stock?.order?.held).toBe(45);
   expect(after.batchRevision).not.toBe(before.batchRevision);
   await expect(finish(before.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
-  await finish(after.batchRevision);
+  // Only the earlier lot moves. Supplier receipt and remaining holds stay the same.
+  const delivery = { destination: "Cedar", eta: new Date(Date.now() + 3600000).toISOString() };
+  await submit({ kind: "advance", batchId: first.id, version: 3, units: 35, delivery });
+  const sent = await task();
+  expect(sent.batches?.[0].stock?.order).toMatchObject({
+    received: 125, held: 45, scrap: 10, shipped: 35, delivered: 0, inTransit: 35,
+  });
+  await expect(finish(after.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  await submit({ kind: "arrive", batchId: first.id, version: 4 });
+  const arrived = await task();
+  expect(arrived.batches?.[0].stock?.order).toMatchObject({ shipped: 35, delivered: 35, inTransit: 0 });
+  await expect(finish(sent.batchRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  // Neither a busy earlier lot nor a busy final receipt may stall the
+  // dispatcher or allow a completion with an unchecked balance.
+  for (const id of [first.id, batchId]) {
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "WorldBatch" WHERE "workspaceId" = ${workspaceId} AND id = ${id} FOR UPDATE`;
+      await expect(finish(arrived.batchRevision)).rejects.toMatchObject({ status: 409, code: "SOURCE_CHANGED" });
+    }, { timeout: 10000 });
+  }
+  await finish(arrived.batchRevision);
 });
 
 it("keeps the exact reply that prompted shared work as the client conversation moves on", async () => {

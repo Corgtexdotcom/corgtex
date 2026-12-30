@@ -133,6 +133,11 @@ describe("World production operations", () => {
     await submit(advance(batchId, 1, 50));
     const sent = await lot(owner);
     expect((await ledger())?.balance).toMatchObject({ due: 40, delivered: 0, shipped: 50, scrap: 10 });
+    const readOrder = () => taskBatchLinks(partner.actor, workspaceId, [order]);
+    const untracked = await readOrder();
+    expect(untracked[0].stock?.order).toMatchObject({
+      received: 60, held: 0, shipped: 50, scrap: 10, delivered: 0, inTransit: 0,
+    });
     await expect(submit({ ...proof, note: "  " })).rejects.toMatchObject({ status: 400 });
     await expect(submit({ ...proof, units: 25 })).rejects.toMatchObject({ status: 400 });
     // The fixture admin also holds this role. Expire it to exercise the override alone.
@@ -152,7 +157,10 @@ describe("World production operations", () => {
       items: [{ id: batchId, proofRecordedAt }] });
     const links = await taskBatchLinks(partner.actor, workspaceId, [batchId]);
     expect(links[0].stock).toMatchObject({ delivered: true, tracked: false, units: 50, version: 3 });
-    expect(JSON.stringify([links, await ledger(), await lot(partner)])).not.toContain(note);
+    const confirmed = await readOrder();
+    expect(confirmed[0].stock?.order).toMatchObject({ delivered: 50, inTransit: 0, shipped: 50 });
+    expect(batchRevision(confirmed)).not.toBe(batchRevision(untracked));
+    expect(JSON.stringify([confirmed, links, await ledger(), await lot(partner)])).not.toContain(note);
     await reassignRole(admin.actor, { workspaceId, roleId: stage.roleId!,
       fromMemberId: owner.memberId, toMemberId: partner.memberId });
     await expect(submit(proof)).rejects.toMatchObject({ status: 403 });
