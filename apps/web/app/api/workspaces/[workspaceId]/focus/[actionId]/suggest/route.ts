@@ -4,11 +4,12 @@ import { suggestFocusStep } from "@corgtex/domain";
 import { checkApiDemoGuard } from "@/lib/demo-guard";
 import { validateBody } from "@/lib/http";
 import { withWorkspaceRoute } from "@/lib/route-handler";
-import { requireLocalJson } from "../../input";
+import { focusSourceFields, requireLocalJson } from "../../input";
 
 export const dynamic = "force-dynamic";
 
 const request = z.strictObject({
+  ...focusSourceFields,
   expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(), locale: z.enum(["en", "es"]),
 });
 

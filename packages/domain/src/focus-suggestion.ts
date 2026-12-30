@@ -3,11 +3,12 @@ import { defaultModelGateway } from "@corgtex/models";
 import { checkRateLimit, env, prisma, RATE_LIMITS, type AppActor } from "@corgtex/shared";
 import { z } from "zod";
 import { readAssignedDiscussion, requireFocusMember } from "./action-focus";
+import { getAction, type ExpectedTaskSources } from "./actions";
 import { DigestReadRelease } from "./digest-lineage";
 import { AppError, invariant } from "./errors";
 import { createVariantModelControls } from "./variant-model-attempt";
 
-type Request = {
+type Request = ExpectedTaskSources & {
   workspaceId: string;
   actionId: string;
   expectedVersion: number;
@@ -166,6 +167,7 @@ export async function suggestFocusStep(actor: AppActor, input: Request) {
     const latest = await requireFocusMember(actor, workspaceId, tx);
     invariant(latest.canWrite && latest.id === member.id && latest.practiceEpoch === member.practiceEpoch,
       403, "FORBIDDEN", "Membership changed.");
+    invariant(latest.canReadProposals === member.canReadProposals, 409, "SOURCE_CHANGED", "Review the current proposal.");
     const current = await tx.action.findFirst({
       where: { ...where, version: action.version, updatedAt: action.updatedAt }, select: { id: true },
     });
@@ -177,6 +179,16 @@ export async function suggestFocusStep(actor: AppActor, input: Request) {
     // in their own read, outside the sealed snapshot of the original Action.
     const { recent } = await readAssignedDiscussion(actor, workspaceId, member, actionId);
     invariant(!recent.length, 409, "SOURCE_CHANGED", "Review the latest discussion.");
+    // A client correction or decision can arrive while the model is running.
+    // Re-read what this assignee can see. Never send the linked content to it.
+    const current = await getAction(actor, {
+      workspaceId, actionId, includeTaskSources: true, includeTaskProposal: member.canReadProposals,
+    });
+    invariant(current.taskBatchRevision === input.expectedBatchRevision &&
+      current.taskPracticeRevision === input.expectedPracticeRevision &&
+      current.taskProposal?.revision === input.expectedProposalRevision &&
+      !current.taskBatches?.some(({ service }) => service?.clientReplyAt && Date.parse(service.clientReplyAt) > action.updatedAt.getTime()),
+    409, "SOURCE_CHANGED", "Review the current brief.");
     await checkAssignment();
   };
   // A clipped source can omit a constraint or a later resolution.

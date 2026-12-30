@@ -14,7 +14,7 @@ import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
 import { FocusComposer } from "./FocusComposer";
-import { retainDrafts, replyNeedsReview, type FocusDraft, type FocusDrafts } from "./focus-draft";
+import { retainDrafts, replyChange, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
@@ -31,7 +31,7 @@ function TaskNotes({ detail, t, draft }: { detail: FocusDetail; t: FocusCopy; dr
   const last = detail.discussion.at(-1);
   const review = draft?.preview ? draft.preview.kind === "edit" && !draft.preview.reviewed :
     !!draft && (draft.intent === "complete" ? !!draft.resultRevision && draft.resultRevision !== detail.discussionRevision :
-      replyNeedsReview(draft, draft.intent, detail.discussionRevision));
+      !!replyChange(draft, draft.intent, detail));
   return <>
     {!body ? !last && !detail.checklist.total && <p>{t.noNotes}</p> :
       body.length <= 200 && body.split("\n").length <= 4 ? <p className={styles.note}>{body}</p> :
@@ -348,7 +348,8 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         <TaskNotes detail={current.detail} t={t} draft={draft} />
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
         {(current.detail.canEdit || current.detail.canDiscuss) &&
-          <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.canSuggest, busy].join("/")}
+          <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.batchRevision,
+            current.detail.practiceRevision, current.detail.proposal?.revision, current.detail.canSuggest, busy].join("/")}
             item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
             remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
               && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?

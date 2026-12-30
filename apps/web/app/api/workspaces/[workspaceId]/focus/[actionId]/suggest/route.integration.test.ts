@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  createAction, getAction, isFocusSuggestionAvailable, listDeliberationEntries, postDeliberationEntry, updateAction,
+  createAction, createProposal, getAction, isFocusSuggestionAvailable, listDeliberationEntries, postDeliberationEntry,
+  returnProposalToDraft, updateAction,
 } from "@corgtex/domain";
 import { defaultModelGateway } from "@corgtex/models";
 import { env, prisma, RATE_LIMITS } from "@corgtex/shared";
@@ -80,6 +81,29 @@ it.each(["initial request", "retry", "release"])("defers to a team reply at %s w
   expect(await response.text()).not.toMatch(/Market Hall|North Pier|draft/);
   expect(extract).toHaveBeenCalledTimes(phase === "initial request" ? 0 : 1);
   if (phase !== "initial request") expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(task);
+});
+
+it("withholds a suggestion when its linked decision is withdrawn during generation", async () => {
+  const { workspaceId, actionId, owner, partner, expectedVersion, request, extract } = await fixture();
+  await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
+  const proposal = await createProposal(partner.actor, {
+    workspaceId, title: "Access", bodyMd: "Medical staff only.", isPrivate: false,
+  });
+  const link = { workspaceId, proposalId: proposal.id };
+  await updateAction(partner.actor, { ...link, actionId, expectedVersion });
+  const current = await getAction(owner.actor, { workspaceId, actionId, includeTaskProposal: true });
+  const revision = { expectedVersion: current.version, expectedUpdatedAt: current.updatedAt.toISOString() };
+  expect((await request(revision)).status).toBe(409);
+  expect(extract).not.toHaveBeenCalled();
+  extract.mockImplementationOnce(async () => {
+    await returnProposalToDraft(partner.actor, link);
+    return prediction;
+  });
+  const response = await request({ ...revision, expectedProposalRevision: current.taskProposal?.revision });
+  expect(response.status).toBe(409);
+  expect(await response.text()).not.toMatch(/North Pier|Market Hall|Medical staff/);
+  expect(extract).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(extract.mock.calls[0][0].input)).toEqual(task);
 });
 
 it("prepares a team update from an actionable task without posting it or changing the task", async () => {

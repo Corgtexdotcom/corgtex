@@ -172,7 +172,7 @@ it("checks a new decision on the same proposal text before accepting a task resu
   await expect(saveDialog(current.proposal?.revision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
 });
 
-it("rechecks a gate decision before recording the same checklist step", async () => {
+it("rechecks a gate decision before posting a reply, appending notes or recording a step", async () => {
   const { workspaceId, actionId, owner, partner, request, version } = await fixture();
   await prisma.approvalPolicy.create({ data: { workspaceId, subjectType: "PROPOSAL", mode: "CONSENT", decisionWindowHours: 48 } });
   const proposal = await createProposal(partner.actor, {
@@ -182,13 +182,20 @@ it("rechecks a gate decision before recording the same checklist step", async ()
   await updateAction(partner.actor, { ...link, actionId, expectedVersion: version });
   const item = await createActionChecklistItem(owner.actor, { workspaceId, actionId, title: "Verify the driver" });
   const before = await (await request("GET")).json();
+  const draft = { expectedVersion: before.version, expectedUpdatedAt: before.updatedAt,
+    expectedDiscussionRevision: before.discussionRevision, expectedProposalRevision: before.proposal.revision };
+  const reply = { kind: "question", body: "Do we issue a pass?" };
+  expect((await request("POST", { ...draft, ...reply, expectedProposalRevision: undefined })).status).toBe(409);
   const check = (expectedProposalRevision?: string) => request("PATCH", {
     expectedVersion: before.version, expectedUpdatedAt: before.updatedAt, checklistItemId: item.id, expectedProposalRevision,
   });
   await returnProposalToDraft(partner.actor, link);
+  expect((await request("POST", { ...draft, ...reply })).status).toBe(409);
+  expect((await request("PATCH", { ...draft, appendNote: "Issue a pass." })).status).toBe(409);
   expect((await check(before.proposal.revision)).status).toBe(409);
   const fresh = await (await request("GET")).json();
-  expect(fresh).toMatchObject({ updatedAt: before.updatedAt, proposal: null, checklist: { done: 0, nextId: item.id } });
+  expect(fresh).toMatchObject({ updatedAt: before.updatedAt, proposal: null, body: before.body, discussion: [],
+    checklist: { done: 0, nextId: item.id } });
   expect((await check()).status).toBe(200);
   expect((await check()).status).toBe(409);
   expect((await (await request("GET")).json()).checklist.done).toBe(1);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Action, DeliberationEntry, FocusPlacement, Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
-import { requireTaskSourceRevisions, updateActionChecklistItem } from "./actions";
+import { requireTaskSourceRevisions, reviewedTaskSources, updateActionChecklistItem, type ExpectedTaskSources } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
@@ -151,10 +151,7 @@ export async function requireLockedAssignedAction(
 // assignment lock. The ordinary writer still checks checklist permissions.
 export async function completeFocusStep(
   tx: Tx, actor: AppActor, workspaceId: string, actionId: string,
-  input: {
-    checklistItemId: string; expectedVersion: number; expectedUpdatedAt: string;
-    expectedBatchRevision?: string; expectedPracticeRevision?: string; expectedProposalRevision?: string;
-  },
+  input: ExpectedTaskSources & { checklistItemId: string; expectedVersion: number; expectedUpdatedAt: string },
 ) {
   const { checklistItemId, expectedVersion, expectedUpdatedAt } = input;
   const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, expectedUpdatedAt);
@@ -168,11 +165,7 @@ export async function completeFocusStep(
   invariant(records[0]?.id === checklistItemId,
     409, "SOURCE_CHANGED", "The next step changed. Refresh the task.");
   // A receipt or a decision can change without moving the checklist.
-  await requireTaskSourceRevisions(tx, actor, action, member, {
-    batchRevision: input.expectedBatchRevision,
-    practiceRevision: input.expectedPracticeRevision,
-    proposalRevision: input.expectedProposalRevision,
-  });
+  await requireTaskSourceRevisions(tx, actor, action, member, reviewedTaskSources(input));
   await updateActionChecklistItem(actor, { workspaceId, checklistItemId, completed: true }, tx);
 }
 

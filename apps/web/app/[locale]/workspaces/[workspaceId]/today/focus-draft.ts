@@ -1,4 +1,4 @@
-import type { ResultSources } from "@/components/TaskSources";
+import { resultSources, sourceChangeMessage, type ResultSources } from "@/components/TaskSources";
 import type { Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
 import type { FocusDetail, Suggestion } from "./focus-task";
@@ -7,18 +7,23 @@ export type Message = Exclude<Intent, "edit" | "start" | "wait" | "step">;
 type Reply = "comment" | "question" | "call";
 type Prepared = { intent: "note" | "question"; original: string };
 type Preview = (Suggestion & { kind: "suggestion"; original: string })
-  | { kind: "edit"; draft: string; intent: "comment" | Prepared["intent"]; reviewed: boolean };
+  | { kind: "edit"; draft: string; intent: "comment" | Prepared["intent"]; reviewed: boolean; linkedChange?: boolean };
+
+export function replyBasis(detail: FocusDetail) {
+  return { expectedDiscussionRevision: detail.discussionRevision, ...resultSources(detail) };
+}
+type ReplyBasis = ReturnType<typeof replyBasis>;
 
 export type FocusDraft = {
   scope: string;
   intent?: Intent;
   messages?: Partial<Record<Message, string>>;
-  replyRevisions?: Partial<Record<Reply, string>>;
+  replyRevisions?: Partial<Record<Reply, ReplyBasis>>;
   resultRevision?: string;
   resultSources?: ResultSources;
   taskChanged?: boolean;
   preview?: Preview;
-  basis?: string;
+  basis?: ReplyBasis;
   prepared?: Prepared;
   title?: string;
   notes?: string;
@@ -27,10 +32,12 @@ export type FocusDraft = {
 
 // A member may edit several alternatives before choosing one. Reviewing one
 // must never mark a different reply as current.
-export function replyNeedsReview(draft: FocusDraft, intent: Intent | undefined, revision: string) {
-  if (intent !== "comment" && intent !== "question" && intent !== "call") return false;
+export function replyChange(draft: FocusDraft, intent: Intent | undefined, detail: FocusDetail) {
+  if (intent !== "comment" && intent !== "question" && intent !== "call") return;
   const basis = draft.replyRevisions?.[intent];
-  return !!basis && basis !== revision && !!draft.messages?.[intent]?.trim();
+  if (!basis || !draft.messages?.[intent]?.trim()) return;
+  if (sourceChangeMessage(basis, detail)) return "linked" as const;
+  if (basis.expectedDiscussionRevision !== detail.discussionRevision) return "discussion" as const;
 }
 
 type Assignment = Pick<FocusItem, "id" | "version" | "updatedAt">;
@@ -67,7 +74,8 @@ export function reconcileDraft(saved: FocusDraft, detail: FocusDetail, submitted
   // A lost acknowledgement can follow a committed reply. Never offer it again.
   if (submittedDiscussion && submittedDiscussion !== detail.discussionRevision) return;
   const { preview, prepared } = saved;
-  const changed = saved.basis !== undefined && saved.basis !== detail.discussionRevision;
+  const linkedChange = !!saved.basis && !!sourceChangeMessage(saved.basis, detail);
+  const changed = linkedChange || (saved.basis !== undefined && saved.basis.expectedDiscussionRevision !== detail.discussionRevision);
   const assistOff = preview?.kind === "suggestion" && !detail.canSuggest;
   const noteDenied = !detail.canEdit && (preview?.intent === "note" || prepared?.intent === "note");
   if (!changed && !assistOff && !noteDenied) return saved;
@@ -87,7 +95,7 @@ export function reconcileDraft(saved: FocusDraft, detail: FocusDetail, submitted
   return {
     ...saved, messages, replyRevisions, prepared: undefined,
     intent: prepared?.intent === saved.intent ? undefined : saved.intent,
-    basis: edited ? detail.discussionRevision : undefined,
-    preview: edited ? { kind: "edit", reviewed: false, draft, intent } : undefined,
+    basis: edited ? replyBasis(detail) : undefined,
+    preview: edited ? { kind: "edit", reviewed: false, draft, intent, ...(linkedChange && { linkedChange }) } : undefined,
   };
 }

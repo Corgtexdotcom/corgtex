@@ -1,5 +1,6 @@
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusDetail } from "./focus-task";
+import { replyAfterNote } from "@/components/world/client-reply";
 import type { FocusItem } from "./focus-order";
 
 type Preparation = { intent: Intent; draft?: string; reason?: string };
@@ -32,7 +33,7 @@ export function prepareFocus(item: FocusItem, detail: FocusDetail, t: FocusCopy,
       if (last.body.includes("?")) return { intent: "comment" };
     }
   }
-  if (detail.canDiscuss && !last) {
+  if (detail.canDiscuss && !last && !replyAfterNote(detail.batches, detail.updatedAt)) {
     const dependency = (detail.body?.trim() || item.title).match(/^(?:waiting (?:on|for)|awaiting|blocked by|en espera de|pendiente de recibir)\s+(.+)$/iu);
     const subject = dependency && statement(dependency[1]);
     if (subject) return { intent: "question", reason: t.pending, draft: t.followUp + subject + "?" };

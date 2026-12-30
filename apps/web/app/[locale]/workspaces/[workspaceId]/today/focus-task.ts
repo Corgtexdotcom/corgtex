@@ -1,4 +1,4 @@
-import type { ResultSources } from "@/components/TaskSources";
+import { resultSources, type ResultSources } from "@/components/TaskSources";
 import type { WorldTask } from "@corgtex/domain";
 import { queueEndpoint } from "./focus-order";
 
@@ -52,7 +52,8 @@ export type Suggestion = { draft: string; quote: string; reason: string; intent?
 export async function suggestStep(workspaceId: string, task: FocusDetail, locale: string, signal: AbortSignal): Promise<Suggestion> {
   const result = await request(workspaceId, task.id, {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ expectedVersion: task.version, expectedUpdatedAt: task.updatedAt, locale: locale === "es" ? "es" : "en" }),
+    body: JSON.stringify({ expectedVersion: task.version, expectedUpdatedAt: task.updatedAt, locale: locale === "es" ? "es" : "en",
+      ...resultSources(task) }),
   }, "/suggest");
   if ((result?.intent !== undefined && result.intent !== "comment") ||
     ![result?.draft, result?.quote, result?.reason].every(value => typeof value === "string" && value.trim())) {
@@ -86,7 +87,7 @@ export function updateFocusTask(
 
 export function postFocusReply(
   workspaceId: string, actionId: string, kind: "question" | "call" | "comment", body: string,
-  expectedVersion: number, expectedUpdatedAt: string, expectedDiscussionRevision: string,
+  expectedVersion: number, expectedUpdatedAt: string, basis: ResultSources & { expectedDiscussionRevision: string },
 ) {
-  return write(workspaceId, actionId, "POST", { kind, body: body.trim(), expectedVersion, expectedUpdatedAt, expectedDiscussionRevision });
+  return write(workspaceId, actionId, "POST", { kind, body: body.trim(), expectedVersion, expectedUpdatedAt, ...basis });
 }
