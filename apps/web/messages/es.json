@@ -459,6 +459,7 @@
     "resultBatchChanged": "El lote cambió. Comprueba su estado actual y revisa tu resultado.",
     "resultTaskChanged": "La tarea cambió. Revisa los pasos y tu resultado antes de terminar.",
     "checkSteps": "Revisa los pasos actuales antes de continuar.",
+    "stepChanged": "No se guardó el paso. Revisa la lista y el trabajo vinculado antes de volver a intentarlo.",
     "stepDone": "Paso completado",
     "step": "Completar paso",
     "focus": "Abrir en Enfoque",

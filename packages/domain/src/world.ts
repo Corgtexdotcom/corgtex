@@ -20,16 +20,15 @@ const query = z.strictObject({
   watch: z.uuid().optional(), receiptPage: page, holdPage: page, verifyRequest: z.uuid().optional(),
 });
 export const worldRequest = z.strictObject({ memberId: id, command: z.looseObject({ kind: id }) });
+const revision = z.string().regex(/^[a-f0-9]{64}$/).optional();
 const taskRevision = z.strictObject({
   actionId: id, expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime(),
+  expectedBatchRevision: revision, expectedPracticeRevision: revision, expectedProposalRevision: revision,
 });
 const stepCommand = taskRevision.extend({ kind: z.literal("STEP"), checklistItemId: id });
 const completion = taskRevision.extend({
   kind: z.literal("COMPLETE"), completedVia: z.string().trim().min(1).max(2000).optional(),
-  expectedPracticeRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  expectedProposalRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  expectedBatchRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  expectedDiscussionRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedDiscussionRevision: revision,
 });
 
 // Clients compare this value only to discard stale views. The server always

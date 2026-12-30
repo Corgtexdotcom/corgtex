@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Action, DeliberationEntry, FocusPlacement, Prisma } from "@prisma/client";
 import { getMcpOrigin, getSupportAuthorizationContext, prisma, type AppActor } from "@corgtex/shared";
-import { updateActionChecklistItem } from "./actions";
+import { requireTaskSourceRevisions, updateActionChecklistItem } from "./actions";
 import { requireWorkspaceOperation } from "./agent-operation-authorization";
 import { isGlobalOperator } from "./auth";
 import { captureReadableDigestInputs, DigestReadRelease } from "./digest-lineage";
@@ -42,7 +42,7 @@ export async function requireFocusMember(actor: AppActor, workspaceId: string, d
   const context = await gatherModuleAccessContext({ workspaceId, memberId: member.id, role: member.role, db });
   const access = resolveAllModuleAccess(context, getModuleManifests());
   invariant((access.actions ?? "none") !== "none", 403, "FORBIDDEN", "Work is unavailable.");
-  return { id: member.id, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo",
+  return { id: member.id, role: member.role, practiceEpoch: member.practiceEpoch, canWrite: member.workspace.slug !== "jnj-demo",
     canReadCircles: (access.circles ?? "none") !== "none",
     canReadProposals: (access.proposals ?? "none") !== "none" };
 }
@@ -151,10 +151,13 @@ export async function requireLockedAssignedAction(
 // assignment lock. The ordinary writer still checks checklist permissions.
 export async function completeFocusStep(
   tx: Tx, actor: AppActor, workspaceId: string, actionId: string,
-  input: { checklistItemId: string; expectedVersion: number; expectedUpdatedAt: string },
+  input: {
+    checklistItemId: string; expectedVersion: number; expectedUpdatedAt: string;
+    expectedBatchRevision?: string; expectedPracticeRevision?: string; expectedProposalRevision?: string;
+  },
 ) {
   const { checklistItemId, expectedVersion, expectedUpdatedAt } = input;
-  await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, expectedUpdatedAt);
+  const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, expectedVersion, expectedUpdatedAt);
   const pending = await tx.actionChecklistItem.findMany({
     where: { workspaceId, actionId, completedAt: null },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
@@ -164,6 +167,12 @@ export async function completeFocusStep(
   });
   invariant(records[0]?.id === checklistItemId,
     409, "SOURCE_CHANGED", "The next step changed. Refresh the task.");
+  // A receipt or a decision can change without moving the checklist.
+  await requireTaskSourceRevisions(tx, actor, action, member, {
+    batchRevision: input.expectedBatchRevision,
+    practiceRevision: input.expectedPracticeRevision,
+    proposalRevision: input.expectedProposalRevision,
+  });
   await updateActionChecklistItem(actor, { workspaceId, checklistItemId, completed: true }, tx);
 }
 

@@ -21,7 +21,7 @@ type Move = "skip" | Placement;
 type Outcome = Move | Exclude<Intent, "wait">;
 type Panel = "card" | "queue";
 type TaskCheck = { id: string; submittedDiscussion?: string; restoreQueue?: boolean };
-type FocusError = { code: "stale" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted" | "queueInterrupted"; check?: TaskCheck };
+type FocusError = { code: "stale" | "stepChanged" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted" | "queueInterrupted"; check?: TaskCheck };
 type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
 type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
@@ -57,6 +57,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
   const locale = useLocale();
   const format = useFormatter();
   const day = useTranslations("memberDay");
+  const work = useTranslations("worldWork");
   const t = focusCopy(locale);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [panel, setPanel] = useState<Panel>("card");
@@ -201,7 +202,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     };
   }, [refresh, selected, updated, snapshot, error]);
 
-  function invalidate(code: "unavailable" | "stale") {
+  function invalidate(code: "unavailable" | "stale" | "stepChanged") {
     reading.current?.abort();
     reading.current = null;
     if (code === "unavailable") setDrafts({});
@@ -209,7 +210,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     setPanel("card");
     setNotice(undefined);
     setBusy(false);
-    setError({ code, check: code === "stale" && selected ? { id: selected } : undefined });
+    setError({ code, check: code !== "unavailable" && selected ? { id: selected } : undefined });
   }
 
   async function save(outcome: Outcome, write: () => Promise<void>) {
@@ -234,7 +235,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     } catch (err) {
       const code = err instanceof Error ? err.message : "unknown";
       if (code === "stale" || code === "unavailable") {
-        invalidate(code);
+        invalidate(code === "stale" && outcome === "step" ? "stepChanged" : code);
       } else if (code === "invalid") setError({ code });
       else setError({ code: "unknown", check: {
         id: current.item.id,
@@ -296,7 +297,8 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
     <div role="status" className={styles.notice} data-focus-notice={!busy ? notice : undefined}>
       {busy ? (writing.current ? t.saving : t.loading) : notice && t.notice[notice]}
     </div>
-    {error && <p role="alert" className="form-message form-message-error">{t[error.code]}{" "}
+    {error && <p role="alert" className="form-message form-message-error">
+      {error.code === "stepChanged" ? work("stepChanged") : t[error.code]}{" "}
       {error.check ? <button type="button" className={styles.link} data-check-task disabled={busy}
         onClick={() => void refresh({ recheck: error.check })}>{error.check.restoreQueue ? t.retry : t.check}</button> :
         error.code !== "invalid" && <a href={base + "/today?focus=1"}>{error.code === "removed" ? t.mine : t.retry}</a>}

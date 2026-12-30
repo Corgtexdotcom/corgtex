@@ -68,13 +68,14 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
 // Content versions do not increment when only the lifecycle state changes.
 const revision = { expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime() };
 const thread = z.string().regex(/^[a-f0-9]{64}$/);
+const sources = { expectedBatchRevision: thread.optional(), expectedProposalRevision: thread.optional(),
+  expectedPracticeRevision: thread.optional() };
 const changes = z.union([
   z.strictObject({ ...revision, appendNote: z.string().trim().min(1).max(2000), expectedDiscussionRevision: thread }),
-  z.strictObject({ ...revision, checklistItemId: z.string().trim().min(1) }),
+  z.strictObject({ ...revision, ...sources, checklistItemId: z.string().trim().min(1) }),
   z.strictObject({ ...revision, status: z.literal("IN_PROGRESS") }),
-  z.strictObject({ ...revision, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
-    expectedDiscussionRevision: thread.optional(), expectedBatchRevision: thread.optional(), expectedProposalRevision: thread.optional(),
-    expectedPracticeRevision: thread.optional() }),
+  z.strictObject({ ...revision, ...sources, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
+    expectedDiscussionRevision: thread.optional() }),
   z.strictObject({
     ...revision,
     title: z.string().trim().min(1).optional(),

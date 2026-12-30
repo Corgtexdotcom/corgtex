@@ -539,9 +539,11 @@ export function World({ initial, api, base, focusEnabled, actionId, flowPage = 1
         const changed = kind === "AGENT_REPLY" && needsRefresh && result.error?.code !== "BUDGET_EXCEEDED";
         const refreshed = needsRefresh && await refresh(pages);
         if (completionId && needsRefresh && !refreshed) forgetTask(completionId);
-        if (stepActionId && needsRefresh && !refreshed) setTaskRefresh(previous => previous + 1);
+        // Refreshing the directory alone cannot pick up a linked change
+        // when the Action and its next step are still the same.
+        if (stepActionId && needsRefresh) setTaskRefresh(previous => previous + 1);
         if (stepActionId && response.status === 409) {
-          setNotice({ error: true, stale: true, text: work(refreshed ? "checkSteps" : "staleTask") });
+          setNotice({ error: true, stale: true, text: work(refreshed ? "stepChanged" : "staleTask") });
           return null;
         }
         const workCommand = offerId || kind === "CHAT" || kind === "OFFER" || kind === "COMPLETE" || kind === "STEP";

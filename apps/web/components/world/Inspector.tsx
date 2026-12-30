@@ -493,7 +493,7 @@ function Task({ data, index, focus, go, send, busy, base, focusEnabled, api, tas
         {current.next && <h3>{current.next.title}</h3>}
         {task.canComplete && current.next && current.stepsEnabled &&
           <button className={s.primary} disabled={busy} onClick={() => send({ kind: "STEP", ...actionRevision(task),
-            checklistItemId: current.next!.id }, t("stepDone"))}><Check size={16} />{t("step")}</button>}
+            checklistItemId: current.next!.id, ...resultSources(current) }, t("stepDone"))}><Check size={16} />{t("step")}</button>}
       </div>}
       {task.due && <p>{t("taskDue")} <time dateTime={task.due}>{taskDate(task.due, locale)}</time></p>}
       <div className={s.row}>
