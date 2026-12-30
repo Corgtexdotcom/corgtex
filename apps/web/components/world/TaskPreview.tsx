@@ -3,7 +3,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { TaskProposal } from "../TaskProposal";
 import { HandoffReplyNotice } from "../TaskHandoff";
-import { TaskSources } from "../TaskSources";
+import { resultSources, TaskSources, type ResultSources } from "../TaskSources";
 import type { Data } from "./model";
 import { watchVisiblePage } from "./revalidate";
 import s from "./world.module.css";
@@ -70,6 +70,15 @@ export function TaskPreview({ taskId, base, detail, composing, noteAt }: {
 }) {
   const t = useTranslations("worldWork");
   const { current, stale, failed } = detail;
+  // The offer stays open across refreshes. A new ruling can have the
+  // same title, text version and status as the one the recipient saw.
+  const [opened, setOpened] = useState<ResultSources>();
+  useEffect(() => {
+    if (!composing && current && !opened) setOpened(resultSources(current));
+  }, [composing, current, opened]);
+  const changedProposal = current && opened && opened.expectedProposalRevision !== current.proposal?.revision;
+  const changedDecision = current && opened && opened.expectedPracticeRevision !== current.practiceRevision;
+  const inactive = current?.practices?.some(practice => practice.phase !== "ACTIVE");
   const notes = current?.body?.trim();
   const summary = notes && notes.length > 240 ? <details className={s.preview} data-task-preview={taskId}>
     <summary>{t("taskNotes")} · {notes.slice(0, 180)}…</summary>
@@ -82,7 +91,11 @@ export function TaskPreview({ taskId, base, detail, composing, noteAt }: {
   </div>;
   return <>
     {summary}
+    {changedProposal && <strong className={s.overdue} role="status">{t("offerProposalChanged")}</strong>}
     {base && current?.proposal && <TaskProposal base={base} proposal={current.proposal} newTab />}
+    {!composing && (inactive || changedDecision) && <strong className={s.overdue} role="status">
+      {t(inactive ? "offerInactiveDecision" : "offerDecisionChanged")}
+    </strong>}
     {base && current && <TaskSources base={base} practices={current.practices}
       batches={current.batches} reviews={current.reviews} newTab />}
     {noteAt && <HandoffReplyNotice batches={current?.batches} createdAt={noteAt} />}
