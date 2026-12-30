@@ -27,4 +27,12 @@ a.batch {
 }
 .progress[data-held], .progress[data-newer-reply] { border-color: var(--warning); }
 .progress span { display: block; margin-top: 4px; }
+.progress .totals > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.totals .shipped { border-top: 1px solid var(--line); padding-top: 4px; font-weight: 600; }
+.totals .shipped ~ span { padding-inline-start: 12px; }
 .batch svg { flex-shrink: 0; }

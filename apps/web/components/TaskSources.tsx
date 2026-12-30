@@ -62,6 +62,24 @@ function ServiceProgress({ service, newer }: { service: Service; newer: boolean 
   </span>;
 }
 
+function OrderProgress({ order }: { order: NonNullable<Stock["order"]> }) {
+  const t = useTranslations("world");
+  const count = useFormatter().number;
+  const { received, held, scrap, shipped, delivered, inTransit } = order;
+  if (!scrap && !shipped) return null;
+  const untracked = shipped - delivered - inTransit;
+  return <span className={styles.totals}>
+    <span>{t("inProgress")} <b>{count(received - held - scrap - shipped)}</b></span>
+    {scrap > 0 && <span>{t("lost")} <b>{count(scrap)}</b></span>}
+    {shipped > 0 && <>
+      <span className={styles.shipped}>{t("shipped")} <b>{count(shipped)}</b></span>
+      <span>{t("delivered")} <b>{count(delivered)}</b></span>
+      {inTransit > 0 && <span>{t("transit")} <b>{count(inTransit)}</b></span>}
+      {untracked > 0 && <span>{t("noTrack")} <b>{count(untracked)}</b></span>}
+    </>}
+  </span>;
+}
+
 function ReceiptProgress({ stock, inbound }: { stock: Stock; inbound: Link["inbound"] }) {
   const world = useTranslations("world");
   const count = useFormatter().number;
@@ -72,6 +90,7 @@ function ReceiptProgress({ stock, inbound }: { stock: Stock; inbound: Link["inbo
     {order && <span className={styles.progress} data-order-balance data-held={order.held > 0 || undefined}>
       <strong>{world("arrivedPart", { count: count(order.received), expected: count(order.expected), unit })}</strong>
       {world("orderHeld", { count: count(order.held), unit })}
+      <OrderProgress order={order} />
     </span>}
     {(inbound?.carrier || status) && <span className={styles.inbound}>
       {inbound?.carrier && <bdi>{inbound.carrier}</bdi>}
