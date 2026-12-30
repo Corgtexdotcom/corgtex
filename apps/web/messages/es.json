@@ -309,6 +309,7 @@
     "firstOrSecond": "Elige la primera o la segunda llegada.",
     "future": "Elige una hora local de llegada válida en el futuro.",
     "newTime": "Elige una hora de llegada distinta.",
+    "orderHeld": "{count} {unit} en pausa",
     "arrivedPart": "Recepción de {count} de {expected} {unit}",
     "duePart": "{count} por recibir",
     "dueAt": "Se esperan {count} {unit} en {stage}",

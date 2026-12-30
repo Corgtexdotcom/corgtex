@@ -62,17 +62,36 @@ function ServiceProgress({ service, newer }: { service: Service; newer: boolean 
   </span>;
 }
 
+function ReceiptProgress({ stock, inbound }: { stock: Stock; inbound: Link["inbound"] }) {
+  const world = useTranslations("world");
+  const count = useFormatter().number;
+  const { order, unit } = stock;
+  const status = inbound?.due ? world("duePart", { count: `${count(inbound.due)} ${unit}` })
+    : inbound && !order ? world("receivedStatus") : undefined;
+  return <>
+    {order && <span className={styles.progress} data-order-balance data-held={order.held > 0 || undefined}>
+      <strong>{world("arrivedPart", { count: count(order.received), expected: count(order.expected), unit })}</strong>
+      {world("orderHeld", { count: count(order.held), unit })}
+    </span>}
+    {(inbound?.carrier || status) && <span className={styles.inbound}>
+      {inbound?.carrier && <bdi>{inbound.carrier}</bdi>}
+      {inbound?.carrier && status && " · "}{status}
+    </span>}
+  </>;
+}
+
 function StockProgress({ stock }: { stock: Stock }) {
   const world = useTranslations("world");
   const day = useTranslations("memberDay");
   const format = useFormatter();
-  if (stock.status === "incoming") return null; // The inbound line already shows the outstanding quantity.
+  if (stock.status === "incoming") return null;
   const decision = stock.decision;
   const status = stock.status === "held" ? world("paused") :
     stock.status === "rejected" ? world("rejected") :
     stock.status === "shipped" ? world(stock.tracked ? (stock.delivered ? "delivered" : "transit") : stock.delivered ? "documented" : "untracked") :
     decision ? day(decision.kind === "release" ? "stockReleased" : "stockRework") : world("inProgress");
   return <span className={styles.progress} data-held={stock.status === "held" || undefined}>
+    {stock.order && <strong>{world("finalLot")}</strong>}
     <strong>{status}{stock.units > 0 && <> · {format.number(stock.units)} <bdi>{stock.unit}</bdi></>}</strong>
     <bdi>{stock.stage}</bdi>
     {(stock.question || decision) && <span dir="auto">{stock.question ?? decision?.note}</span>}
@@ -85,9 +104,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
 }) {
   const t = useTranslations("actions");
   const day = useTranslations("memberDay");
-  const world = useTranslations("world");
   const phase = useTranslations("practices.phase");
-  const format = useFormatter();
   const target = newTab ? { target: "_blank", rel: "noopener noreferrer" } : {};
   return <>
     {reviews?.map((review, index) => (
@@ -117,12 +134,7 @@ export function TaskSources({ base, batches, practices, reviews, newTab }: {
         <span><strong dir="auto">{batch.label} · {batch.supplier}</strong>
           {version && <strong>{day("linkedReply", { version })}</strong>}
           {batch.stock && <LotReference batchId={batch.id} />}
-          {batch.inbound && <span className={styles.inbound}>
-            {batch.inbound.carrier && <><bdi>{batch.inbound.carrier}</bdi> · </>}
-            {batch.inbound.due > 0
-              ? world("duePart", { count: `${format.number(batch.inbound.due)} ${batch.inbound.unit}` })
-              : world("receivedStatus")}
-          </span>}
+          {batch.stock && <ReceiptProgress stock={batch.stock} inbound={batch.inbound} />}
           {batch.service && <ServiceProgress service={batch.service} newer={newer} />}
           {batch.stock && <StockProgress stock={batch.stock} />}
           {newer ? t(newTab ? "checkWithTeamTab" : "checkWithTeam") : t(newTab ? "openInWorldTab" : "openInWorld")}</span>
