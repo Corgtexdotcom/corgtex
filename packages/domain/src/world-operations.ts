@@ -4,6 +4,7 @@ import { Prisma, type WorldFlowEvent } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type AppActor } from "@corgtex/shared";
 import { AppError, invariant } from "./errors";
+import { retryWorldRead } from "./world-read";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { readableArtifactIds } from "./source-lineage";
 import { batchPrefix, openShortages, recentFollowUps, replyFollowUps, replyPrefix, shortagePrefix, taskOrigins } from "./task-origins";
@@ -259,7 +260,7 @@ export async function requireShortageSource(
 export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: string[], replies?: Map<string, number[]>) {
   if (!ids.length || !worldEnabledForWorkspace(workspaceId)) return [];
   try {
-    return await prisma.$transaction(async tx => {
+    return await retryWorldRead(() => prisma.$transaction(async tx => {
       const links = await taskSources(tx, actor, workspaceId, ids, replies);
       const updates = await serviceUpdates(tx, workspaceId, links.flatMap(link => link.service ? [link.id] : []));
       for (const { id, service } of links) {
@@ -281,7 +282,7 @@ export async function taskBatchLinks(actor: AppActor, workspaceId: string, ids: 
         else stock.delivered = worldOperationCommand.safeParse(latest.get(id)).data?.kind === "recordDeliveryProof";
       }
       return links;
-    }, { isolationLevel: "RepeatableRead" });
+    }, { isolationLevel: "RepeatableRead" }));
   } catch (error) {
     if (error instanceof AppError && [403, 404].includes(error.status)) return [];
     throw error;

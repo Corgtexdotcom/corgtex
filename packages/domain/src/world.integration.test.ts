@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@corgtex/shared";
+import * as directory from "./world-directory";
 import { createAction, createActionChecklistItem, getAction } from "./actions";
 import { postDeliberationEntry, updateDeliberationEntry } from "./deliberation";
 import { reassignRole } from "./roles";
@@ -31,6 +34,24 @@ describe("workspace world transport", () => {
     } })).rejects.toMatchObject({ status: 404 });
     vi.stubEnv("CORGTEX_WORLD", "1");
     expect((await worldInboxSignal(partner.actor, workspaceId)).event).toBeNull();
+  });
+
+  it("checks the session again after a role signal encounters a serialization failure", async () => {
+    const [{ workspaceId, observer, owner }] = await seedCommitmentOrganizations(["startup"]);
+    const role = (await readWorld(observer.actor, workspaceId)).roles.find(r => r.memberIds.includes(owner.memberId))!;
+    const watch = vi.spyOn(directory, "readWorldDirectory").mockImplementationOnce(async () => {
+      await prisma.member.update({ where: { id: observer.memberId }, data: { isActive: false } });
+      throw new Prisma.PrismaClientKnownRequestError("Concurrent change", {
+        code: "P2010", clientVersion: "test", meta: { code: "40001" },
+      });
+    });
+    try {
+      await expect(worldInboxSignal(observer.actor, workspaceId, undefined, { circleId: role.circleId, roleId: role.id }))
+        .rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
+      expect(watch).toHaveBeenCalledTimes(1);
+    } finally {
+      watch.mockRestore();
+    }
   });
 
   it("signals only a visible role's revision through transfer, expiry and loss of visibility", async () => {

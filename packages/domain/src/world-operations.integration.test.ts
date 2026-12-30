@@ -279,6 +279,36 @@ describe("World production operations", () => {
     expect((await selected(owner))?.assignedStock).toBeUndefined();
   });
 
+  it("rechecks the holder if their assignment expires during the task source read", async () => {
+    const { workspaceId, admin, owner, create } = await fixture();
+    const { flowId } = await command(admin.actor, workspaceId, { ...create, finish: "complete" });
+    const { batchId } = await command(owner.actor, workspaceId, receive(flowId));
+    if (!batchId) throw new Error("Missing request");
+    const readLinks = () => taskBatchLinks(owner.actor, workspaceId, [batchId]);
+    expect((await readLinks())[0].service?.canAct).toBe(true);
+
+    let pending: ReturnType<typeof readLinks> | undefined;
+    const blocked = await prisma.$transaction(async tx => {
+      await tx.roleAssignment.update({
+        where: { roleId_memberId: { roleId: create.stages[0].roleId!, memberId: owner.memberId } },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      pending = readLinks();
+      // Commit only once the reader has already acquired its old snapshot.
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const [wait] = await tx.$queryRaw<{ blocked: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+        if (wait.blocked) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    }, { timeout: 10_000 });
+    const links = await pending;
+    expect(blocked).toBe(true);
+    expect(links).toMatchObject([{ id: batchId, service: { canAct: false } }]);
+  });
+
   it("carries corrections and responses between the current service roles until completion", async () => {
     const { workspaceId, admin, owner, partner, create } = await fixture();
     const { flowId } = await command(admin.actor, workspaceId, {
