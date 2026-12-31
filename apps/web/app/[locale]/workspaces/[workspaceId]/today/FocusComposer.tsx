@@ -6,7 +6,7 @@ import { ReplyChoices } from "@/components/ReplyChoices";
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
 import { postFocusReply, suggestStep, updateFocusTask, type FocusDetail } from "./focus-task";
-import { replyBasis, replyChange, type FocusDraft, type Message } from "./focus-draft";
+import { bindPreparation, replyBasis, replyChange, type FocusDraft, type Message } from "./focus-draft";
 import type { Preparation } from "./focus-preparation";
 import styles from "./focus.module.css";
 
@@ -151,7 +151,7 @@ export function FocusComposer({ item, detail, preparation, workspaceId, locale, 
     }}>
     {(canAssist || preview) && <div className={styles.assist}>
       {preview ? <button type="button" className={styles.link} data-dismiss-suggestion
-        onClick={() => edit({ preview: undefined })}>{t.back}</button> :
+        onClick={() => edit(bindPreparation({ ...draft, preview: undefined, basis: undefined }, detail, preparation))}>{t.back}</button> :
         <button type="button" className={styles.link} data-suggest onClick={assist} disabled={state === "pending"}>
           <Sparkles size={16} aria-hidden/>{state === "pending" ? t.thinking : t.suggest}
         </button>}

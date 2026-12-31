@@ -69,18 +69,22 @@ export function retainDrafts(
     }
     retained[id] = { version, updatedAt, draft };
   }
-  // A prepared answer can be submitted without a keystroke. Bind it to the
-  // same read that supplied its wording, even before the first edit.
-  if (detail && preparation?.draft && (preparation.intent === "question" || preparation.intent === "note")) {
+  if (detail && preparation) {
     const { id, version, updatedAt } = detail;
     const draft = retained[id]?.draft ?? { scope: detail.draftScope };
-    if (!draft.preview && !draft.prepared && draft.messages?.[preparation.intent] === undefined) {
-      retained[id] = { version, updatedAt, draft: {
-        ...draft, basis: replyBasis(detail), prepared: { intent: preparation.intent, original: preparation.draft },
-      } };
-    }
+    const bound = bindPreparation(draft, detail, preparation);
+    if (bound !== draft) retained[id] = { version, updatedAt, draft: bound };
   }
   return retained;
+}
+
+// Bind on first display, including when dismissing an older edit reveals a
+// new confirmation. An untouched preparation can be sent without a keystroke.
+export function bindPreparation(draft: FocusDraft, detail: FocusDetail, preparation: Preparation): FocusDraft {
+  const { intent, draft: original } = preparation;
+  if (!original || (intent !== "question" && intent !== "note") || draft.preview || draft.prepared
+    || draft.messages?.[intent] !== undefined) return draft;
+  return { ...draft, basis: replyBasis(detail), prepared: { intent, original } };
 }
 
 export function reconcileDraft(

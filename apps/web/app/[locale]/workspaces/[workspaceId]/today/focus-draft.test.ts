@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reconcileDraft, replyBasis, replyChange, retainDrafts, type FocusDraft, type FocusDrafts } from "./focus-draft";
+import { bindPreparation, reconcileDraft, replyBasis, replyChange, retainDrafts, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import type { FocusDetail } from "./focus-task";
 
 const detail: FocusDetail = {
@@ -63,6 +63,23 @@ it.each(["note", "question"] as const)("binds a prepared %s before typing and ke
   const withdrawn = retainDrafts(initial, [detail], detail, undefined, { intent: "comment" });
   expect(withdrawn.task.draft.prepared).toBeUndefined();
   expect(withdrawn.task.draft.preview).toBeUndefined();
+});
+
+it("binds the new confirmation when dismissing a superseded edit without changing other replies", () => {
+  const preparation = { intent: "note", draft: "Use the main entrance." } as const;
+  const current = { ...detail, practiceRevision: "confirmed" };
+  const pending = reconcileDraft({ ...saved, preview: undefined, intent: "note",
+    prepared: { intent: "note", original: "Use the left entrance." },
+    messages: { ...saved.messages, note: "Use the left entrance after two." },
+  }, current)!;
+  expect(bindPreparation(pending, current, preparation)).toBe(pending);
+  const next = bindPreparation({ ...pending, preview: undefined, basis: undefined }, current, preparation);
+  expect(next.prepared?.original).toBe(preparation.draft);
+  expect(next.messages).toEqual(saved.messages);
+  const edited = { ...next, messages: { ...next.messages, note: "Use the main entrance at three." } };
+  const restored = reconcileDraft(edited, detail, undefined, preparation)!;
+  expect(restored.messages).toEqual(edited.messages);
+  expect(replyChange(restored, "note", detail)).toBe("linked");
 });
 
 it("keeps a member's edit separate from an earlier reply and drops obsolete AI context", () => {
