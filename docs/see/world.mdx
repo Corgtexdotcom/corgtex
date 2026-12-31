@@ -41,7 +41,7 @@ In the 3D view, drag to turn, scroll or pinch to zoom, and shift-drag to pan. Th
 
 ## Find responsibilities
 
-Use the search box (**Find people, work or responsibilities…**) to search the map. You can search by a team's purpose, a responsibility or a task title.
+Use the search box (**Find people, work or responsibilities…**) to search the map. You can search by a team's purpose, a responsibility or a task title. When the workspace has production flows that ship, the placeholder reads **Find people, work or a lot reference…** and you can also search by [lot reference](#find-a-lot-by-its-packing-slip).
 
 Open a role to see its purpose, its accountabilities under **Responsible for**, and its **Current role holders**. Open a colleague to see their roles and open tasks.
 
@@ -63,7 +63,7 @@ The handoff note is private to you and the colleague. After they accept, they ca
 
 An accepted task also shows whether it still matches the accepted offer. When the title or notes change, or a due date is added, it lists them under **Changes since the offer was accepted** and asks you to confirm the changes with the people involved.
 
-If the task changes after you offer it, the offer no longer applies and you need to send a new one. When either participant leaves the workspace or rejoins it, their open conversations and handoffs disappear from World. An open conversation then shows **This conversation is no longer available.**
+If the task changes after you offer it, the offer no longer applies and you need to send a new one. If the task's linked work, proposal or decision changes while the offer is open, World asks the colleague to check the updated details before they accept. When either participant leaves the workspace or rejoins it, their open conversations and handoffs disappear from World. An open conversation then shows **This conversation is no longer available.**
 
 Use **Messages** to see your conversations and start a new one with a colleague.
 
@@ -87,3 +87,22 @@ Factories on the company map represent production flows. Each flow is a route of
 Trucks on the map show deliveries in transit. Their positions are estimates based on departure time and ETA. Select a delivery to trace its route, change its ETA, or confirm receipt or delivery when it arrives. The map shows up to five trucks at a time, including the selected delivery.
 
 When an incoming delivery has more than one unit, the stage owner can select **Receive part** to book only what arrived. Enter the **Quantity received** as a whole number below the total, then select **Save partial receipt**. The received units enter the first stage, and the rest stays in transit as still due from the supplier. Use **View source delivery** or **Open received stock** to move between a receipt and its delivery.
+
+### Find a lot by its packing slip
+
+Each batch shows a 12-character **Lot ref**, for example `PCDE-0SA1-Y8W2`. When you ship a batch, World shows it as **Put this lot reference on the packing slip**.
+
+To find a lot from a packing slip, enter the full reference in the World search box and select **Find lot** with the reference. You can also use **Find a lot** in Today. World checks every batch page and opens the matching batch. If more than one lot uses the reference, World asks you to check the route and dispatch time with the sender. You only find lots you can already read.
+
+### Record proof of delivery
+
+When a batch leaves the last stage without tracking, World shows **Customer receipt unconfirmed**. Holders of the role that owns the last stage can select **Record proof of delivery** right after dispatch:
+
+1. Describe under **How did you verify delivery?** how you confirmed it, in up to 400 characters.
+2. Select **Confirm delivery of** the full amount. Confirm only if the evidence covers the whole lot.
+
+Proof can be recorded once and is final. Only current dispatch role holders can read the note. The batch then shows **Delivered · proof recorded by dispatch**. Other members see **Ask the dispatch team for proof of delivery.** and can use **Find role holders** to reach that role.
+
+### Investigate a shortage
+
+When the member home is enabled, dispatch role holders can select **Investigate a shortage** on an outbound delivery that arrived, or on an untracked shipment with recorded proof. Enter the count the recipient reported. This opens a shared task, and the delivery record and stock stay unchanged. The batch links to the task as **Shortage under investigation**.
