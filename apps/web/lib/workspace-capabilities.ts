@@ -4,7 +4,7 @@ import type { AppActor, MembershipSummary } from "@corgtex/shared";
 
 import { getWorkspaceFeatureFlags, type WorkspaceFeatureFlagMap } from "@/lib/workspace-feature-flags";
 
-export type WorkspaceCapabilities = {
+type WorkspaceCapabilities = {
   featureFlags: WorkspaceFeatureFlagMap;
   role: MemberRole | null;
   canReviewAgentRuns: boolean;

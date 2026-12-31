@@ -1,4 +1,4 @@
-export type DeliberationMentionTargetKind = "circle" | "member";
+type DeliberationMentionTargetKind = "circle" | "member";
 
 export type DeliberationMentionTarget = {
   value: string;

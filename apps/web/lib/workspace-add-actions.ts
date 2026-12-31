@@ -122,7 +122,7 @@ export const WORKSPACE_ADD_ACTION_DEFINITIONS = {
 
 export type WorkspaceAddActionKind = keyof typeof WORKSPACE_ADD_ACTION_DEFINITIONS;
 
-export type WorkspaceAddAction = {
+type WorkspaceAddAction = {
   kind: WorkspaceAddActionKind;
   label: string;
   description: string;

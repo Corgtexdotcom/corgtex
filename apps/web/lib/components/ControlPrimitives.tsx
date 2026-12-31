@@ -44,7 +44,7 @@ export function WorkspacePageHeader({
   );
 }
 
-export type WorkspaceSubnavItem = {
+type WorkspaceSubnavItem = {
   key: string;
   label: ReactNode;
   href: string;
@@ -77,7 +77,7 @@ export function WorkspaceSubnav({
   );
 }
 
-export type SegmentedControlItem = {
+type SegmentedControlItem = {
   key: string;
   label: ReactNode;
   href: string;

@@ -1294,7 +1294,6 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
   knowledgeResults = loadedKnowledge.results;
   knowledgeSearch = loadedKnowledge.search;
 
-  // Load agent memories for context
   let memories: unknown[] = [];
   if (canReadKnowledge) try {
     memories = await loadRelevantMemories({
@@ -1308,7 +1307,6 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
     // Memories are best-effort
   }
 
-  // Load user's personal profile for personalization
   let userProfile: string | null = null;
   if (canReadKnowledge) try {
     const profileArticle = await prisma.brainArticle.findUnique({
@@ -1326,13 +1324,11 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
     // Profile loading is best-effort
   }
 
-  // Build messages array
   const systemContent = ctx.systemPrompt || SYSTEM_PROMPTS[ctx.agentKey] || SYSTEM_PROMPTS.assistant;
   const messages: ChatMessage[] = [
     { role: "system", content: systemContent },
   ];
 
-  // Add user profile context if available
   if (userProfile) {
     messages.push({
       role: "system",
@@ -1340,7 +1336,6 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
     });
   }
 
-  // Add knowledge context if available
   if (knowledgeResults.length > 0) {
     messages.push({
       role: "system",
@@ -1355,7 +1350,6 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
     });
   }
 
-  // Add memory context if available
   if (memories.length > 0) {
     const memoryTexts = (memories as Array<{ content: string; memoryType: string }>).map(
       (m) => `[${m.memoryType}] ${m.content}`
@@ -1384,13 +1378,11 @@ async function processConversationTurnContent(ctx: ConversationContext): Promise
     }
   }
 
-  // Add conversation history
   for (const turn of priorTurns) {
     messages.push({ role: "user", content: turn.userMessage });
     messages.push({ role: "assistant", content: turn.assistantMessage });
   }
 
-  // Add current user message
   messages.push({ role: "user", content: ctx.userMessage });
   const followupTools = await toolsForContext(ctx);
   const tools = followupTools.filter(({ function: tool }) => !isVersionedUpdateTool(tool.name));
