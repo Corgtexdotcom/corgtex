@@ -1,8 +1,9 @@
 import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusDetail } from "./focus-task";
+import { replyAfterNote } from "@/components/world/client-reply";
 import type { FocusItem } from "./focus-order";
 
-type Preparation = { intent: Intent; draft?: string; reason?: string };
+export type Preparation = { intent: Intent; draft?: string; reason?: string };
 
 // Consider only a complete, short statement. Never copy links, handles,
 // rich text or a partial sentence into a message that can notify the team.
@@ -32,7 +33,7 @@ export function prepareFocus(item: FocusItem, detail: FocusDetail, t: FocusCopy,
       if (last.body.includes("?")) return { intent: "comment" };
     }
   }
-  if (detail.canDiscuss && !last) {
+  if (detail.canDiscuss && !last && !replyAfterNote(detail.batches, detail.updatedAt)) {
     const dependency = (detail.body?.trim() || item.title).match(/^(?:waiting (?:on|for)|awaiting|blocked by|en espera de|pendiente de recibir)\s+(.+)$/iu);
     const subject = dependency && statement(dependency[1]);
     if (subject) return { intent: "question", reason: t.pending, draft: t.followUp + subject + "?" };

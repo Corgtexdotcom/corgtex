@@ -550,7 +550,21 @@ type TaskSourceRevisions = {
   practiceRevision?: string;
 };
 
-// Both acceptance and completion lock the Action first. Its version alone
+export type ExpectedTaskSources = {
+  expectedBatchRevision?: string;
+  expectedProposalRevision?: string;
+  expectedPracticeRevision?: string;
+};
+
+export function reviewedTaskSources(input: ExpectedTaskSources): TaskSourceRevisions {
+  return {
+    batchRevision: input.expectedBatchRevision,
+    proposalRevision: input.expectedProposalRevision,
+    practiceRevision: input.expectedPracticeRevision,
+  };
+}
+
+// Writers lock the Action first. Its version alone
 // cannot detect a changed ruling or a mandate expiring without a write.
 export async function requireTaskSourceRevisions(
   tx: Prisma.TransactionClient, actor: AppActor, action: Action,

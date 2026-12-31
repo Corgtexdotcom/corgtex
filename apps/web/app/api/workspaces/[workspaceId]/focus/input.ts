@@ -1,6 +1,12 @@
 import type { NextRequest } from "next/server";
+import { z } from "zod";
 import { AppError } from "@corgtex/domain";
 import { env } from "@corgtex/shared";
+
+const revision = z.string().regex(/^[a-f0-9]{64}$/).optional();
+export const focusSourceFields = {
+  expectedBatchRevision: revision, expectedProposalRevision: revision, expectedPracticeRevision: revision,
+};
 
 export function requireLocalJson(request: NextRequest) {
   const origin = request.headers.get("origin");

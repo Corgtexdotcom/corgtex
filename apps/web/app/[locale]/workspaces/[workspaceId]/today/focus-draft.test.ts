@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reconcileDraft, replyNeedsReview, retainDrafts, type FocusDraft, type FocusDrafts } from "./focus-draft";
+import { bindPreparation, reconcileDraft, replyBasis, replyChange, retainDrafts, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import type { FocusDetail } from "./focus-task";
 
 const detail: FocusDetail = {
@@ -12,28 +12,81 @@ const preview = {
   kind: "suggestion", intent: "comment", draft: "I can bring twelve.", original: "Bring the crates.",
   quote: "crates", reason: "Task instructions",
 } as const;
-const saved: FocusDraft = { scope: "member", basis: "old", preview, messages: { comment: "My earlier reply" } };
+const old = replyBasis({ ...detail, discussionRevision: "old" });
+const saved: FocusDraft = { scope: "member", basis: old, preview, messages: { comment: "My earlier reply" } };
 
 it("keeps the discussion each typed alternative was written against across refreshes", () => {
   const manual: FocusDraft = {
     scope: "member", intent: "comment",
     messages: { comment: "I will open at nine.", question: "Can we open at nine?", call: "Call before nine?" },
-    replyRevisions: { comment: "old", question: "new", call: "old" },
+    replyRevisions: { comment: old, question: replyBasis(detail), call: old },
   };
   const restored = reconcileDraft(manual, detail)!;
-  expect(replyNeedsReview(restored, "comment", "new")).toBe(true);
-  expect(replyNeedsReview(restored, "call", "new")).toBe(true);
-  expect(replyNeedsReview(restored, "question", "new")).toBe(false);
-  expect(replyNeedsReview(restored, "question", "later")).toBe(true);
-  expect(replyNeedsReview({ ...restored, messages: { comment: "" } }, "comment", "new")).toBe(false);
+  expect(replyChange(restored, "comment", detail)).toBe("discussion");
+  expect(replyChange(restored, "call", detail)).toBe("discussion");
+  expect(replyChange(restored, "question", detail)).toBeUndefined();
+  expect(replyChange(restored, "question", { ...detail, discussionRevision: "later" })).toBe("discussion");
+  expect(replyChange({ ...restored, messages: { comment: "" } }, "comment", detail)).toBeUndefined();
   expect(reconcileDraft(manual, detail, "old")).toBeUndefined();
+});
+
+it("reviews each alternative separately when only the client brief changes", () => {
+  const before = { ...detail, batchRevision: "original" };
+  const after = { ...detail, batchRevision: "corrected" };
+  const manual: FocusDraft = {
+    scope: "member", messages: { question: "Which proof?", call: "Call Friday?", comment: "I can send it." },
+    replyRevisions: { question: replyBasis(after), call: replyBasis(before), comment: replyBasis(before) },
+  };
+  expect(replyChange(manual, "question", after)).toBeUndefined();
+  expect(replyChange(manual, "call", after)).toBe("linked");
+  expect(replyChange(manual, "comment", after)).toBe("linked");
+  const suggestion = { ...saved, basis: replyBasis(before) };
+  expect(reconcileDraft(suggestion, after)?.preview).toEqual({
+    kind: "edit", draft: preview.draft, intent: "comment", reviewed: false, linkedChange: true,
+  });
+  const untouched = { ...suggestion, preview: { ...preview, draft: preview.original } };
+  expect(reconcileDraft(untouched, after)?.preview).toBeUndefined();
+});
+
+it.each(["note", "question"] as const)("binds a prepared %s before typing and keeps it locked across repeat reads", intent => {
+  const preparation = { intent, draft: intent === "note" ? "Use the south gate." : "Can we confirm access?" };
+  const before = { ...detail, practiceRevision: "open" };
+  const initial = retainDrafts({}, [before], before, undefined, preparation);
+  expect(initial.task.draft.basis).toEqual(replyBasis(before));
+  expect(replyChange(initial.task.draft, intent, before)).toBeUndefined();
+  const changed = retainDrafts(initial, [detail], detail, undefined, preparation);
+  const { draft } = retainDrafts(changed, [detail], detail, undefined, preparation).task;
+  expect(draft.prepared?.original).toBe(preparation.draft);
+  expect(replyChange(draft, intent, detail)).toBe("linked");
+  expect(replyChange(draft, "comment", detail)).toBeUndefined();
+  expect(replyChange({ ...draft, basis: replyBasis(detail) }, intent, detail)).toBeUndefined();
+  const withdrawn = retainDrafts(initial, [detail], detail, undefined, { intent: "comment" });
+  expect(withdrawn.task.draft.prepared).toBeUndefined();
+  expect(withdrawn.task.draft.preview).toBeUndefined();
+});
+
+it("binds the new confirmation when dismissing a superseded edit without changing other replies", () => {
+  const preparation = { intent: "note", draft: "Use the main entrance." } as const;
+  const current = { ...detail, practiceRevision: "confirmed" };
+  const pending = reconcileDraft({ ...saved, preview: undefined, intent: "note",
+    prepared: { intent: "note", original: "Use the left entrance." },
+    messages: { ...saved.messages, note: "Use the left entrance after two." },
+  }, current)!;
+  expect(bindPreparation(pending, current, preparation)).toBe(pending);
+  const next = bindPreparation({ ...pending, preview: undefined, basis: undefined }, current, preparation);
+  expect(next.prepared?.original).toBe(preparation.draft);
+  expect(next.messages).toEqual(saved.messages);
+  const edited = { ...next, messages: { ...next.messages, note: "Use the main entrance at three." } };
+  const restored = reconcileDraft(edited, detail, undefined, preparation)!;
+  expect(restored.messages).toEqual(edited.messages);
+  expect(replyChange(restored, "note", detail)).toBe("linked");
 });
 
 it("keeps a member's edit separate from an earlier reply and drops obsolete AI context", () => {
   const draft = reconcileDraft(saved, detail)!;
   expect(draft.messages).toEqual(saved.messages);
   expect(draft.preview).toEqual({ kind: "edit", reviewed: false, intent: "comment", draft: preview.draft });
-  expect(draft.basis).toBe("new");
+  expect(draft.basis).toEqual(replyBasis(detail));
   expect(reconcileDraft(draft, detail)).toBe(draft);
   const reviewed: FocusDraft = { ...draft, preview: { kind: "edit", reviewed: true, intent: "question", draft: "Twelve?" } };
   expect(reconcileDraft(reviewed, { ...detail, discussionRevision: "newer" })?.preview?.kind).toBe("edit");

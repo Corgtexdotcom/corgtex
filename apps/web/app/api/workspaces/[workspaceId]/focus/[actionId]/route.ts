@@ -3,12 +3,12 @@ import { z } from "zod";
 import {
   AppError, completeFocusStep, focusDiscussion, getAction, isFocusSuggestionAvailable, listActionChecklistItems,
   listDeliberationEntries, postDeliberationEntry, readTaskInvitations, requireFocusDiscussion, requireFocusMember, requireFocusedActionForWrite,
-  updateAction,
+  requireTaskSourceRevisions, reviewedTaskSources, updateAction,
 } from "@corgtex/domain";
 import { prisma } from "@corgtex/shared";
 import { validateBody } from "@/lib/http";
 import { withWorkspaceRoute } from "@/lib/route-handler";
-import { requireLocalJson } from "../input";
+import { focusSourceFields, requireLocalJson } from "../input";
 
 export const dynamic = "force-dynamic";
 
@@ -42,11 +42,15 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
   // Only general discussion affects completion. Never mix private replies
   // into this preview or fall back to email for a name.
   const { recent, revision: discussionRevision, draftScope } = focusDiscussion(latest, actionId, entries);
+  // Do not prepare instructions from a confirmation that predates a client
+  // correction. The discussion itself remains available to the assignee.
+  const latestBrief = Math.max(current.updatedAt.getTime(), ...(current.taskBatches ?? []).map(({ service }) =>
+    service?.clientReplyAt ? Date.parse(service.clientReplyAt) : 0));
   const discussion = recent.map(entry => {
     const name = entry.author?.displayName?.trim();
     return { id: entry.id, author: name && !name.includes("@") ? name : null, body: entry.bodyMd,
       mine: actor.kind === "user" && entry.authorUserId === actor.user.id, kind: entry.entryType, resolved: !!entry.resolvedAt,
-      sinceEdit: entry.createdAt.getTime() >= current.updatedAt.getTime() };
+      sinceEdit: entry.createdAt.getTime() >= latestBrief };
   });
   const next = items.find(item => !item.completedAt);
   return NextResponse.json({
@@ -59,7 +63,7 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
     hasPrivateNote: current.hasPrivateNote,
     invitations: latest.canWrite ? invitations : null,
     body: current.bodyMd, canEdit: latest.canWrite, canDiscuss: latest.canWrite, draftScope,
-    canSuggest: latest.canWrite && suggest,
+    canSuggest: latest.canWrite && suggest && latestBrief === current.updatedAt.getTime(),
     checklist: { done: items.filter(item => item.completedAt).length, total: items.length,
       next: next?.title ?? null, nextId: next?.id ?? null }, discussion, discussionRevision,
   }, { headers });
@@ -68,13 +72,11 @@ export const GET = withWorkspaceRoute(async (_req, { actor, workspaceId, params:
 // Content versions do not increment when only the lifecycle state changes.
 const revision = { expectedVersion: z.int().positive(), expectedUpdatedAt: z.iso.datetime() };
 const thread = z.string().regex(/^[a-f0-9]{64}$/);
-const sources = { expectedBatchRevision: thread.optional(), expectedProposalRevision: thread.optional(),
-  expectedPracticeRevision: thread.optional() };
 const changes = z.union([
-  z.strictObject({ ...revision, appendNote: z.string().trim().min(1).max(2000), expectedDiscussionRevision: thread }),
-  z.strictObject({ ...revision, ...sources, checklistItemId: z.string().trim().min(1) }),
+  z.strictObject({ ...revision, ...focusSourceFields, appendNote: z.string().trim().min(1).max(2000), expectedDiscussionRevision: thread }),
+  z.strictObject({ ...revision, ...focusSourceFields, checklistItemId: z.string().trim().min(1) }),
   z.strictObject({ ...revision, status: z.literal("IN_PROGRESS") }),
-  z.strictObject({ ...revision, ...sources, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
+  z.strictObject({ ...revision, ...focusSourceFields, status: z.literal("COMPLETED"), completedVia: z.string().trim().min(1).max(2000),
     expectedDiscussionRevision: thread.optional() }),
   z.strictObject({
     ...revision,
@@ -94,17 +96,16 @@ export const PATCH = withWorkspaceRoute(async (req, { actor, workspaceId, params
     const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, input.expectedVersion, expectedUpdatedAt);
     if ("appendNote" in input) {
       await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, input.expectedDiscussionRevision);
+      await requireTaskSourceRevisions(tx, actor, action, member, reviewedTaskSources(input));
       const bodyMd = [action.bodyMd, input.appendNote].filter(Boolean).join("\n\n");
       await updateAction(actor, { workspaceId, actionId, expectedVersion: input.expectedVersion, bodyMd, _tx: tx });
       return;
     }
     if ("status" in input && input.status === "COMPLETED") {
-      const { expectedDiscussionRevision, expectedBatchRevision, expectedProposalRevision, expectedPracticeRevision, ...completion } = input;
-      await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, expectedDiscussionRevision);
-      await updateAction(actor, { ...completion, workspaceId, actionId, _tx: tx, completionReview: {
-        updatedAt: expectedUpdatedAt, batchRevision: expectedBatchRevision,
-        proposalRevision: expectedProposalRevision, practiceRevision: expectedPracticeRevision,
-      } });
+      await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, input.expectedDiscussionRevision);
+      await updateAction(actor, { workspaceId, actionId, _tx: tx, expectedVersion: input.expectedVersion,
+        status: input.status, completedVia: input.completedVia,
+        completionReview: { updatedAt: expectedUpdatedAt, ...reviewedTaskSources(input) } });
       return;
     }
     const data = "status" in input ? input : {
@@ -116,7 +117,7 @@ export const PATCH = withWorkspaceRoute(async (req, { actor, workspaceId, params
 });
 
 const reply = z.strictObject({
-  ...revision, kind: z.enum(["question", "call", "comment"]), body: z.string().trim().min(1).max(2000),
+  ...revision, ...focusSourceFields, kind: z.enum(["question", "call", "comment"]), body: z.string().trim().min(1).max(2000),
   expectedDiscussionRevision: thread.optional(),
 });
 
@@ -124,10 +125,11 @@ export const POST = withWorkspaceRoute(async (req, { actor, workspaceId, params:
   requireLocalJson(req);
   const input = await validateBody(req, reply);
   await prisma.$transaction(async tx => {
-    const { member } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, input.expectedVersion, input.expectedUpdatedAt);
+    const { member, action } = await requireFocusedActionForWrite(tx, actor, workspaceId, actionId, input.expectedVersion, input.expectedUpdatedAt);
     if (input.expectedDiscussionRevision) {
       await requireFocusDiscussion(tx, actor, workspaceId, member, actionId, input.expectedDiscussionRevision);
     }
+    await requireTaskSourceRevisions(tx, actor, action, member, reviewedTaskSources(input));
     // Suggested wording is editable. A question or call suggestion is an
     // ordinary task reply, with the same visibility and notifications.
     await postDeliberationEntry(actor, {

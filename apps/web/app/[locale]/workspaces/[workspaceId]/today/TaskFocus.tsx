@@ -14,7 +14,8 @@ import { focusCopy, type FocusCopy, type Intent } from "./focus-copy";
 import { loadQueue, selectTask, placeTask, sectionOf, type FocusItem, type FocusQueue, type Placement } from "./focus-order";
 import { loadFocusTask, type FocusDetail } from "./focus-task";
 import { FocusComposer } from "./FocusComposer";
-import { retainDrafts, replyNeedsReview, type FocusDraft, type FocusDrafts } from "./focus-draft";
+import { prepareFocus, type Preparation } from "./focus-preparation";
+import { retainDrafts, replyChange, type FocusDraft, type FocusDrafts } from "./focus-draft";
 import styles from "./focus.module.css";
 
 type Move = "skip" | Placement;
@@ -24,14 +25,14 @@ type TaskCheck = { id: string; submittedDiscussion?: string; restoreQueue?: bool
 type FocusError = { code: "stale" | "stepChanged" | "invalid" | "unknown" | "unavailable" | "removed" | "interrupted" | "queueInterrupted"; check?: TaskCheck };
 type Refresh = { id?: string; outcome?: Outcome; background?: boolean; checkUpdated?: string; recheck?: TaskCheck };
 const revision = (item: FocusItem) => [item.id, item.version, item.updatedAt].join("/");
-type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail } | null };
+type Snapshot = { queue: FocusQueue; order: ReturnType<typeof selectTask>["order"]; current: { item: FocusItem; detail: FocusDetail; preparation: Preparation } | null };
 
 function TaskNotes({ detail, t, draft }: { detail: FocusDetail; t: FocusCopy; draft?: FocusDraft }) {
   const body = detail.body?.trim();
   const last = detail.discussion.at(-1);
   const review = draft?.preview ? draft.preview.kind === "edit" && !draft.preview.reviewed :
     !!draft && (draft.intent === "complete" ? !!draft.resultRevision && draft.resultRevision !== detail.discussionRevision :
-      replyNeedsReview(draft, draft.intent, detail.discussionRevision));
+      !!replyChange(draft, draft.intent, detail));
   return <>
     {!body ? !last && !detail.checklist.total && <p>{t.noNotes}</p> :
       body.length <= 200 && body.split("\n").length <= 4 ? <p className={styles.note}>{body}</p> :
@@ -118,7 +119,10 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
       const detail = item && await loadFocusTask(workspaceId, item.id, controller.signal);
       if (reading.current !== controller) return;
       if (item && (detail?.version !== item.version || detail.updatedAt !== item.updatedAt)) throw new Error("stale");
-      setDrafts(previous => retainDrafts(previous, queue.items, detail, recheck?.submittedDiscussion));
+      const preparation = item && detail && prepareFocus(item, detail, t,
+        queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
+          && (!item.due || Date.parse(item.due) > Date.parse(queue.now) + 48 * 60 * 60 * 1000));
+      setDrafts(previous => retainDrafts(previous, queue.items, detail, recheck?.submittedDiscussion, preparation));
       if (background) {
         queueFocus.current = focusedRow();
         if (!queue.items.length) setPanel("card");
@@ -134,7 +138,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
           if (outcome || id || recheck) focusCard();
         }
       }
-      setSnapshot({ queue, order, current: item && detail ? { item, detail } : null });
+      setSnapshot({ queue, order, current: item && detail && preparation ? { item, detail, preparation } : null });
     } catch (reason) {
       if (reading.current !== controller) return;
       setSnapshot(undefined);
@@ -160,7 +164,7 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         setBusy(false);
       }
     }
-  }, [workspaceId]);
+  }, [workspaceId, t]);
 
   useEffect(() => {
     void refresh({ id: initialAction ?? initialPick });
@@ -348,11 +352,10 @@ export function TaskFocus({ workspaceId, base, initialAction, initialPick }: {
         <TaskNotes detail={current.detail} t={t} draft={draft} />
         {/* A direct queue action must cancel pending suggestions without losing this revision's saved drafts. */}
         {(current.detail.canEdit || current.detail.canDiscuss) &&
-          <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.canSuggest, busy].join("/")}
+          <FocusComposer key={[revision(item), current.detail.discussionRevision, current.detail.batchRevision,
+            current.detail.practiceRevision, current.detail.proposal?.revision, current.detail.canSuggest, busy].join("/")}
             item={item} detail={current.detail} t={t} locale={locale} workspaceId={workspaceId}
-            remind={snapshot.queue.canOrganize && item.placement !== "REMIND" && item.placement !== "BACKLOG"
-              && (!item.due || Date.parse(item.due) > Date.parse(snapshot.queue.now) + 48 * 60 * 60 * 1000) ?
-              () => move("REMIND") : undefined}
+            preparation={current.preparation} remind={() => move("REMIND")}
             draft={draft ?? { scope: current.detail.draftScope }} save={save} invalidate={invalidate}
             change={draft => {
               setNotice(undefined);
