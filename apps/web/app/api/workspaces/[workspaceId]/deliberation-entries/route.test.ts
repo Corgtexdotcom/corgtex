@@ -147,6 +147,26 @@ describe("POST /api/workspaces/[workspaceId]/deliberation-entries", () => {
     });
   });
 
+  it("passes the invitation's original review to the writer and surfaces a stale decision", async () => {
+    const { POST } = await import("./route");
+    const actionReview = {
+      memberId: "membership-1", expectedVersion: 3, expectedUpdatedAt: "2026-12-01T08:00:00.000Z",
+      expectedBatchRevision: "a".repeat(64), expectedPracticeRevision: "b".repeat(64), expectedProposalRevision: "c".repeat(64),
+    };
+    const reply = {
+      parentType: "ACTION", parentId: "action-1", entryType: "REACTION", bodyMd: "Use the north gate.",
+      adviceRequestId: "request-1", actionReview,
+    };
+    postDeliberationEntry.mockRejectedValueOnce(new AppError(409, "SOURCE_CHANGED", "Review the current decision."));
+    const response = await POST(
+      jsonRequest("http://localhost/api/workspaces/workspace-1/deliberation-entries", reply),
+      workspaceContext(),
+    );
+    expect(postDeliberationEntry).toHaveBeenCalledWith(actor, expect.objectContaining(reply));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "SOURCE_CHANGED" } });
+  });
+
   it("returns validation errors before calling the domain service", async () => {
     const { POST } = await import("./route");
 

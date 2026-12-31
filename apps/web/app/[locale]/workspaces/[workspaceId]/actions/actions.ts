@@ -303,16 +303,36 @@ export async function postActionDeliberationAction(formData: FormData) {
 
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
-  await postDeliberationEntry(actor, {
-    workspaceId,
-    parentType: "ACTION",
-    parentId: asString(formData, "parentId"),
-    entryType: asString(formData, "entryType"),
-    bodyMd: asString(formData, "bodyMd"),
-    targetMemberId: asOptional(formData, "targetMemberId") || undefined,
-    targetCircleId: asOptional(formData, "targetCircleId") || undefined,
-    adviceRequestId: asOptional(formData, "adviceRequestId") || undefined,
-  });
+  const adviceRequestId = asOptional(formData, "adviceRequestId") ?? undefined;
+  if (!adviceRequestId && (formData.has("adviceRequestId") || formData.has("memberId") || formData.has("expectedVersion"))) {
+    return "check" as const;
+  }
+  try {
+    await postDeliberationEntry(actor, {
+      workspaceId,
+      parentType: "ACTION",
+      parentId: asString(formData, "parentId"),
+      entryType: asString(formData, "entryType"),
+      bodyMd: asString(formData, "bodyMd"),
+      targetMemberId: asOptional(formData, "targetMemberId") || undefined,
+      targetCircleId: asOptional(formData, "targetCircleId") || undefined,
+      adviceRequestId,
+      ...(adviceRequestId && { actionReview: {
+        memberId: asString(formData, "memberId"),
+        expectedVersion: expectedVersionFromForm(formData),
+        expectedUpdatedAt: asString(formData, "expectedUpdatedAt"),
+        expectedBatchRevision: asOptional(formData, "expectedBatchRevision") ?? undefined,
+        expectedPracticeRevision: asOptional(formData, "expectedPracticeRevision") ?? undefined,
+        expectedProposalRevision: asOptional(formData, "expectedProposalRevision") ?? undefined,
+      } }),
+    });
+  } catch (error) {
+    if (!adviceRequestId || !(error instanceof AppError) || ![400, 403, 404, 409].includes(error.status)) throw error;
+    // Re-render the selected invitation. An answered or revoked request no
+    // longer has a composer. A changed decision keeps the unsent reply.
+    refresh(workspaceId);
+    return error.code === "SOURCE_CHANGED" ? "changed" as const : "check" as const;
+  }
   refresh(workspaceId);
 }
 

@@ -79,6 +79,45 @@ it("lets the decision lead publish once for an active mandate and follows the ri
   expect((await action()).taskPractices).toEqual([]);
 });
 
+it("keeps an invited answer open when the mandate expires without a worker or task edit", async () => {
+  vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
+  vi.stubEnv("CORGTEX_PRACTICES", "1");
+  const { seedCommitmentOrganizations } = await import("../../../../../../../packages/domain/src/testing/commitment-fixtures");
+  const { runWithPracticeClock } = await import("../../../../../../../packages/domain/src/practices");
+  const { createAdviceRequest, postDeliberationEntry } = await import("@corgtex/domain");
+  const [{ workspaceId, admin, owner, partner }] = await seedCommitmentOrganizations(["startup"]);
+  const caseId = randomUUID(), endsAt = new Date(Date.now() + 3600000).toISOString();
+  const submit = (person: typeof owner, expectedVersion: number, step: Parameters<typeof submitPractice>[2]["step"]) =>
+    submitPractice(person.actor, workspaceId, { caseId, requestId: randomUUID(), expectedVersion, step });
+  await submit(admin, 0, { kind: "OPEN", method: "CONSENT", title: "Pickup", source: "Roster", terms: "Gate B",
+    fallback: "Gate A", leadId: owner.memberId, eligibleIds: [partner.memberId], endsAt });
+  await submit(partner, 1, { kind: "RESPOND", choice: "YES", evidence: "Available" });
+  await submit(owner, 2, { kind: "DECIDE", evidence: "Agreed" });
+  auth.mockResolvedValue(owner.actor);
+  const saved = await publishOwnWork({ workspaceId, memberId: owner.memberId, requestId: randomUUID(),
+    practice: { caseId, version: 3 }, title: "Collect produce", bodyMd: "Check the entrance", dueAt: "" });
+  if (saved.status !== "saved") throw new Error("Expected a task");
+  const { actionId } = saved;
+  const request = await createAdviceRequest(owner.actor, { workspaceId, subjectType: "ACTION", subjectId: actionId,
+    audienceType: "MEMBERS", memberIds: [partner.memberId], messageMd: "Which entrance?" });
+  const read = () => getAction(partner.actor, { workspaceId, actionId, includeTaskSources: true });
+  const original = await read();
+  const answer = (bodyMd: string, expectedPracticeRevision?: string) => postDeliberationEntry(partner.actor, {
+    workspaceId, parentType: "ACTION", parentId: actionId, adviceRequestId: request.id, entryType: "REACTION", bodyMd,
+    actionReview: { memberId: partner.memberId, expectedVersion: original.version,
+      expectedUpdatedAt: original.updatedAt.toISOString(), expectedPracticeRevision },
+  });
+  await runWithPracticeClock(endsAt, async () => {
+    await expect(answer("Gate B", original.taskPracticeRevision)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+    expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(0);
+    const latest = await read();
+    expect(latest.taskPractices?.[0].phase).toBe("EXPIRED");
+    expect(await answer("Gate A", latest.taskPracticeRevision)).toMatchObject({ bodyMd: "Gate A" });
+    await expect(answer("Gate A", latest.taskPracticeRevision)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(1);
+  });
+});
+
 it("binds a shared follow-up to one visible lot through retry, paging and withdrawal", async () => {
   vi.stubEnv("CORGTEX_MEMBER_HOME", "1");
   vi.stubEnv("CORGTEX_WORLD", "1");

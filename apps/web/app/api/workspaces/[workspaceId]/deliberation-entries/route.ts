@@ -5,6 +5,7 @@ import type { AppActor } from "@corgtex/shared";
 import { checkApiDemoGuard } from "@/lib/demo-guard";
 import { validateBody } from "@/lib/http";
 import { withWorkspaceRoute } from "@/lib/route-handler";
+import { focusSourceFields } from "../focus/input";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,12 @@ const createDeliberationEntrySchema = z.object({
   targetMemberId: z.string().trim().min(1).optional().nullable(),
   targetCircleId: z.string().trim().min(1).optional().nullable(),
   adviceRequestId: z.string().trim().min(1).optional().nullable(),
+  actionReview: z.object({
+    memberId: z.string().trim().min(1),
+    expectedVersion: z.int().positive(),
+    expectedUpdatedAt: z.iso.datetime(),
+    ...focusSourceFields,
+  }).strict().optional(),
 });
 
 async function assertReadableDeliberationParent(
@@ -67,6 +74,7 @@ export const POST = withWorkspaceRoute(async (request, { actor, workspaceId }) =
     targetMemberId: parsed.targetMemberId ?? undefined,
     targetCircleId: parsed.targetCircleId ?? undefined,
     adviceRequestId: parsed.adviceRequestId ?? undefined,
+    actionReview: parsed.actionReview,
   });
 
   return NextResponse.json({ entry }, { status: 201 });

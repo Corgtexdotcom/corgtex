@@ -18,7 +18,8 @@ function isSameMentionRange(a: ActiveMentionRange | null, b: ActiveMentionRange 
 }
 
 type DeliberationComposerProps = {
-  postAction?: (formData: FormData) => Promise<void>;
+  postAction?: (formData: FormData) => Promise<void | "changed" | "check">;
+  taskContext?: React.ReactNode;
   apiEndpoint?: string;
   hiddenFields: Record<string, string>;
   entryTypes: Array<{ value: string; label: string; variant: string }>;
@@ -50,13 +51,19 @@ function unknownErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message.length > 0 ? error.message : fallback;
 }
 
-export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, entryTypes, targetOptions = [], title }: DeliberationComposerProps) {
+export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, entryTypes, targetOptions = [], title, taskContext }: DeliberationComposerProps) {
   const router = useRouter();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const listboxId = useId();
   const [selectedType, setSelectedType] = useState(entryTypes[0]?.value || "REACTION");
   const [selectedTarget, setSelectedTarget] = useState("");
   const [bodyMd, setBodyMd] = useState("");
+  const [draftStamp, setDraftStamp] = useState<string>();
+  const [issue, setIssue] = useState<"changed" | "check">();
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const stamp = taskContext ? JSON.stringify(hiddenFields) : undefined;
+  const changed = !!draftStamp && draftStamp !== stamp;
+  const blocked = changed || !!issue;
   const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null);
   const [activeTargetIndex, setActiveTargetIndex] = useState(0);
   const [isHydrated, setIsHydrated] = useState(false);
@@ -70,7 +77,11 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
   const activeOptionIndex = filteredTargets.length > 0
     ? Math.min(activeTargetIndex, filteredTargets.length - 1)
     : -1;
-  const submitDisabled = isPending || (Boolean(apiEndpoint) && !isHydrated);
+  const submitDisabled = blocked || isPending || (Boolean(apiEndpoint) && !isHydrated);
+
+  useEffect(() => {
+    if (blocked && !isPending) reviewButton.current?.focus();
+  }, [blocked, isPending]);
 
   useEffect(() => {
     setIsHydrated(true);
@@ -85,9 +96,10 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
   };
 
   const selectMentionTarget = (target: DeliberationMentionTarget) => {
-    if (!activeMention) return;
+    if (!activeMention || submitDisabled) return;
 
     const next = applyMentionSelection(bodyMd, activeMention, target);
+    setDraftStamp(stamp);
     setBodyMd(next.value);
     setSelectedTarget(target.value);
     setActiveMention(null);
@@ -100,6 +112,8 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
   };
 
   const handleBodyChange = (nextValue: string, event?: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (submitDisabled) return;
+    setDraftStamp(nextValue ? stamp : undefined);
     setBodyMd(nextValue);
     syncMentionForCursor(nextValue, event?.currentTarget.selectionStart ?? textareaRef.current?.selectionStart ?? nextValue.length);
   };
@@ -140,6 +154,7 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitDisabled) return;
     const formData = new FormData(e.currentTarget);
     formData.set("bodyMd", bodyMd);
     formData.set("entryType", selectedType);
@@ -164,7 +179,11 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
           }
           router.refresh();
         } else if (postAction) {
-          await postAction(formData);
+          const problem = await postAction(formData);
+          if (problem) {
+            setIssue(problem);
+            return;
+          }
         } else {
           throw new Error(t("entryPostFailed"));
         }
@@ -172,11 +191,18 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
         const form = e.target as HTMLFormElement;
         form.reset();
         setBodyMd("");
+        setDraftStamp(undefined);
         setSelectedTarget("");
         setActiveMention(null);
         setActiveTargetIndex(0);
         setTimeout(() => setMessage(null), 3000);
       } catch (err: unknown) {
+        // A connection can drop after commit. Read the invitation again
+        // before offering another send, never replay a private answer.
+        if (taskContext) {
+          setIssue("check");
+          return;
+        }
         setMessage({ type: "error", text: unknownErrorMessage(err, t("entryPostFailed")) });
       }
     });
@@ -243,7 +269,22 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
           )}
         </div>
 
-        <div className="delib-composer-toolbar">
+        {blocked ? <div className="delib-task-review" data-advice-review>
+          <p role="alert">{changed ? t("taskChanged") : t("checkReply")}</p>
+          {changed && taskContext}
+          <button type="button" className="small" ref={reviewButton} disabled={isPending} onClick={() => {
+            if (changed) {
+              setDraftStamp(stamp);
+              setIssue(undefined);
+              requestAnimationFrame(() => textareaRef.current?.focus());
+            } else {
+              startTransition(() => {
+                router.refresh();
+                setIssue(undefined);
+              });
+            }
+          }}>{changed ? t("reviewReply") : t("checkRequest")}</button>
+        </div> : <div className="delib-composer-toolbar">
           <div className="delib-inline-tags">
             {entryTypes.map((type) => (
               <button
@@ -259,7 +300,7 @@ export function DeliberationComposer({ postAction, apiEndpoint, hiddenFields, en
           <button type="submit" disabled={submitDisabled} className="small">
             {isPending ? t("posting") : t("postEntry")}
           </button>
-        </div>
+        </div>}
       </form>
     </div>
   );

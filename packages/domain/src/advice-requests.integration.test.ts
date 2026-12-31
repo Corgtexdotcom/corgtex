@@ -42,8 +42,13 @@ it("keeps a completed question and answer together for the invited readers only"
   const parent = { workspaceId: workspace.id, parentType: "ACTION", parentId: subject.id };
   const comment = await postDeliberationEntry(owner, { ...parent, entryType: "REACTION", bodyMd: "Shared comment" });
   const reply = { ...parent, entryType: "REACTION", bodyMd: "Private answer", adviceRequestId: request.id };
-  const answer = await postDeliberationEntry(recipient, reply);
   await expect(postDeliberationEntry(recipient, reply)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  const actionReview = { memberId: members[1].id, expectedVersion: subject.version, expectedUpdatedAt: subject.updatedAt.toISOString() };
+  const reviewed = { ...reply, actionReview };
+  await expect(postDeliberationEntry(recipient, { ...reviewed, adviceRequestId: undefined }))
+    .rejects.toMatchObject({ code: "INVALID_INPUT" });
+  const answer = await postDeliberationEntry(recipient, reviewed);
+  await expect(postDeliberationEntry(recipient, reviewed)).rejects.toMatchObject({ code: "INVALID_INPUT" });
 
   for (const actor of [owner, recipient]) {
     expect((await listAdviceRequestWindow(actor, selection)).items).toMatchObject([{ id: request.id, status: "COMPLETED" }]);
@@ -61,6 +66,21 @@ it("keeps a completed question and answer together for the invited readers only"
   await prisma.adviceRequestRecipient.create({ data: { requestId: request.id, memberId: members[2].id } });
   expect((await listAdviceRequestWindow(peer, selection)).items).toEqual([]);
   expect((await listDeliberationEntries(peer, parent)).map(row => row.id)).toEqual([comment.id]);
+});
+
+it("accepts one of two simultaneous invited replies and returns a closed request to the other", async () => {
+  const { actors, members, params, subject } = await fixture();
+  const request = await createAdviceRequest(actors[0], { ...params, memberIds: [members[1].id, members[2].id] });
+  const replies = await Promise.allSettled([1, 2].map(i => postDeliberationEntry(actors[i], {
+    workspaceId: params.workspaceId, parentType: "ACTION", parentId: subject.id,
+    adviceRequestId: request.id, entryType: "REACTION", bodyMd: `Answer ${i}`,
+    actionReview: { memberId: members[i].id, expectedVersion: subject.version, expectedUpdatedAt: subject.updatedAt.toISOString() },
+  })));
+  expect(replies.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(replies.filter(result => result.status === "rejected")).toMatchObject([
+    { reason: { status: 400, code: "INVALID_INPUT" } },
+  ]);
+  expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(1);
 });
 
 async function withDeniedTail(f: Awaited<ReturnType<typeof fixture>>) {
@@ -129,6 +149,13 @@ it("withholds requests after original recipient authority is revoked and restore
   await prisma.member.update({ where: { id: f.members[1].id }, data: { isActive: false } });
   await prisma.member.update({ where: { id: f.members[1].id }, data: { isActive: true } });
   expect(await listAdviceRequests(f.actors[1], { workspaceId: f.workspace.id })).toEqual([]);
+  const reply = { workspaceId: f.workspace.id, parentId: f.subject.id, parentType: "ACTION",
+    entryType: "REACTION", bodyMd: "Earlier instructions", adviceRequestId: request.id,
+    actionReview: { memberId: f.members[1].id, expectedVersion: f.subject.version, expectedUpdatedAt: f.subject.updatedAt.toISOString() } };
+  await expect(postDeliberationEntry(f.actors[1], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(postDeliberationEntry(f.actors[2], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(0);
+  expect(await prisma.event.count({ where: { type: "advice.reply_posted" } })).toBe(0);
   await expect(createAdviceRequest(f.actors[0], f.params)).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(await prisma.adviceRequest.count({ where: { id: request.id } })).toBe(1);
 });
