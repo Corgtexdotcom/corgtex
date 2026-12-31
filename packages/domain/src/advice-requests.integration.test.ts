@@ -42,8 +42,11 @@ it("keeps a completed question and answer together for the invited readers only"
   const parent = { workspaceId: workspace.id, parentType: "ACTION", parentId: subject.id };
   const comment = await postDeliberationEntry(owner, { ...parent, entryType: "REACTION", bodyMd: "Shared comment" });
   const reply = { ...parent, entryType: "REACTION", bodyMd: "Private answer", adviceRequestId: request.id };
-  const answer = await postDeliberationEntry(recipient, reply);
   await expect(postDeliberationEntry(recipient, reply)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  const actionReview = { memberId: members[1].id, expectedVersion: subject.version, expectedUpdatedAt: subject.updatedAt.toISOString() };
+  const reviewed = { ...reply, actionReview };
+  const answer = await postDeliberationEntry(recipient, reviewed);
+  await expect(postDeliberationEntry(recipient, reviewed)).rejects.toMatchObject({ code: "INVALID_INPUT" });
 
   for (const actor of [owner, recipient]) {
     expect((await listAdviceRequestWindow(actor, selection)).items).toMatchObject([{ id: request.id, status: "COMPLETED" }]);
@@ -130,7 +133,8 @@ it("withholds requests after original recipient authority is revoked and restore
   await prisma.member.update({ where: { id: f.members[1].id }, data: { isActive: true } });
   expect(await listAdviceRequests(f.actors[1], { workspaceId: f.workspace.id })).toEqual([]);
   const reply = { workspaceId: f.workspace.id, parentId: f.subject.id, parentType: "ACTION",
-    entryType: "REACTION", bodyMd: "Earlier instructions", adviceRequestId: request.id };
+    entryType: "REACTION", bodyMd: "Earlier instructions", adviceRequestId: request.id,
+    actionReview: { memberId: f.members[1].id, expectedVersion: f.subject.version, expectedUpdatedAt: f.subject.updatedAt.toISOString() } };
   await expect(postDeliberationEntry(f.actors[1], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
   await expect(postDeliberationEntry(f.actors[2], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(0);

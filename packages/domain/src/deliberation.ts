@@ -498,18 +498,18 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
         // An invitation belongs to its original audience. Assignment alone
         // neither grants access nor takes it away after the task is complete.
         const { workspaceId, parentId: id, actionReview: review } = params;
-        invariant(completesAdviceRequest && membership && (!review || review.memberId === membership.id)
+        invariant(completesAdviceRequest && membership
           && (await readableArtifactIds(actor, workspaceId, "AdviceRequest", [linkedAdviceRequest], tx)).has(linkedAdviceRequest.id),
-        404, "NOT_FOUND", "Request unavailable.");
+          404, "NOT_FOUND", "Request unavailable.");
+        invariant(review, 400, "INVALID_INPUT", "Include the reviewed task and linked revisions in actionReview.");
+        invariant(review.memberId === membership.id, 404, "NOT_FOUND", "Request unavailable.");
         const action = await tx.action.findFirst({ where: { id, workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null } });
         invariant(action && ["OPEN", "IN_PROGRESS", "COMPLETED"].includes(action.status)
           && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(id),
-        404, "NOT_FOUND", "Task unavailable.");
-        if (review) {
-          invariant(action.version === review.expectedVersion && action.updatedAt.toISOString() === review.expectedUpdatedAt,
-            409, "SOURCE_CHANGED", "Review the current task.");
-          await requireTaskSourceRevisions(tx, actor, action, membership, reviewedTaskSources(review));
-        }
+          404, "NOT_FOUND", "Task unavailable.");
+        invariant(action.version === review.expectedVersion && action.updatedAt.toISOString() === review.expectedUpdatedAt,
+          409, "SOURCE_CHANGED", "Review the current task.");
+        await requireTaskSourceRevisions(tx, actor, action, membership, reviewedTaskSources(review));
       }
     }
 

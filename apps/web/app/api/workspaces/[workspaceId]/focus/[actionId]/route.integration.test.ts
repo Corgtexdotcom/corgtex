@@ -92,7 +92,8 @@ it("keeps invitations personal and lets another contributor reply after task com
   expect(JSON.stringify([world, focus])).not.toContain(other.messageMd);
   expect(focus.discussionRevision).toBe(before.discussionRevision);
   expect(focus.discussion).toEqual(before.discussion);
-  await postDeliberationEntry(owner.actor, { ...parent, bodyMd: "Side door", adviceRequestId: mine.id });
+  await postDeliberationEntry(owner.actor, { ...parent, bodyMd: "Side door", adviceRequestId: mine.id,
+    actionReview: { memberId: owner.memberId, expectedVersion: version, expectedUpdatedAt } });
   const answered = await (await request("GET")).json();
   expect(answered.invitations).toBeNull();
   expect(answered.discussion).toEqual(before.discussion);
@@ -102,7 +103,12 @@ it("keeps invitations personal and lets another contributor reply after task com
   const finished = await task();
   const read = () => listAdviceRequestWindow(observer.actor, { ...subject, requestId: other.id });
   expect((await read()).items).toMatchObject([{ id: other.id, status: "ACTIVE" }]);
-  await postDeliberationEntry(observer.actor, { ...parent, bodyMd: "The caretaker", adviceRequestId: other.id });
+  const answer = { ...parent, bodyMd: "The caretaker", adviceRequestId: other.id };
+  await expect(postDeliberationEntry(observer.actor, { ...answer,
+    actionReview: { memberId: observer.memberId, expectedVersion: version, expectedUpdatedAt } }))
+    .rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  await postDeliberationEntry(observer.actor, { ...answer,
+    actionReview: { memberId: observer.memberId, expectedVersion: finished.version, expectedUpdatedAt: finished.updatedAt.toISOString() } });
   expect((await read()).items).toMatchObject([{ id: other.id, status: "COMPLETED" }]);
   expect(await task()).toMatchObject({ status: "COMPLETED", completedVia: "Opened the workshop",
     updatedAt: finished.updatedAt, version: finished.version });
