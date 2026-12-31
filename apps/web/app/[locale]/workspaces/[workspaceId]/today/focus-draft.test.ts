@@ -48,6 +48,23 @@ it("reviews each alternative separately when only the client brief changes", () 
   expect(reconcileDraft(untouched, after)?.preview).toBeUndefined();
 });
 
+it.each(["note", "question"] as const)("binds a prepared %s before typing and keeps it locked across repeat reads", intent => {
+  const preparation = { intent, draft: intent === "note" ? "Use the south gate." : "Can we confirm access?" };
+  const before = { ...detail, practiceRevision: "open" };
+  const initial = retainDrafts({}, [before], before, undefined, preparation);
+  expect(initial.task.draft.basis).toEqual(replyBasis(before));
+  expect(replyChange(initial.task.draft, intent, before)).toBeUndefined();
+  const changed = retainDrafts(initial, [detail], detail, undefined, preparation);
+  const { draft } = retainDrafts(changed, [detail], detail, undefined, preparation).task;
+  expect(draft.prepared?.original).toBe(preparation.draft);
+  expect(replyChange(draft, intent, detail)).toBe("linked");
+  expect(replyChange(draft, "comment", detail)).toBeUndefined();
+  expect(replyChange({ ...draft, basis: replyBasis(detail) }, intent, detail)).toBeUndefined();
+  const withdrawn = retainDrafts(initial, [detail], detail, undefined, { intent: "comment" });
+  expect(withdrawn.task.draft.prepared).toBeUndefined();
+  expect(withdrawn.task.draft.preview).toBeUndefined();
+});
+
 it("keeps a member's edit separate from an earlier reply and drops obsolete AI context", () => {
   const draft = reconcileDraft(saved, detail)!;
   expect(draft.messages).toEqual(saved.messages);

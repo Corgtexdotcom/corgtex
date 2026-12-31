@@ -7,21 +7,20 @@ import type { FocusCopy, Intent } from "./focus-copy";
 import type { FocusItem } from "./focus-order";
 import { postFocusReply, suggestStep, updateFocusTask, type FocusDetail } from "./focus-task";
 import { replyBasis, replyChange, type FocusDraft, type Message } from "./focus-draft";
-import { prepareFocus } from "./focus-preparation";
+import type { Preparation } from "./focus-preparation";
 import styles from "./focus.module.css";
 
 const replies = ["question", "call", "comment"] as const;
 
-export function FocusComposer({ item, detail, workspaceId, locale, t, save, draft, change, invalidate, remind }: {
+export function FocusComposer({ item, detail, preparation, workspaceId, locale, t, save, draft, change, invalidate, remind }: {
   item: FocusItem; detail: FocusDetail; workspaceId: string; locale: string; t: FocusCopy;
   save: (intent: Exclude<Intent, "wait">, write: () => Promise<void>) => void;
-  remind?: () => void;
+  preparation: Preparation; remind: () => void;
   draft: FocusDraft; change: (draft: FocusDraft) => void;
   invalidate: (code: "stale" | "unavailable") => void;
 }) {
   const work = useTranslations("worldWork");
   const options: Intent[] = detail.canDiscuss ? [...replies] : [];
-  const preparation = prepareFocus(item, detail, t, !!remind);
   if (preparation.intent === "wait") options.push("wait");
   if (preparation.intent === "note") options.push("note");
   if (detail.canEdit && detail.checklist.nextId) options.push("step");
@@ -93,19 +92,16 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
   function write(message: Message, text: string) {
     if (preview) edit({ preview: { ...preview, draft: text } });
     else edit({ intent: message, messages: { ...draft.messages, [message]: text },
-      ...(message !== "complete" && message !== "note" && {
+      ...(message !== "complete" && message !== "note" && message !== draft.prepared?.intent && {
         replyRevisions: { ...draft.replyRevisions, [message]: replyBasis(detail) },
       }),
       ...(message === "complete" && {
         resultRevision: draft.resultRevision ?? detail.discussionRevision, resultSources: resultSources(detail),
       }),
-      ...(preparation.draft && message === preparation.intent && (message === "question" || message === "note") && {
-        basis: replyBasis(detail), prepared: { intent: message, original: preparation.draft },
-      }) });
+    });
   }
   const drafts = { ...t.draft, complete: "", note: "", ...draft.messages };
-  if (preparation.draft && (preparation.intent === "note" || preparation.intent === "question")
-    && draft.messages?.[preparation.intent] === undefined) drafts[preparation.intent] = preparation.draft;
+  if (draft.prepared && draft.messages?.[draft.prepared.intent] === undefined) drafts[draft.prepared.intent] = draft.prepared.original;
   if (preview) drafts[preview.intent ?? "question"] = preview.draft;
   const title = draft.title ?? item.title;
   const notes = draft.notes ?? detail.body ?? "";
@@ -126,10 +122,10 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
     request.current?.abort();
     request.current = null;
     setState(undefined);
-    if (intent === "wait") return remind?.();
+    if (intent === "wait") return remind();
     save(intent, () => {
       if (intent === "note") return updateFocusTask(workspaceId, item.id, item.version, {
-        appendNote: drafts.note.trim(), ...(draft.basis ?? replyBasis(detail)),
+        appendNote: drafts.note.trim(), ...draft.basis,
       }, item.updatedAt);
       if (intent === "step") return updateFocusTask(workspaceId, item.id, item.version, {
         checklistItemId: detail.checklist.nextId!, ...resultSources(detail),
@@ -141,7 +137,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
         expectedDiscussionRevision: draft.resultRevision ?? detail.discussionRevision,
         ...draft.resultSources,
       }, item.updatedAt);
-      const basis = preview ? draft.basis : draft.replyRevisions?.[intent];
+      const basis = preview || draft.prepared?.intent === intent ? draft.basis : draft.replyRevisions?.[intent];
       return postFocusReply(workspaceId, item.id, intent, drafts[intent], item.version, item.updatedAt, basis ?? replyBasis(detail));
     });
   }
@@ -179,7 +175,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
       message && <div className={styles.draft}>
         <textarea key={preview ? "preview" : intent} rows={3} maxLength={2000} name="message" required value={drafts[message]}
           aria-label={intent === "complete" ? t.result : intent === "note" ? t.notes : t.message}
-          aria-describedby={preview ? "focus-source focus-effect" : "focus-effect"} readOnly={review || reviewResult}
+          aria-describedby={preview ? "focus-source focus-effect" : "focus-effect"} readOnly={review || reviewResult || !!reviewReply}
           placeholder={intent === "complete" ? t.result : undefined}
           onChange={e => write(message, e.target.value)} />
       </div>}
@@ -205,6 +201,7 @@ export function FocusComposer({ item, detail, workspaceId, locale, t, save, draf
         requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
       }}>{t.reviewResult}</button> : review || reviewReply ? <button key="draft-review" type="button" data-review-draft onClick={() => {
         if (review) edit({ preview: { ...preview, reviewed: true } });
+        else if (draft.prepared?.intent === intent) edit({ basis: replyBasis(detail) });
         else edit({ replyRevisions: { ...draft.replyRevisions, [intent]: replyBasis(detail) } });
         requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus());
       }}>{t.reviewDraft}</button> :
