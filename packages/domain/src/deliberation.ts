@@ -5,7 +5,8 @@ import { prisma } from "@corgtex/shared";
 import { requireWorkspaceMembership, actorUserIdForWorkspace } from "./auth";
 import { invariant } from "./errors";
 import { appendEvents } from "./events";
-import { captureArtifactInputProof, type LineageInput } from "./source-lineage";
+import { captureArtifactInputProof, readableArtifactIds, type LineageInput } from "./source-lineage";
+import { requireTaskSourceRevisions, reviewedTaskSources, type ExpectedTaskSources } from "./actions";
 import { prepareProducerLineage, finishProducerLineage, type ProducerLineageParams } from "./producer-lineage";
 import { humanMemberIdentityWhere } from "./member-identity";
 import { createNotificationIntent } from "./notifications";
@@ -435,6 +436,7 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
   targetMemberId?: string;
   targetCircleId?: string;
   adviceRequestId?: string;
+  actionReview?: ExpectedTaskSources & { memberId: string; expectedVersion: number; expectedUpdatedAt: string };
 }, transaction?: Prisma.TransactionClient) {
   const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId, tx: transaction });
   const authorUserId = await actorUserIdForWorkspace(actor, params.workspaceId);
@@ -454,6 +456,13 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
     let linkedAdviceRequest: LinkedAdviceRequest | null = null;
     let completesAdviceRequest = false;
     if (params.adviceRequestId) {
+      if (params.parentType === "ACTION") {
+        // Role changes take the exclusive membership lock. Concurrent answers
+        // can share it, but must take the parent lock before the invitation.
+        await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${params.workspaceId} FOR SHARE`;
+        await acquireWorkItemAdvisoryLock(tx, "Action", params.parentId);
+        await tx.$queryRaw`SELECT id FROM "Action" WHERE "workspaceId" = ${params.workspaceId} AND id = ${params.parentId} FOR SHARE`;
+      }
       // Serialize replies against other replies and withdrawal before reading the active version.
       await tx.$queryRaw`SELECT id FROM "AdviceRequest"
         WHERE "workspaceId" = ${params.workspaceId} AND id = ${params.adviceRequestId} FOR UPDATE`;
@@ -485,6 +494,23 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
         actorMemberId: membership?.id ?? null,
         workspaceId: params.workspaceId,
       });
+      if (params.parentType === "ACTION") {
+        // An invitation belongs to its original audience. Assignment alone
+        // neither grants access nor takes it away after the task is complete.
+        const { workspaceId, parentId: id, actionReview: review } = params;
+        invariant(completesAdviceRequest && membership && (!review || review.memberId === membership.id)
+          && (await readableArtifactIds(actor, workspaceId, "AdviceRequest", [linkedAdviceRequest], tx)).has(linkedAdviceRequest.id),
+        404, "NOT_FOUND", "Request unavailable.");
+        const action = await tx.action.findFirst({ where: { id, workspaceId, isPrivate: false, archivedAt: null, duplicateOfActionId: null } });
+        invariant(action && ["OPEN", "IN_PROGRESS", "COMPLETED"].includes(action.status)
+          && (await readableArtifactIds(actor, workspaceId, "Action", [action], tx)).has(id),
+        404, "NOT_FOUND", "Task unavailable.");
+        if (review) {
+          invariant(action.version === review.expectedVersion && action.updatedAt.toISOString() === review.expectedUpdatedAt,
+            409, "SOURCE_CHANGED", "Review the current task.");
+          await requireTaskSourceRevisions(tx, actor, action, membership, reviewedTaskSources(review));
+        }
+      }
     }
 
     if (params.targetMemberId) {

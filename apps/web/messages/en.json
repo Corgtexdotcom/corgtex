@@ -4656,6 +4656,10 @@
   },
   "deliberation": {
     "entryPosted": "Reply posted.",
+    "taskChanged": "The task or its linked work changed. Check the latest details before sending your reply.",
+    "reviewReply": "Review my reply",
+    "checkReply": "We couldn’t confirm your reply. Check the request before trying again.",
+    "checkRequest": "Check request",
     "entryPostFailed": "Could not post the reply.",
     "entryPlaceholder": "Share an update, response, or concern...",
     "posting": "Posting...",

@@ -230,6 +230,14 @@ export default async function ActionDetailPage({
     t("inputCopyableLink", { url: adviceRequestUrl(actionUrl, request.id) }),
   ].filter(Boolean).join("\n\n");
   const discussionEntries = mappedEntries.filter((entry) => !entry.adviceRequestId);
+  const visibleProposal = (proposalAccess?.proposals ?? "none") === "none" ? null : action.taskProposal;
+  const replyContext = <>
+    <a href={base + "/actions/" + encodeURIComponent(actionId)} target="_blank" rel="noopener noreferrer">
+      {action.title} ({t("reviewNewTab")})
+    </a>
+    {visibleProposal && <TaskProposal base={base} proposal={visibleProposal} newTab />}
+    <TaskSources base={base} batches={action.taskBatches} practices={action.taskPractices} newTab />
+  </>;
   const inputRequestCards = inputRequests.map((request) => {
     const linkedReplies = mappedEntries.filter((entry) => entry.adviceRequestId === request.id);
     const canReply = !isDemo && !isArchived && request.status === "ACTIVE"
@@ -262,8 +270,15 @@ export default async function ActionDetailPage({
       ) : null,
       replyForm: canReply ? (
         <DeliberationComposer
+          key={actorMemberId}
           postAction={postActionDeliberationAction}
-          hiddenFields={{ workspaceId, parentId: actionId, adviceRequestId: request.id }}
+          taskContext={replyContext}
+          hiddenFields={{
+            workspaceId, parentId: actionId, adviceRequestId: request.id, memberId: actorMemberId!,
+            expectedVersion: String(action.version), expectedUpdatedAt: action.updatedAt.toISOString(),
+            expectedBatchRevision: action.taskBatchRevision ?? "", expectedPracticeRevision: action.taskPracticeRevision ?? "",
+            expectedProposalRevision: visibleProposal?.revision ?? "",
+          }}
           targetOptions={targetOptions}
           entryTypes={[
             { value: "REACTION", label: t("entryReaction"), variant: "secondary" },

@@ -641,6 +641,10 @@ describe("action item server actions", () => {
     formData.set("entryType", "REACTION");
     formData.set("bodyMd", "I added the missing renewal date.");
     formData.set("adviceRequestId", "request-1");
+    formData.set("memberId", "member-1");
+    formData.set("expectedVersion", "2");
+    formData.set("expectedUpdatedAt", "2027-01-02T03:04:00.000Z");
+    formData.set("expectedPracticeRevision", "reviewed");
 
     await postActionDeliberationAction(formData);
 
@@ -651,6 +655,14 @@ describe("action item server actions", () => {
       entryType: "REACTION",
       bodyMd: "I added the missing renewal date.",
       adviceRequestId: "request-1",
+      actionReview: {
+        memberId: "member-1", expectedVersion: 2, expectedUpdatedAt: "2027-01-02T03:04:00.000Z",
+        expectedPracticeRevision: "reviewed",
+      },
     }));
+    postDeliberationEntry.mockRejectedValueOnce(new MockAppError(409, "SOURCE_CHANGED", "Private details"));
+    expect(await postActionDeliberationAction(formData)).toBe("changed");
+    postDeliberationEntry.mockRejectedValueOnce(new MockAppError(404, "NOT_FOUND", "Private details"));
+    expect(await postActionDeliberationAction(formData)).toBe("check");
   });
 });

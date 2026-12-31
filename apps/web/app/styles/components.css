@@ -4207,6 +4207,24 @@ a.meeting-agenda-item:hover {
     display: grid;
     gap: 12px;
   }
+  .delib-task-review {
+    display: grid;
+    gap: 12px;
+    overflow-wrap: anywhere;
+    font-size: 0.95rem;
+  }
+  .delib-task-review > p {
+    margin: 0;
+    font-weight: 600;
+  }
+  .delib-task-review > a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .delib-task-review > button {
+    min-height: 44px;
+  }
   .delib-composer-toolbar {
     display: flex;
     flex-wrap: wrap;

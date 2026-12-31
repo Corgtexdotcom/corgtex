@@ -4654,6 +4654,10 @@
   },
   "deliberation": {
     "entryPosted": "Respuesta publicada.",
+    "taskChanged": "La tarea o el trabajo vinculado cambió. Comprueba los datos actuales antes de enviar tu respuesta.",
+    "reviewReply": "Revisar mi respuesta",
+    "checkReply": "No pudimos confirmar tu respuesta. Comprueba la solicitud antes de volver a intentarlo.",
+    "checkRequest": "Comprobar solicitud",
     "entryPostFailed": "No se pudo publicar la respuesta.",
     "entryPlaceholder": "Comparte una actualización, respuesta o inquietud...",
     "posting": "Publicando...",

@@ -129,6 +129,12 @@ it("withholds requests after original recipient authority is revoked and restore
   await prisma.member.update({ where: { id: f.members[1].id }, data: { isActive: false } });
   await prisma.member.update({ where: { id: f.members[1].id }, data: { isActive: true } });
   expect(await listAdviceRequests(f.actors[1], { workspaceId: f.workspace.id })).toEqual([]);
+  const reply = { workspaceId: f.workspace.id, parentId: f.subject.id, parentType: "ACTION",
+    entryType: "REACTION", bodyMd: "Earlier instructions", adviceRequestId: request.id };
+  await expect(postDeliberationEntry(f.actors[1], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(postDeliberationEntry(f.actors[2], reply)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(0);
+  expect(await prisma.event.count({ where: { type: "advice.reply_posted" } })).toBe(0);
   await expect(createAdviceRequest(f.actors[0], f.params)).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(await prisma.adviceRequest.count({ where: { id: request.id } })).toBe(1);
 });
