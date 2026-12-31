@@ -304,6 +304,9 @@ export async function postActionDeliberationAction(formData: FormData) {
   const actor = await requirePageActor();
   const workspaceId = asString(formData, "workspaceId");
   const adviceRequestId = asOptional(formData, "adviceRequestId") ?? undefined;
+  if (!adviceRequestId && (formData.has("adviceRequestId") || formData.has("memberId") || formData.has("expectedVersion"))) {
+    return "check" as const;
+  }
   try {
     await postDeliberationEntry(actor, {
       workspaceId,

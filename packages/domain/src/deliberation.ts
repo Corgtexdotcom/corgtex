@@ -13,6 +13,7 @@ import { createNotificationIntent } from "./notifications";
 import { resolveAdviceRequestRequesterUsers } from "./advice-requests";
 import { activeRoleAssignmentWhere } from "./role-assignment-activity";
 import { acquireWorkItemAdvisoryLock, getParentWorkItemVersion } from "./work-item-versions";
+import { lockWorkspaceMembership } from "./workspace-support-access";
 
 const VALID_ENTRY_TYPES = ["REACTION", "OBJECTION"];
 const VALID_PARENT_TYPES = ["PROPOSAL", "TENSION", "MEETING", "BRAIN_ARTICLE", "ACTION"];
@@ -438,11 +439,14 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
   adviceRequestId?: string;
   actionReview?: ExpectedTaskSources & { memberId: string; expectedVersion: number; expectedUpdatedAt: string };
 }, transaction?: Prisma.TransactionClient) {
-  const membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId, tx: transaction });
+  const initialMembership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId, tx: transaction });
   const authorUserId = await actorUserIdForWorkspace(actor, params.workspaceId);
 
   validateEntryType(params.entryType);
   invariant(VALID_PARENT_TYPES.includes(params.parentType), 400, "INVALID_INPUT", `Invalid parentType: ${params.parentType}`);
+  // Never turn a reviewed invitation reply into a public comment if its link was lost.
+  invariant(!params.actionReview || (params.parentType === "ACTION" && params.adviceRequestId),
+    400, "INVALID_INPUT", "An actionReview requires a task invitation.");
 
   const bodyMd = params.bodyMd?.trim() || "";
   invariant(bodyMd.length > 0, 400, "INVALID_INPUT", "Deliberation entries require a non-empty bodyMd.");
@@ -457,9 +461,6 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
     let completesAdviceRequest = false;
     if (params.adviceRequestId) {
       if (params.parentType === "ACTION") {
-        // Role changes take the exclusive membership lock. Concurrent answers
-        // can share it, but must take the parent lock before the invitation.
-        await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${params.workspaceId} FOR SHARE`;
         await acquireWorkItemAdvisoryLock(tx, "Action", params.parentId);
         await tx.$queryRaw`SELECT id FROM "Action" WHERE "workspaceId" = ${params.workspaceId} AND id = ${params.parentId} FOR SHARE`;
       }
@@ -488,6 +489,14 @@ export async function postDeliberationEntry(actor: AppActor, params: ProducerLin
         "INVALID_INPUT",
         "Advice request must belong to the deliberation parent.",
       );
+      let membership = initialMembership;
+      if (params.parentType === "ACTION") {
+        // Lock the task and invitation first, then use the same exclusive
+        // membership lock as role changes. A shared lock can deadlock when
+        // recording the answer later requires an exclusive workspace lock.
+        await lockWorkspaceMembership(tx, params.workspaceId);
+        membership = await requireWorkspaceMembership({ actor, workspaceId: params.workspaceId, tx });
+      }
       completesAdviceRequest = await isAdviceRequestAudienceMember(tx, {
         request: linkedAdviceRequest,
         actorUserId: authorUserId,

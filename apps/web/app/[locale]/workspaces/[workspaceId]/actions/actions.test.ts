@@ -664,5 +664,9 @@ describe("action item server actions", () => {
     expect(await postActionDeliberationAction(formData)).toBe("changed");
     postDeliberationEntry.mockRejectedValueOnce(new MockAppError(404, "NOT_FOUND", "Private details"));
     expect(await postActionDeliberationAction(formData)).toBe("check");
+    formData.delete("adviceRequestId");
+    postDeliberationEntry.mockClear();
+    expect(await postActionDeliberationAction(formData)).toBe("check");
+    expect(postDeliberationEntry).not.toHaveBeenCalled();
   });
 });

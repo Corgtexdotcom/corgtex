@@ -45,6 +45,8 @@ it("keeps a completed question and answer together for the invited readers only"
   await expect(postDeliberationEntry(recipient, reply)).rejects.toMatchObject({ code: "INVALID_INPUT" });
   const actionReview = { memberId: members[1].id, expectedVersion: subject.version, expectedUpdatedAt: subject.updatedAt.toISOString() };
   const reviewed = { ...reply, actionReview };
+  await expect(postDeliberationEntry(recipient, { ...reviewed, adviceRequestId: undefined }))
+    .rejects.toMatchObject({ code: "INVALID_INPUT" });
   const answer = await postDeliberationEntry(recipient, reviewed);
   await expect(postDeliberationEntry(recipient, reviewed)).rejects.toMatchObject({ code: "INVALID_INPUT" });
 
@@ -64,6 +66,21 @@ it("keeps a completed question and answer together for the invited readers only"
   await prisma.adviceRequestRecipient.create({ data: { requestId: request.id, memberId: members[2].id } });
   expect((await listAdviceRequestWindow(peer, selection)).items).toEqual([]);
   expect((await listDeliberationEntries(peer, parent)).map(row => row.id)).toEqual([comment.id]);
+});
+
+it("accepts one of two simultaneous invited replies and returns a closed request to the other", async () => {
+  const { actors, members, params, subject } = await fixture();
+  const request = await createAdviceRequest(actors[0], { ...params, memberIds: [members[1].id, members[2].id] });
+  const replies = await Promise.allSettled([1, 2].map(i => postDeliberationEntry(actors[i], {
+    workspaceId: params.workspaceId, parentType: "ACTION", parentId: subject.id,
+    adviceRequestId: request.id, entryType: "REACTION", bodyMd: `Answer ${i}`,
+    actionReview: { memberId: members[i].id, expectedVersion: subject.version, expectedUpdatedAt: subject.updatedAt.toISOString() },
+  })));
+  expect(replies.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(replies.filter(result => result.status === "rejected")).toMatchObject([
+    { reason: { status: 400, code: "INVALID_INPUT" } },
+  ]);
+  expect(await prisma.deliberationEntry.count({ where: { adviceRequestId: request.id } })).toBe(1);
 });
 
 async function withDeniedTail(f: Awaited<ReturnType<typeof fixture>>) {
